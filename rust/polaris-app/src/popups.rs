@@ -11,11 +11,12 @@ use polaris_core::model::*;
 
 /// A composer pill: icon, label, chevron. Opens `kind`.
 pub fn pill<'a>(t: Tokens, lead: El<'a>, label: String, kind: PopupKind, active: bool) -> El<'a> {
-    button(row![lead, text(label).size(t.s(13.0)), icon("chevron-down", t.s(12.0), t.muted_foreground)].spacing(6).align_y(Alignment::Center))
+    let b = button(row![lead, text(label).size(t.s(13.0)), icon("chevron-down", t.s(12.0), t.muted_foreground)].spacing(6).align_y(Alignment::Center))
         .on_press(Msg::OpenPopup(kind))
         .padding([6, 10])
-        .flat(active.then_some(t.accent), t.accent, t.foreground, 10.0)
-        .into()
+        .flat(active.then_some(t.accent), t.accent, t.foreground, 10.0);
+    // The pop-up opens above this very button.
+    crate::anim::probe(b, move |r| Msg::PillAt(kind, r))
 }
 
 pub fn provider_mark<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
@@ -56,15 +57,20 @@ impl App {
             PopupKind::Access => (self.access_popup(t, thread), 340.0),
             PopupKind::Effort => (self.effort_popup(t, thread), 270.0),
             PopupKind::Model => (self.model_popup(t, thread), 430.0),
+            PopupKind::Usage => (self.usage_popup(t, thread), 320.0),
         };
         let bg = popup_bg(t);
         let boxed = crate::anim::reveal(container(content).width(w).padding(6).style(popup_surface(t)), bg, 14.0);
-        // Just above the composer card's left edge (its bounds come from `anim::probe`).
-        let (left, bottom) = match self.composer_at {
-            Some(r) => (r.x + 6.0, (self.window.height - r.y + 8.0).max(0.0)),
+        // Above the button that opened it: left edges line up, except the usage
+        // button on the right, whose pop-up lines up with its right edge.
+        let (left, bottom) = match self.pill_at.get(&popup.kind) {
+            Some(r) => {
+                let x = if popup.kind == PopupKind::Usage { r.x + r.width - w - 12.0 } else { r.x - 6.0 };
+                (x, (self.window.height - r.y + 8.0).max(0.0))
+            }
             None => (300.0, 140.0),
         };
-        let left = left.min((self.window.width - w - 12.0).max(0.0));
+        let left = left.clamp(8.0, (self.window.width - w - 20.0).max(8.0));
         stack![
             mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Msg::ClosePopup).on_right_press(Msg::ClosePopup),
             container(boxed)
@@ -212,4 +218,99 @@ impl App {
         }
         row![container(rail).padding([8, 2]), column![search, container(smooth(t, list, key_of(&self.rail), false)).height(250)].spacing(8).width(Length::Fill)].spacing(8).into()
     }
+
+    /// Claude subscription usage: bars for the session and weekly limits and a refresh button.
+    fn usage_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
+        let refresh = button(
+            row![
+                icon("refresh-cw", t.s(13.0), t.muted_foreground),
+                text(if self.usage_loading { "Refreshing…" } else { "Refresh" }).size(t.s(12.0)).color(t.muted_foreground),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press_maybe((!self.usage_loading).then_some(Msg::RefreshUsage))
+        .padding([4, 10])
+        .flat(Some(t.accent), t.border, t.muted_foreground, 8.0);
+        let title = match self.usage.as_ref().and_then(|u| u.plan.as_deref()) {
+            Some(plan) => format!("Claude usage · {}", plan.to_uppercase()),
+            None => "Claude usage".to_owned(),
+        };
+        let mut col = Column::new().spacing(12).padding([8, 10]);
+        col = col.push(row![text(title).size(t.s(13.0)), space::horizontal(), refresh].align_y(Alignment::Center));
+        match (&self.usage, &self.usage_error) {
+            (Some(u), _) => {
+                for w in &u.windows {
+                    col = col.push(usage_bar(t, w));
+                }
+                let age = now_secs().saturating_sub(u.fetched_at);
+                col = col.push(
+                    text(if age < 5 { "Updated just now".to_owned() } else { format!("Updated {} ago", ago_long(age)) })
+                        .size(t.s(11.0))
+                        .color(t.muted_foreground),
+                );
+            }
+            (None, None) => col = col.push(text("Reading usage…").size(t.s(12.0)).color(t.muted_foreground)),
+            (None, Some(_)) => {}
+        }
+        if let Some(e) = &self.usage_error {
+            col = col.push(text(e.clone()).size(t.s(12.0)).color(t.error));
+        }
+        if thread.provider == ProviderKind::Codex {
+            col = col.push(text("Codex usage is not shown yet.").size(t.s(11.0)).color(t.muted_foreground));
+        }
+        col.into()
+    }
+}
+
+/// "5 min", "2 h 14 min", "3 d 4 h".
+pub fn ago_long(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs} s"),
+        60..=3599 => format!("{} min", secs / 60),
+        3600..=86_399 => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+        _ => format!("{} d {} h", secs / 86_400, secs % 86_400 / 3600),
+    }
+}
+
+/// How full the bar is for `used` percent: green, then amber, then red.
+pub fn usage_color(t: Tokens, used: f32) -> Color {
+    if used >= 95.0 {
+        t.error
+    } else if used >= 80.0 {
+        t.warning
+    } else {
+        t.primary_text
+    }
+}
+
+fn usage_bar<'a>(t: Tokens, w: &polaris_core::usage::Window) -> El<'a> {
+    let left = (100.0 - w.used).max(0.0);
+    let color = usage_color(t, w.used);
+    let filled = (w.used.round() as u16).min(100);
+    let track = container(
+        row![
+            container(space()).width(Length::FillPortion(filled.max(1))).height(6).style(move |_| surface(color, Color::TRANSPARENT, 3.0)),
+            space().width(Length::FillPortion(100 - filled.min(99))),
+        ],
+    )
+    .width(Length::Fill)
+    .style(move |_| surface(if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.08) } else { t.accent }, Color::TRANSPARENT, 3.0));
+    let reset = match w.resets_at {
+        Some(at) if at > now_secs() => format!("resets in {}", ago_long(at - now_secs())),
+        Some(_) => "reset".to_owned(),
+        None => String::new(),
+    };
+    column![
+        row![
+            text(w.label.clone()).size(t.s(12.0)),
+            space::horizontal(),
+            text(format!("{left:.0}% left")).size(t.s(12.0)).color(color),
+        ],
+        // The bar shows what is used, so it fills up as the limit gets close.
+        crate::anim::reveal(track, popup_bg(t), 3.0).rise(0.0).duration(0.35),
+        text(format!("{:.0}% used{}{}", w.used, if reset.is_empty() { "" } else { " · " }, reset)).size(t.s(11.0)).color(t.muted_foreground),
+    ]
+    .spacing(5)
+    .into()
 }

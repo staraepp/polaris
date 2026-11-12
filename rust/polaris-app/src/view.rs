@@ -1120,6 +1120,17 @@ impl App {
         let tool = |name: &'static str, msg: Msg| -> El<'a> {
             button(icon(name, t.s(16.0), t.muted_foreground)).on_press(msg).padding(7).flat(None, t.accent, t.muted_foreground, 99.0)
         };
+        // The usage button: the gauge turns amber / red as the 5-hour limit fills up.
+        let usage_ink = self
+            .usage
+            .as_ref()
+            .and_then(|u| u.windows.first())
+            .map(|w| if w.used >= 80.0 { crate::popups::usage_color(t, w.used) } else { t.muted_foreground })
+            .unwrap_or(t.muted_foreground);
+        let usage_btn: El<'a> = crate::anim::probe(
+            button(icon("gauge", t.s(16.0), usage_ink)).on_press(Msg::OpenPopup(PopupKind::Usage)).padding(7).flat(None, t.accent, usage_ink, 99.0),
+            |r| Msg::PillAt(PopupKind::Usage, r),
+        );
 
         let controls = row![
             model_pill,
@@ -1130,7 +1141,7 @@ impl App {
             isolation,
             space::horizontal(),
             tool("paperclip", Msg::ComingSoon("Attachments".into())),
-            tool("circle-dashed", Msg::OpenPopup(PopupKind::Effort)),
+            usage_btn,
             send,
         ]
         .spacing(2)
@@ -1176,7 +1187,7 @@ impl App {
             border: Border { color: crate::theme::edge(strip_bg, t.border), width: 1.0, radius: iced::border::bottom(14.0) },
             ..Default::default()
         });
-        let with_strip = column![crate::anim::probe(card, Msg::ComposerAt), container(strip).padding([0, 16])];
+        let with_strip = column![card, container(strip).padding([0, 16])];
         container(container(with_strip).max_width(CONTENT_WIDTH))
             .center_x(Length::Fill)
             .padding(Padding { top: 8.0, right: 20.0, bottom: 16.0, left: 20.0 })

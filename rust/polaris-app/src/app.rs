@@ -98,11 +98,12 @@ pub enum Flag {
     IdleBeam,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PopupKind {
     Model,
     Effort,
     Access,
+    Usage,
 }
 
 #[derive(Clone, Debug)]
@@ -212,7 +213,9 @@ pub enum Msg {
     OpenPath(PathBuf),
     ComingSoon(String),
     RefreshGit,
-    ComposerAt(iced::Rectangle),
+    PillAt(PopupKind, iced::Rectangle),
+    RefreshUsage,
+    UsageLoaded(Result<polaris_core::usage::Usage, String>),
     Shot(iced::window::Screenshot),
     CloseComingSoon,
 }
@@ -307,7 +310,11 @@ pub struct App {
     /// "Coming soon" dialog for a feature that is not ready (isolation).
     pub coming_soon: Option<String>,
     /// The composer card's bounds, for placing its pickers.
-    pub composer_at: Option<iced::Rectangle>,
+    pub pill_at: HashMap<PopupKind, iced::Rectangle>,
+    /// Claude subscription usage (the composer's usage button).
+    pub usage: Option<polaris_core::usage::Usage>,
+    pub usage_error: Option<String>,
+    pub usage_loading: bool,
 }
 
 impl App {
@@ -359,7 +366,10 @@ impl App {
             running: HashMap::new(),
             md: HashMap::new(),
             coming_soon: None,
-            composer_at: None,
+            pill_at: HashMap::new(),
+            usage: None,
+            usage_error: None,
+            usage_loading: false,
         };
         // `polaris /path/to/repo` opens that folder as a project.
         if let Some(arg) = std::env::args().nth(1) {
@@ -389,6 +399,14 @@ impl App {
         }
         let boot = Task::batch([all_git, load_providers()].into_iter().chain(import).chain(crate::shot::boot()));
         (app, boot)
+    }
+
+    pub fn fetch_usage(&mut self) -> Task<Msg> {
+        if self.usage_loading {
+            return Task::none();
+        }
+        self.usage_loading = true;
+        Task::perform(async { polaris_core::usage::fetch().await.map_err(|e| format!("{e:#}")) }, Msg::UsageLoaded)
     }
 
     /// Reads every project's branch and changes again.
@@ -608,6 +626,12 @@ impl App {
             }
             Msg::OpenPopup(kind) => {
                 self.popup = Some(Popup { kind });
+                if kind == PopupKind::Usage {
+                    let stale = self.usage.as_ref().is_none_or(|u| now_secs().saturating_sub(u.fetched_at) > 60);
+                    if stale {
+                        return self.fetch_usage();
+                    }
+                }
                 self.model_query.clear();
                 if kind == PopupKind::Model {
                     if let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) {
@@ -925,7 +949,20 @@ impl App {
             }
             Msg::CloseComingSoon => self.coming_soon = None,
             Msg::RefreshGit => return self.git_all(),
-            Msg::ComposerAt(r) => self.composer_at = Some(r),
+            Msg::PillAt(kind, r) => {
+                self.pill_at.insert(kind, r);
+            }
+            Msg::RefreshUsage => return self.fetch_usage(),
+            Msg::UsageLoaded(r) => {
+                self.usage_loading = false;
+                match r {
+                    Ok(u) => {
+                        self.usage = Some(u);
+                        self.usage_error = None;
+                    }
+                    Err(e) => self.usage_error = Some(e),
+                }
+            }
             Msg::Shot(s) => return crate::shot::save(s),
             Msg::Agent(thread_id, ev) => {
                 let done = ev == AgentEvent::Done;
