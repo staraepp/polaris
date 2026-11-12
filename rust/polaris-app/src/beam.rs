@@ -1,4 +1,4 @@
-//! The animated composer border and the small canvas animations (Orbie, the
+//! The animated composer border and the small canvas animations (the
 //! activity orb). Drawn with Iced's canvas from the current time `t` (seconds).
 
 use crate::app::Msg;
@@ -92,12 +92,15 @@ impl canvas::Program<Msg> for Beam {
         let now = clock.secs();
         let head = (now / self.look.duration).fract() * TAU;
         let breathe = 0.5 + 0.5 * (now / self.look.duration * TAU).sin();
-        const N: usize = 140;
+        // Short butt-capped segments: round caps on overlapping translucent
+        // strokes drew beads along the border, worst in the rounded corners.
+        let perimeter = 2.0 * (w + h);
+        let n_seg = ((perimeter / 3.5) as usize).clamp(120, 900);
         let pt = |i: usize| {
-            let p = outline(w, h, self.radius - 1.0, i as f32 / N as f32);
+            let p = outline(w, h, self.radius - 1.0, i as f32 / n_seg as f32);
             Point::new(p.x + 1.0, p.y + 1.0)
         };
-        for i in 0..N {
+        for i in 0..n_seg {
             let (a, b) = (pt(i), pt(i + 1));
             let mid = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
             let ang = (mid.y - cy).atan2(mid.x - cx).rem_euclid(TAU);
@@ -122,76 +125,11 @@ impl canvas::Program<Msg> for Beam {
             for (width, alpha) in [(9.0, 0.12), (4.0, 0.3), (2.0, 1.0)] {
                 frame.stroke(
                     &path,
-                    Stroke::default().with_width(width).with_color(Color { a: k * alpha, ..base }).with_line_cap(canvas::LineCap::Round),
+                    Stroke::default().with_width(width).with_color(Color { a: k * alpha, ..base }).with_line_cap(canvas::LineCap::Butt),
                 );
             }
         }
         vec![frame.into_geometry()]
-    }
-}
-
-/// Orbie: a ball that hops while the agent works and sleeps when idle for long.
-pub struct Orbie {
-    /// 0..18, from the project's name (`shape_for`); 0 is Orbie's own ball.
-    pub shape: u8,
-    pub working: bool,
-    pub asleep: bool,
-    pub body: Color,
-}
-
-#[derive(Default)]
-pub struct BotState {
-    clock: Clock,
-    cache: canvas::Cache,
-    color: std::cell::Cell<Option<Color>>,
-}
-
-impl Orbie {
-    fn paint(&self, t: f32, frame: &mut Frame, size: iced::Size) {
-        let s = size.width.min(size.height);
-        let hop = if self.working { ((t * 7.0).sin().abs()) * s * 0.18 } else { 0.0 };
-        let squash = if self.working { 1.0 - 0.08 * (1.0 - (t * 7.0).sin().abs()) } else { 1.0 };
-        let c = Point::new(size.width / 2.0, size.height / 2.0 + s * 0.08 - hop);
-        let (rx, ry) = (s * 0.42, s * 0.38 * squash);
-        let shadow = Path::circle(Point::new(c.x, size.height / 2.0 + s * 0.42), s * 0.22 * (1.0 - hop / (s * 0.4)));
-        frame.fill(&shadow, Color { a: 0.18, ..Color::BLACK });
-        let body = body_path(self.shape, c, rx, ry);
-        frame.fill(&body, self.body);
-        let sheen = Path::circle(Point::new(c.x - rx * 0.25, c.y - ry * 0.4), s * 0.14);
-        frame.fill(&sheen, Color { a: 0.28, ..Color::WHITE });
-        let eye = Color::from_rgb8(0x2a, 0x10, 0x18);
-        let blink = self.working && (t % 3.6) > 3.45;
-        for dx in [-0.17, 0.17] {
-            let p = Point::new(c.x + s * dx, c.y + s * 0.02);
-            if self.asleep || blink {
-                let line = Path::line(Point::new(p.x - s * 0.07, p.y), Point::new(p.x + s * 0.07, p.y));
-                frame.stroke(&line, Stroke::default().with_width((s * 0.06).max(1.0)).with_color(eye).with_line_cap(canvas::LineCap::Round));
-            } else {
-                frame.fill(&Path::circle(p, s * 0.07), eye);
-            }
-        }
-    }
-}
-
-impl canvas::Program<Msg> for Orbie {
-    type State = BotState;
-
-    fn update(&self, _: &mut BotState, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Msg>> {
-        if self.working { redraw_on_frame(event) } else { None }
-    }
-
-    fn draw(&self, state: &BotState, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        // Only a bot that is moving is redrawn every frame; a still one is cached.
-        if self.working {
-            let mut frame = Frame::new(renderer, bounds.size());
-            self.paint(state.clock.secs(), &mut frame, bounds.size());
-            return vec![frame.into_geometry()];
-        }
-        if state.color.get() != Some(self.body) {
-            state.cache.clear();
-            state.color.set(Some(self.body));
-        }
-        vec![state.cache.draw(renderer, bounds.size(), |frame| self.paint(0.0, frame, bounds.size()))]
     }
 }
 
@@ -248,34 +186,36 @@ pub fn shape_for(project: &str) -> u8 {
     (h % 18) as u8
 }
 
-/// Eight silhouettes cover the library's 18 shapes (two or three shape ids share one).
-fn body_path(shape: u8, c: Point, rx: f32, ry: f32) -> Path {
-    let poly = |n: usize, rot: f32, squash: f32| {
-        Path::new(|b| {
-            for i in 0..n {
-                let a = rot + i as f32 / n as f32 * TAU;
-                let p = Point::new(c.x + rx * a.cos(), c.y + ry * a.sin() * squash);
-                if i == 0 { b.move_to(p) } else { b.line_to(p) }
+/// The faint blueprint drawn over the sidebar header's glow (the Electron
+/// app's sidebar artwork): a target ring, a dashed rule and a few crosses.
+#[derive(Default)]
+pub struct HeaderArt {
+    pub ink: Color,
+}
+
+impl canvas::Program<Msg> for HeaderArt {
+    type State = canvas::Cache;
+
+    fn draw(&self, cache: &canvas::Cache, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
+        vec![cache.draw(renderer, bounds.size(), |f| {
+            let w = bounds.width;
+            let line = |a: f32| Stroke::default().with_width(1.0).with_color(Color { a, ..self.ink });
+            let c = Point::new(w * 0.62, 34.0);
+            f.stroke(&Path::circle(c, 15.0), line(0.13));
+            f.stroke(&Path::circle(c, 5.0), line(0.1));
+            f.stroke(&Path::line(Point::new(c.x - 24.0, c.y), Point::new(c.x + 24.0, c.y)), line(0.1));
+            f.stroke(&Path::line(Point::new(c.x, c.y - 24.0), Point::new(c.x, c.y + 24.0)), line(0.1));
+            // A dashed vertical rule near the right edge.
+            let x = w * 0.87;
+            let mut y = 6.0;
+            while y < bounds.height - 6.0 {
+                f.stroke(&Path::line(Point::new(x, y), Point::new(x, (y + 4.0).min(bounds.height))), line(0.14));
+                y += 8.0;
             }
-            b.close();
-        })
-    };
-    match shape % 18 {
-        0 | 1 => Path::new(|b| {
-            b.ellipse(canvas::path::arc::Elliptical {
-                center: c,
-                radii: iced::Vector::new(rx, ry),
-                rotation: iced::Radians(0.0),
-                start_angle: iced::Radians(0.0),
-                end_angle: iced::Radians(TAU),
-            })
-        }),
-        2 | 3 | 4 => Path::rounded_rectangle(Point::new(c.x - rx, c.y - ry), iced::Size::new(rx * 2.0, ry * 2.0), (rx * 0.45).into()),
-        5 | 6 => poly(3, -PI / 2.0, 1.0),
-        7 | 8 => poly(6, 0.0, 1.0),
-        9 | 10 => poly(4, PI / 4.0, 1.0),
-        11 | 12 => poly(5, -PI / 2.0, 1.0),
-        13 | 14 | 15 => Path::rounded_rectangle(Point::new(c.x - rx, c.y - ry * 0.8), iced::Size::new(rx * 2.0, ry * 1.8), (rx * 0.9).into()),
-        _ => poly(8, PI / 8.0, 1.0),
+            for (px, py) in [(w * 0.28, 40.0), (w * 0.47, 18.0), (w * 0.8, 50.0), (w * 0.12, 54.0)] {
+                f.stroke(&Path::line(Point::new(px - 3.0, py), Point::new(px + 3.0, py)), line(0.16));
+                f.stroke(&Path::line(Point::new(px, py - 3.0), Point::new(px, py + 3.0)), line(0.16));
+            }
+        })]
     }
 }

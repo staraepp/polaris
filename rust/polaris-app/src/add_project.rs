@@ -51,7 +51,7 @@ impl App {
     pub fn add_project_overlay<'a>(&'a self, t: Tokens, a: &'a AddProject) -> El<'a> {
         let head_left: El<'a> = match a.source {
             Some(src) => row![
-                button(icon("arrow-left", t.s(14.0), t.muted_foreground)).on_press(Msg::AddPick(None)).padding(6).style(flat_button(None, t.accent, t.muted_foreground, 6.0)),
+                button(icon("arrow-left", t.s(14.0), t.muted_foreground)).on_press(Msg::AddPick(None)).padding(6).flat(None, t.accent, t.muted_foreground, 6.0),
                 text(src.title()).size(t.s(15.0)),
             ]
             .spacing(8)
@@ -59,7 +59,7 @@ impl App {
             .into(),
             None => text("Add project").size(t.s(15.0)).into(),
         };
-        let close = button(icon("x", t.s(14.0), t.muted_foreground)).on_press(Msg::CloseAdd).padding(6).style(flat_button(None, t.accent, t.muted_foreground, 6.0));
+        let close = button(icon("x", t.s(14.0), t.muted_foreground)).on_press(Msg::CloseAdd).padding(6).flat(None, t.accent, t.muted_foreground, 6.0);
 
         let source_row = |ic: &'static str, title: &str, hint: &str, src: AddSource| -> El<'a> {
             button(
@@ -74,7 +74,7 @@ impl App {
             .on_press(Msg::AddPick(Some(src)))
             .width(Length::Fill)
             .padding([8, 10])
-            .style(flat_button(None, t.accent, t.foreground, 10.0))
+            .flat(None, t.accent, t.foreground, 10.0)
             .into()
         };
         let label = |s: &str| -> El<'a> { text(s.to_owned()).size(t.s(11.0)).color(t.muted_foreground).into() };
@@ -106,14 +106,14 @@ impl App {
                         button(row![icon("folder", t.s(13.0), t.foreground), text("Browse…").size(t.s(12.0))].spacing(6).align_y(Alignment::Center))
                             .on_press(Msg::AddBrowse)
                             .padding([6, 12])
-                            .style(flat_button(Some(t.accent), t.border, t.foreground, 8.0)),
+                            .flat(Some(t.accent), t.border, t.foreground, 8.0),
                     );
                 } else {
                     col = col.push(label(if matches!(src, AddSource::New) { "Create in" } else { "Clone into" }));
                     col = col.push(
                         row![
                             field(t, "~/projects", &a.dest, Msg::AddDest).width(Length::Fill),
-                            button(text("Browse…").size(t.s(12.0))).on_press(Msg::AddBrowse).padding([9, 12]).style(flat_button(Some(t.accent), t.border, t.foreground, 8.0)),
+                            button(text("Browse…").size(t.s(12.0))).on_press(Msg::AddBrowse).padding([9, 12]).flat(Some(t.accent), t.border, t.foreground, 8.0),
                         ]
                         .spacing(8),
                     );
@@ -150,7 +150,7 @@ impl App {
             .width(520)
             .style(move |_| container::Style {
                 background: Some(Background::Color(t.card)),
-                border: Border { color: t.input, width: 1.0, radius: 16.0.into() },
+                border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: 16.0.into() },
                 shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.4), offset: Vector::new(0.0, 14.0), blur_radius: 44.0 },
                 ..Default::default()
             });

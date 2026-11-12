@@ -4,7 +4,6 @@ use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
-const CONTENT_WIDTH: f32 = 730.0;
 use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text, text_input};
 use iced::{Alignment, Background, Border, Color, Length, Padding, Shadow, Vector};
 use polaris_core::catalog::{self, Access};
@@ -15,7 +14,7 @@ pub fn pill<'a>(t: Tokens, lead: El<'a>, label: String, kind: PopupKind, active:
     button(row![lead, text(label).size(t.s(13.0)), icon("chevron-down", t.s(12.0), t.muted_foreground)].spacing(6).align_y(Alignment::Center))
         .on_press(Msg::OpenPopup(kind))
         .padding([6, 10])
-        .style(flat_button(active.then_some(t.accent), t.accent, t.foreground, 10.0))
+        .flat(active.then_some(t.accent), t.accent, t.foreground, 10.0)
         .into()
 }
 
@@ -41,8 +40,8 @@ pub fn access_icon_name(a: Access) -> &'static str {
 
 fn popup_surface(t: Tokens) -> impl Fn(&iced::Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(if t.dark { Color::from_rgb8(0x16, 0x16, 0x16) } else { Color::WHITE })),
-        border: Border { color: if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.1) } else { t.border }, width: 1.0, radius: 14.0.into() },
+        background: Some(Background::Color(popup_bg(t))),
+        border: Border { color: crate::theme::edge(popup_bg(t), if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.1) } else { t.border }), width: 1.0, radius: 14.0.into() },
         shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.35), offset: Vector::new(0.0, 10.0), blur_radius: 28.0 },
         ..Default::default()
     }
@@ -58,15 +57,14 @@ impl App {
             PopupKind::Effort => (self.effort_popup(t, thread), 270.0),
             PopupKind::Model => (self.model_popup(t, thread), 430.0),
         };
-        let bg = if t.dark { Color::from_rgb8(0x16, 0x16, 0x16) } else { Color::WHITE };
+        let bg = popup_bg(t);
         let boxed = crate::anim::reveal(container(content).width(w).padding(6).style(popup_surface(t)), bg, 14.0);
-        // Always the same place: just above the composer's left edge.
-        let main_w = (self.window.width - 286.0 - 8.0).max(200.0);
-        let card_w = CONTENT_WIDTH.min(main_w - 40.0);
-        let left = 286.0 + (main_w - card_w) / 2.0 + 6.0;
-        let lines = self.editor.line_count().max(1) as f32;
-        let card_h = 28.0 + (lines * 21.0 + 6.0).clamp(48.0, 220.0) + 10.0 + 38.0;
-        let bottom = 8.0 + 20.0 + card_h + 8.0;
+        // Just above the composer card's left edge (its bounds come from `anim::probe`).
+        let (left, bottom) = match self.composer_at {
+            Some(r) => (r.x + 6.0, (self.window.height - r.y + 8.0).max(0.0)),
+            None => (300.0, 140.0),
+        };
+        let left = left.min((self.window.width - w - 12.0).max(0.0));
         stack![
             mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Msg::ClosePopup).on_right_press(Msg::ClosePopup),
             container(boxed)
@@ -94,7 +92,7 @@ impl App {
                 .on_press(Msg::PickAccess(a))
                 .width(Length::Fill)
                 .padding([8, 10])
-                .style(flat_button(on.then_some(t.accent), t.accent, t.foreground, 8.0)),
+                .flat(on.then_some(t.accent), t.accent, t.foreground, 8.0),
             );
         }
         col.into()
@@ -114,7 +112,7 @@ impl App {
                     .on_press(Msg::PickLevel(l.id.to_owned()))
                     .width(Length::Fill)
                     .padding([7, 10])
-                    .style(flat_button((cur == l.id).then_some(t.accent), t.accent, t.foreground, 8.0)),
+                    .flat((cur == l.id).then_some(t.accent), t.accent, t.foreground, 8.0),
             );
         }
         col.into()
@@ -127,7 +125,7 @@ impl App {
             let b = button(container(ic).center_x(28).center_y(28))
                 .on_press(Msg::SetRail(r))
                 .padding(2)
-                .style(flat_button(on.then_some(t.accent), t.accent, t.foreground, 8.0));
+                .flat(on.then_some(t.accent), t.accent, t.foreground, 8.0);
             row![
                 container(space().width(2).height(18)).style(move |_| surface(if on { t.primary } else { Color::TRANSPARENT }, Color::TRANSPARENT, 2.0)),
                 b
@@ -202,11 +200,11 @@ impl App {
             .on_press(Msg::PickModel(m.id.to_owned()))
             .width(Length::Fill)
             .padding([7, 10])
-            .style(flat_button(selected.then_some(t.accent), t.accent, t.foreground, 8.0));
+            .flat(selected.then_some(t.accent), t.accent, t.foreground, 8.0);
             let star = button(icon("star", t.s(14.0), if starred { t.warning } else { t.muted_foreground }))
                 .on_press(Msg::ToggleFavorite(m.id.to_owned()))
                 .padding(6)
-                .style(flat_button(None, t.accent, t.muted_foreground, 6.0));
+                .flat(None, t.accent, t.muted_foreground, 6.0);
             list = list.push(row![main, star].align_y(Alignment::Center));
         }
         if !any {

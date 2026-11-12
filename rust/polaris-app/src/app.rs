@@ -93,7 +93,6 @@ pub enum Flag {
     ConfirmDelete,
     OpenLastThread,
     RightPanel,
-    NewProjectsIsolated,
     Calm,
     ComposerBeam,
     IdleBeam,
@@ -153,7 +152,6 @@ pub enum Msg {
     RenameInput(String),
     RenameSubmit,
     SetHidden(String, bool),
-    SetSandbox(String, bool),
     DeleteProject(String),
     CopyPath(String),
     OpenFolder(String),
@@ -212,6 +210,11 @@ pub enum Msg {
     SetDefaultProvider(ProviderKind),
     TogglePathInput,
     OpenPath(PathBuf),
+    ComingSoon(String),
+    RefreshGit,
+    ComposerAt(iced::Rectangle),
+    Shot(iced::window::Screenshot),
+    CloseComingSoon,
 }
 
 fn local_hour() -> u32 {
@@ -301,6 +304,10 @@ pub struct App {
     pub running: HashMap<String, iced::task::Handle>,
     /// Markdown cache for assistant messages, parallel to each thread's messages.
     pub md: HashMap<String, Vec<Option<markdown::Content>>>,
+    /// "Coming soon" dialog for a feature that is not ready (isolation).
+    pub coming_soon: Option<String>,
+    /// The composer card's bounds, for placing its pickers.
+    pub composer_at: Option<iced::Rectangle>,
 }
 
 impl App {
@@ -351,6 +358,8 @@ impl App {
             notice,
             running: HashMap::new(),
             md: HashMap::new(),
+            coming_soon: None,
+            composer_at: None,
         };
         // `polaris /path/to/repo` opens that folder as a project.
         if let Some(arg) = std::env::args().nth(1) {
@@ -358,6 +367,9 @@ impl App {
                 app.page = Page::Chat;
                 app.active_thread = app.latest_thread_of(&id).or_else(|| app.store.add_thread(&id, ProviderKind::Claude).ok());
             }
+        }
+        if std::env::var("POLARIS_SHOT_PAGE").as_deref() == Ok("chat") {
+            app.page = Page::Chat;
         }
         if app.active_thread.is_none() && app.store.state.settings.open_last_thread {
             app.active_thread = app
@@ -369,26 +381,25 @@ impl App {
                 .max_by_key(|t| t.updated_at)
                 .map(|t| t.id.clone());
         }
-        let all_git: Vec<Task<Msg>> = app
-            .store
-            .state
-            .projects
-            .iter()
-            .map(|p| {
-                let (id, dir) = (p.id.clone(), p.path.clone());
-                Task::perform(
-                    async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
-                    move |g| Msg::GitLoaded(id.clone(), g),
-                )
-            })
-            .collect();
+        let all_git = app.git_all();
         let first_run = app.store.state.projects.is_empty() && polaris_core::import::default_db().exists();
         let import = if first_run { vec![app.import_task()] } else { vec![] };
         if let Some(id) = app.active_thread.clone() {
             app.markdown_for(&id);
         }
-        let boot = Task::batch(all_git.into_iter().chain([load_providers()]).chain(import));
+        let boot = Task::batch([all_git, load_providers()].into_iter().chain(import).chain(crate::shot::boot()));
         (app, boot)
+    }
+
+    /// Reads every project's branch and changes again.
+    fn git_all(&self) -> Task<Msg> {
+        Task::batch(self.store.state.projects.iter().map(|p| {
+            let (id, dir) = (p.id.clone(), p.path.clone());
+            Task::perform(
+                async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
+                move |g| Msg::GitLoaded(id.clone(), g),
+            )
+        }))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -775,7 +786,6 @@ impl App {
                     Flag::ConfirmDelete => s.confirm_delete = !s.confirm_delete,
                     Flag::OpenLastThread => s.open_last_thread = !s.open_last_thread,
                     Flag::RightPanel => s.show_right_panel = !s.show_right_panel,
-                    Flag::NewProjectsIsolated => s.new_projects_isolated = !s.new_projects_isolated,
                     Flag::Calm => s.calm = !s.calm,
                     Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
                     Flag::IdleBeam => s.idle_beam = !s.idle_beam,
@@ -851,10 +861,6 @@ impl App {
                     }
                 }
             }
-            Msg::SetSandbox(id, on) => {
-                self.menu = None;
-                let r = self.store.set_sandbox(&id, on); self.report(r);
-            }
             Msg::DeleteProject(id) => {
                 self.menu = None;
                 let doomed: Vec<String> = self
@@ -912,6 +918,15 @@ impl App {
                 }
             }
             Msg::Send => return self.send(),
+            Msg::ComingSoon(what) => {
+                self.menu = None;
+                self.popup = None;
+                self.coming_soon = Some(what);
+            }
+            Msg::CloseComingSoon => self.coming_soon = None,
+            Msg::RefreshGit => return self.git_all(),
+            Msg::ComposerAt(r) => self.composer_at = Some(r),
+            Msg::Shot(s) => return crate::shot::save(s),
             Msg::Agent(thread_id, ev) => {
                 let done = ev == AgentEvent::Done;
                 self.apply_event(&thread_id, ev);
@@ -976,7 +991,8 @@ impl App {
             model: thread.model.clone(),
             effort: thread.effort.clone(),
             access: thread.access,
-            sandbox: project.sandbox,
+            // Isolation is "coming soon": no turn runs in the sandbox for now.
+            sandbox: false,
         };
         self.started.insert(thread_id.clone(), Instant::now());
         self.snapshots.insert(thread_id.clone(), polaris_core::git::snapshot(&project.path));

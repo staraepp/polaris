@@ -58,7 +58,7 @@ impl App {
     pub fn dashboard_page(&self, t: Tokens) -> El<'_> {
         let working = self.running.len();
         let greeting = row![
-            crate::view::orbie(t.s(44.0), working > 0, false),
+            crate::view::orbie(t, t.s(56.0), if working > 0 { crate::bot::Mood::Working } else { crate::bot::Mood::Idle }, !self.settings().calm),
             column![
                 text(greeting_for(self.hour)).size(t.s(18.0)),
                 text(pulse_sentence(working)).size(t.s(14.0)).color(t.muted_foreground),
@@ -78,13 +78,13 @@ impl App {
                     button(text("Add project").size(t.s(12.0)))
                         .on_press(Msg::OpenAdd)
                         .padding([6, 10])
-                        .style(flat_button(Some(t.accent), t.border, t.foreground, 8.0)),
+                        .flat(Some(t.accent), t.border, t.foreground, 8.0),
                 );
                 start = start.push(
                     button(text("Import from Polaris (Electron)").size(t.s(12.0)))
                         .on_press(Msg::ImportElectron)
                         .padding([6, 10])
-                        .style(flat_button(Some(t.accent), t.border, t.foreground, 8.0)),
+                        .flat(Some(t.accent), t.border, t.foreground, 8.0),
                 );
             }
             Some((first, rest)) => {
@@ -114,7 +114,7 @@ impl App {
                         .on_press(Msg::NewThread(p.id.clone()))
                         .width(Length::Fill)
                         .padding([6, 10])
-                        .style(flat_button(None, t.accent, t.foreground, 8.0)),
+                        .flat(None, t.accent, t.foreground, 8.0),
                     );
                 }
             }
@@ -131,7 +131,7 @@ impl App {
             list = list.push(
                 button(
                     row![
-                        project_bot(t, pname, t.s(18.0), busy),
+                        project_bot(t, pname, t.s(18.0), if busy { crate::bot::Mood::Working } else { crate::bot::Mood::Idle }, busy && !self.settings().calm),
                         text(&th.title).size(t.s(13.0)).width(Length::Fill).wrapping(text::Wrapping::None),
                         text(pname).size(t.s(12.0)).color(t.muted_foreground),
                         text(if busy { "Working".to_owned() } else { ago(th.updated_at) }).size(t.s(12.0)).color(if busy { t.primary_text } else { t.muted_foreground }),
@@ -142,7 +142,7 @@ impl App {
                 .on_press(Msg::SelectThread(th.id.clone()))
                 .width(Length::Fill)
                 .padding([7, 10])
-                .style(flat_button(None, t.accent, t.foreground, 8.0)),
+                .flat(None, t.accent, t.foreground, 8.0),
             );
         }
         if recent.is_empty() {
