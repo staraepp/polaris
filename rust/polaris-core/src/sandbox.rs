@@ -1,0 +1,180 @@
+//! Isolated agent runs with bubblewrap (`bwrap`).
+//!
+//! Inside the sandbox the agent sees: a read-only system (`/usr`, `/etc`, ...),
+//! an empty `$HOME` (tmpfs), a private `/tmp`, and the project folder
+//! read-write. Everything else on the machine (other repos, `~/.ssh`, browser
+//! profiles, ...) does not exist for it. The network stays on because the agent
+//! has to reach its API. Only the agent's own config (`~/.claude`, `~/.codex`)
+//! and a read-only `~/.gitconfig` are mounted so login and commits keep working.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+
+#[derive(Clone, Debug)]
+pub struct SandboxSpec {
+    pub project_dir: PathBuf,
+    pub home: PathBuf,
+    /// Absolute path of the agent binary on the host.
+    pub program: PathBuf,
+    /// Host `$PATH`, used to find tools installed under `$HOME`.
+    pub path_env: String,
+}
+
+/// Home subpaths the agents need to log in and keep their session history.
+const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".config/claude"];
+const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude"];
+
+pub fn bwrap_available() -> bool {
+    find_in_path("bwrap", &std::env::var("PATH").unwrap_or_default()).is_some()
+}
+
+pub fn find_in_path(name: &str, path_env: &str) -> Option<PathBuf> {
+    std::env::split_paths(path_env)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
+
+/// The `bwrap` arguments (without the program and its arguments).
+pub fn bwrap_args(spec: &SandboxSpec) -> Vec<OsString> {
+    let mut a: Vec<OsString> = Vec::new();
+    let mut push = |parts: &[&std::ffi::OsStr]| a.extend(parts.iter().map(|p| (*p).to_owned()));
+    let s = |x: &'static str| std::ffi::OsStr::new(x);
+
+    push(&[s("--die-with-parent"), s("--new-session")]);
+    push(&[s("--unshare-user"), s("--unshare-pid"), s("--unshare-ipc")]);
+    push(&[s("--unshare-uts"), s("--unshare-cgroup-try")]);
+
+    // System, read-only. Merged-/usr distros symlink /bin, /lib, ... into /usr.
+    for dir in ["/usr", "/etc", "/opt"] {
+        if Path::new(dir).exists() {
+            push(&[s("--ro-bind"), dir.as_ref(), dir.as_ref()]);
+        }
+    }
+    for dir in ["/bin", "/sbin", "/lib", "/lib64"] {
+        let p = Path::new(dir);
+        if let Ok(target) = std::fs::read_link(p) {
+            push(&[s("--symlink"), target.as_os_str(), dir.as_ref()]);
+        } else if p.exists() {
+            push(&[s("--ro-bind"), dir.as_ref(), dir.as_ref()]);
+        }
+    }
+    // resolv.conf is usually a symlink into /run.
+    if Path::new("/run/systemd/resolve").exists() {
+        push(&[
+            s("--ro-bind"),
+            s("/run/systemd/resolve"),
+            s("/run/systemd/resolve"),
+        ]);
+    }
+    push(&[s("--proc"), s("/proc"), s("--dev"), s("/dev")]);
+    push(&[s("--tmpfs"), s("/tmp"), s("--tmpfs"), s("/var/tmp")]);
+
+    // Empty home, then add back only what the agent needs.
+    push(&[s("--tmpfs"), spec.home.as_os_str()]);
+    let mut ro_dirs: Vec<PathBuf> = std::env::split_paths(&spec.path_env)
+        .filter(|d| d.starts_with(&spec.home) && d.exists())
+        .collect();
+    if let Ok(real) = spec.program.canonicalize() {
+        if let Some(dir) = real.parent() {
+            if dir.starts_with(&spec.home) {
+                ro_dirs.push(dir.to_owned());
+            }
+        }
+    }
+    for rel in READONLY_HOME {
+        ro_dirs.push(spec.home.join(rel));
+    }
+    ro_dirs.sort();
+    ro_dirs.dedup();
+    for d in ro_dirs.iter().filter(|d| d.exists() && **d != spec.project_dir) {
+        push(&[s("--ro-bind"), d.as_os_str(), d.as_os_str()]);
+    }
+    for rel in WRITABLE_HOME {
+        let p = spec.home.join(rel);
+        if p.exists() {
+            push(&[s("--bind"), p.as_os_str(), p.as_os_str()]);
+        }
+    }
+
+    // The one place the agent may write.
+    push(&[
+        s("--bind"),
+        spec.project_dir.as_os_str(),
+        spec.project_dir.as_os_str(),
+    ]);
+    push(&[s("--chdir"), spec.project_dir.as_os_str()]);
+    push(&[s("--setenv"), s("HOME"), spec.home.as_os_str()]);
+    push(&[s("--setenv"), s("POLARIS_SANDBOX"), s("1")]);
+    a
+}
+
+/// Builds the command that runs `program args...` for a project, sandboxed or not.
+pub fn command(
+    program: &Path,
+    args: &[OsString],
+    project_dir: &Path,
+    sandboxed: bool,
+) -> anyhow::Result<Command> {
+    let mut cmd;
+    if sandboxed {
+        let path_env = std::env::var("PATH").unwrap_or_default();
+        let bwrap = find_in_path("bwrap", &path_env).ok_or_else(|| {
+            anyhow::anyhow!("bubblewrap (bwrap) is not installed; install it or turn the sandbox off for this project")
+        })?;
+        let spec = SandboxSpec {
+            project_dir: project_dir.to_owned(),
+            home: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()),
+            program: program.to_owned(),
+            path_env,
+        };
+        cmd = Command::new(bwrap);
+        cmd.args(bwrap_args(&spec)).arg("--").arg(program).args(args);
+    } else {
+        cmd = Command::new(program);
+        cmd.args(args).current_dir(project_dir);
+    }
+    cmd.kill_on_drop(true);
+    Ok(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::new_id;
+
+    #[test]
+    fn project_is_writable_and_rest_of_home_is_hidden() {
+        if !bwrap_available() {
+            eprintln!("skipping: bwrap not installed");
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let root = std::env::temp_dir().join(new_id("sbx"));
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        // A "secret" in the real home that must be invisible inside.
+        let secret = home.join(format!(".polaris-sbx-secret-{}", new_id("s")));
+        std::fs::write(&secret, "x").unwrap();
+
+        let script = format!(
+            "touch ok.txt && ! test -e '{}' && ! touch /usr/nope 2>/dev/null",
+            secret.display()
+        );
+        let sh = PathBuf::from("/bin/sh");
+        let mut cmd = command(&sh, &["-c".into(), script.into()], &project, true).unwrap();
+        let status = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async { cmd.status().await.unwrap() });
+        std::fs::remove_file(&secret).ok();
+        if !status.success() && !project.join("ok.txt").exists() {
+            // bwrap may be unusable here (no unprivileged user namespaces in CI).
+            eprintln!("skipping: bwrap could not start");
+            return;
+        }
+        assert!(status.success(), "sandbox script failed");
+        assert!(project.join("ok.txt").exists(), "project folder is writable");
+    }
+}
