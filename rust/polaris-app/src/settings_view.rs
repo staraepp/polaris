@@ -1,0 +1,317 @@
+//! Settings: a nav sidebar (same sections as the web app) and section cards.
+
+use crate::app::*;
+use crate::icons::icon;
+use crate::theme::Tokens;
+use crate::view::*;
+use iced::widget::{Column, button, column, container, row, space, text, toggler};
+use iced::{Alignment, Background, Border, Color, Length, Padding};
+use polaris_core::model::*;
+
+fn section_icon(s: Section) -> &'static str {
+    match s {
+        Section::Project => "folder",
+        Section::General => "settings",
+        Section::Appearance => "sun",
+        Section::Keybindings => "keyboard",
+        Section::SnapShots => "camera",
+        Section::Providers => "sparkle",
+        Section::Integrations => "plug",
+        Section::ScheduledTasks => "clock",
+        Section::SourceControl => "git-branch",
+        Section::Storage => "database",
+        Section::Connections => "globe",
+        Section::Archive => "archive",
+    }
+}
+
+impl App {
+    pub fn settings_sidebar(&self, t: Tokens, current: Section) -> El<'_> {
+        let back = button(
+            row![icon("arrow-left", t.s(14.0), t.muted_foreground), text("Back").size(t.s(13.0))]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        )
+        .on_press(Msg::CloseSettings)
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(flat_button(None, t.accent, t.foreground, 8.0));
+
+        let mut nav = Column::new().spacing(2);
+        for s in Section::ALL {
+            let active = s == current;
+            nav = nav.push(
+                button(
+                    row![
+                        icon(section_icon(s), t.s(14.0), if active { t.foreground } else { t.muted_foreground }),
+                        text(s.label()).size(t.s(13.0))
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Msg::GoSection(s))
+                .width(Length::Fill)
+                .padding([7, 12])
+                .style(flat_button(active.then_some(t.accent), t.accent, t.foreground, 8.0)),
+            );
+        }
+        column![back, nav].spacing(12).padding(10).into()
+    }
+
+    pub fn settings_page(&self, t: Tokens, s: Section) -> El<'_> {
+        let body: Column<'_, Msg> = match s {
+            Section::Project => self.s_projects(t),
+            Section::General => self.s_general(t),
+            Section::Appearance => self.s_appearance(t),
+            Section::Keybindings => self.s_keybindings(t),
+            Section::Providers => self.s_providers(t),
+            Section::SourceControl => self.s_source_control(t),
+            Section::Storage => self.s_storage(t),
+            Section::Archive => self.s_archive(t),
+            Section::SnapShots | Section::Integrations | Section::ScheduledTasks | Section::Connections => column![card(
+                t,
+                None,
+                vec![setting_row(
+                    t,
+                    "Not in the Rust build yet",
+                    "This page exists in the Electron app. It has not been ported.",
+                    space().into()
+                )]
+            )],
+        };
+        let page = column![text(s.label()).size(t.s(20.0)), body.spacing(22)].spacing(20).padding(Padding { top: 28.0, right: 24.0, bottom: 40.0, left: 24.0 });
+        smooth(t, container(container(page).max_width(720)).center_x(Length::Fill), key_of(&s.label()), false)
+    }
+
+    // -- sections -----------------------------------------------------------
+
+    fn s_general(&self, t: Tokens) -> Column<'_, Msg> {
+        let st = self.settings();
+        let providers: Vec<ProviderKind> = ProviderKind::ALL.to_vec();
+        let toggle = |label: &'static str, desc: &'static str, on: bool, f: Flag| {
+            setting_row(t, label, desc, toggler(on).on_toggle(move |_| Msg::Toggle(f)).into())
+        };
+        column![
+            card(
+                t,
+                Some("Projects & threads"),
+                vec![
+                    setting_row(
+                        t,
+                        "Default provider",
+                        "Used for new threads.",
+                        ghost_pick(t, providers, Some(st.default_provider), Msg::SetDefaultProvider).into(),
+                    ),
+                    toggle("Isolate new projects", "New projects start with the sandbox on.", st.new_projects_isolated, Flag::NewProjectsIsolated),
+                    toggle("Open last thread on launch", "Otherwise the app opens empty.", st.open_last_thread, Flag::OpenLastThread),
+                ]
+            ),
+            card(
+                t,
+                Some("Confirmations"),
+                vec![toggle("Confirm before deleting a project", "Ask before removing a project and its threads.", st.confirm_delete, Flag::ConfirmDelete)]
+            ),
+            card(
+                t,
+                Some("About"),
+                vec![setting_row(t, "Polaris (Rust)", concat!("Version ", env!("CARGO_PKG_VERSION")), space().into())]
+            ),
+        ]
+    }
+
+    fn s_appearance(&self, t: Tokens) -> Column<'_, Msg> {
+        let seg = |label: &'static str, on: bool, msg: Msg| -> El<'_> {
+            button(text(label).size(t.s(12.0)).color(if on { t.primary_foreground } else { t.foreground }))
+                .on_press(msg)
+                .padding([5, 14])
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if on {
+                        t.primary
+                    } else if matches!(status, button::Status::Hovered) {
+                        t.border
+                    } else {
+                        t.accent
+                    })),
+                    text_color: t.foreground,
+                    border: Border { radius: 8.0.into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let pct = format!("{}%", (self.settings().text_scale * 100.0).round());
+        let stepper = row![
+            seg("−", false, Msg::Scale(-0.05)),
+            container(text(pct).size(t.s(12.0))).width(48).center_x(48),
+            seg("+", false, Msg::Scale(0.05)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        column![
+            card(
+                t,
+                Some("Colors & themes"),
+                vec![setting_row(
+                    t,
+                    "Theme",
+                    "Dark or light. The green brand color is the same in both.",
+                    row![seg("Dark", t.dark, Msg::SetDark(true)), seg("Light", !t.dark, Msg::SetDark(false))].spacing(6).into(),
+                )]
+            ),
+            card(
+                t,
+                Some("Effects"),
+                vec![
+                    setting_row(t, "Calm mode", "No beams, orbs or hopping bots.", toggler(self.settings().calm).on_toggle(|_| Msg::Toggle(Flag::Calm)).into()),
+                    setting_row(t, "Composer beam", "A moving border around the composer while the agent works.", toggler(self.settings().composer_beam).on_toggle(|_| Msg::Toggle(Flag::ComposerBeam)).into()),
+                    setting_row(t, "Idle beam", "A faint beam even when nothing is running.", toggler(self.settings().idle_beam).on_toggle(|_| Msg::Toggle(Flag::IdleBeam)).into()),
+                ]
+            ),
+            card(t, Some("Interface"), vec![setting_row(t, "Text size", "Scales all text in the app.", stepper.into())]),
+            card(
+                t,
+                Some("Typography"),
+                vec![setting_row(t, "Fonts", "Uses your system sans-serif and monospace fonts.", space().into())]
+            ),
+        ]
+    }
+
+    fn s_projects(&self, t: Tokens) -> Column<'_, Msg> {
+        let mut rows = vec![];
+        for p in self.store.state.projects.iter().filter(|p| !p.hidden) {
+            let ctl = row![
+                text(if p.sandbox { "Isolated" } else { "Full access" }).size(t.s(12.0)).color(t.muted_foreground),
+                toggler(p.sandbox).on_toggle({
+                    let id = p.id.clone();
+                    move |on| Msg::SetSandbox(id.clone(), on)
+                }),
+                small_button(t, "Hide", Msg::SetHidden(p.id.clone(), true), false),
+                small_button(t, "Remove", Msg::DeleteProject(p.id.clone()), true),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            rows.push(setting_row(t, &p.name, &p.path.to_string_lossy(), ctl.into()));
+        }
+        if rows.is_empty() {
+            rows.push(setting_row(t, "No projects", "Add one from the sidebar.", space().into()));
+        }
+        column![card(t, Some("Projects"), rows)]
+    }
+
+    fn s_archive(&self, t: Tokens) -> Column<'_, Msg> {
+        let mut rows = vec![];
+        for p in self.store.state.projects.iter().filter(|p| p.hidden) {
+            let ctl = row![
+                small_button(t, "Show", Msg::SetHidden(p.id.clone(), false), false),
+                small_button(t, "Remove", Msg::DeleteProject(p.id.clone()), true),
+            ]
+            .spacing(8);
+            rows.push(setting_row(t, &p.name, &p.path.to_string_lossy(), ctl.into()));
+        }
+        if rows.is_empty() {
+            rows.push(setting_row(t, "Nothing hidden", "Projects you hide from the sidebar show up here.", space().into()));
+        }
+        column![card(t, Some("Hidden projects"), rows)]
+    }
+
+    fn s_providers(&self, t: Tokens) -> Column<'_, Msg> {
+        let mut rows = vec![];
+        for p in ProviderKind::ALL {
+            let found = self.providers.iter().find(|(k, _)| *k == p).and_then(|(_, f)| f.as_ref());
+            let (desc, chip) = match found {
+                Some((path, v)) => (format!("{}  {v}", path.display()), chip(t, "Installed", t.primary_text, t.primary_subtle)),
+                None => ("Not found on PATH.".to_owned(), chip(t, "Missing", t.warning, t.accent)),
+            };
+            rows.push(setting_row(t, p.label(), &desc, chip));
+        }
+        let bw = if self.bwrap { chip(t, "Available", t.primary_text, t.primary_subtle) } else { chip(t, "Missing", t.warning, t.accent) };
+        column![
+            card(t, Some("Agents"), rows),
+            card(t, Some("Isolation"), vec![setting_row(t, "bubblewrap", "Runs agents in a container that can only write to the project folder.", bw)]),
+        ]
+    }
+
+    fn s_keybindings(&self, t: Tokens) -> Column<'_, Msg> {
+        let k = |label: &'static str, keys: &'static str| setting_row(t, label, "", chip(t, keys, t.foreground, t.accent));
+        column![card(
+            t,
+            None,
+            vec![k("Send message", "Enter"), k("New line", "Shift + Enter"), k("Project menu", "Right click")]
+        )]
+    }
+
+    fn s_source_control(&self, t: Tokens) -> Column<'_, Msg> {
+        column![card(
+            t,
+            None,
+            vec![setting_row(
+                t,
+                "Project panel",
+                "Shows branch and uncommitted changes (from the local git CLI) at the top right of a thread.",
+                toggler(self.settings().show_right_panel).on_toggle(|_| Msg::Toggle(Flag::RightPanel)).into(),
+            )]
+        )]
+    }
+
+    fn s_storage(&self, t: Tokens) -> Column<'_, Msg> {
+        let dir = polaris_core::store::home_dir();
+        let file = dir.join("rust-state.json");
+        let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+        column![card(
+            t,
+            None,
+            vec![setting_row(
+                t,
+                "Data folder",
+                &format!("{}  ·  state {} KB", dir.display(), size / 1024),
+                small_button(t, "Open", Msg::OpenPath(dir), false),
+            ),
+            setting_row(
+                t,
+                "Import from Polaris (Electron)",
+                "Copies projects and threads from ~/.polaris/userdata. Read-only; running it twice adds nothing new.",
+                small_button(t, "Import", Msg::ImportElectron, false),
+            )]
+        )]
+    }
+}
+
+fn chip<'a>(t: Tokens, label: &str, fg: Color, bg: Color) -> El<'a> {
+    container(text(label.to_owned()).size(t.s(11.0)).color(fg))
+        .padding([3, 8])
+        .style(move |_| surface(bg, Color::TRANSPARENT, 99.0))
+        .into()
+}
+
+fn small_button<'a>(t: Tokens, label: &str, msg: Msg, danger: bool) -> El<'a> {
+    let fg = if danger { t.error } else { t.foreground };
+    button(text(label.to_owned()).size(t.s(12.0)).color(fg))
+        .on_press(msg)
+        .padding([5, 12])
+        .style(flat_button(Some(t.accent), if danger { t.error_surface } else { t.border }, fg, 8.0))
+        .into()
+}
+
+/// A titled card holding rows separated by thin lines.
+fn card<'a>(t: Tokens, title: Option<&str>, rows: Vec<El<'a>>) -> El<'a> {
+    let mut inner = Column::new();
+    let n = rows.len();
+    for (i, r) in rows.into_iter().enumerate() {
+        inner = inner.push(r);
+        if i + 1 < n {
+            inner = inner.push(container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)));
+        }
+    }
+    let boxed = container(inner).width(Length::Fill).style(move |_| surface(t.card, t.border, 14.0));
+    match title {
+        Some(title) => column![text(title.to_owned()).size(t.s(12.0)).color(t.muted_foreground), boxed].spacing(8).into(),
+        None => boxed.into(),
+    }
+}
+
+fn setting_row<'a>(t: Tokens, label: &str, desc: &str, control: El<'a>) -> El<'a> {
+    let mut left = column![text(label.to_owned()).size(t.s(13.0))].spacing(3).width(Length::Fill);
+    if !desc.is_empty() {
+        left = left.push(text(desc.to_owned()).size(t.s(12.0)).color(t.muted_foreground));
+    }
+    container(row![left, control].spacing(16).align_y(Alignment::Center)).padding([12, 16]).into()
+}

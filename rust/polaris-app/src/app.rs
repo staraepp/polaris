@@ -1,0 +1,1079 @@
+//! Application state and update logic. Drawing lives in `view.rs`.
+
+use crate::theme::Tokens;
+use iced::futures::{SinkExt, future};
+use iced::widget::{markdown, text_editor};
+use iced::{Color, Point, Subscription, Task, event, mouse};
+use crate::add_project::{AddProject, AddSource};
+use polaris_core::catalog::{self, Access};
+use polaris_core::model::*;
+use polaris_core::provider::{self, AgentEvent, TurnRequest};
+use polaris_core::store::Store;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Instant;
+use polaris_core::git::GitInfo;
+
+pub fn run() -> iced::Result {
+    iced::application(App::new, App::update, App::view)
+        .title("Polaris")
+        .theme(|app: &App| app.tokens().iced_theme())
+        .subscription(App::subscription)
+        .window_size((1280.0, 820.0))
+        .decorations(false)
+        .transparent(true)
+        .style(|_, _| iced::theme::Style { background_color: Color::TRANSPARENT, text_color: Color::WHITE })
+        .antialiasing(true)
+        .run()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Project,
+    General,
+    Appearance,
+    Keybindings,
+    SnapShots,
+    Providers,
+    Integrations,
+    ScheduledTasks,
+    SourceControl,
+    Storage,
+    Connections,
+    Archive,
+}
+
+impl Section {
+    /// Same order and labels as the web app's settings sidebar.
+    pub const ALL: [Section; 12] = [
+        Section::Project,
+        Section::General,
+        Section::Appearance,
+        Section::Keybindings,
+        Section::SnapShots,
+        Section::Providers,
+        Section::Integrations,
+        Section::ScheduledTasks,
+        Section::SourceControl,
+        Section::Storage,
+        Section::Connections,
+        Section::Archive,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Project => "Project",
+            Section::General => "General",
+            Section::Appearance => "Appearance",
+            Section::Keybindings => "Keybindings",
+            Section::SnapShots => "SnapShots",
+            Section::Providers => "Providers",
+            Section::Integrations => "Integrations",
+            Section::ScheduledTasks => "Scheduled Tasks",
+            Section::SourceControl => "Source Control",
+            Section::Storage => "Storage",
+            Section::Connections => "Connections",
+            Section::Archive => "Archive",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Dashboard,
+    Workspace,
+    Tools,
+    Skills,
+    Chat,
+    Settings(Section),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Flag {
+    ConfirmDelete,
+    OpenLastThread,
+    RightPanel,
+    NewProjectsIsolated,
+    Calm,
+    ComposerBeam,
+    IdleBeam,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupKind {
+    Model,
+    Effort,
+    Access,
+}
+
+#[derive(Clone, Debug)]
+pub struct Popup {
+    pub kind: PopupKind,
+}
+
+/// The model picker's left rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rail {
+    Starred,
+    Codex,
+    Claude,
+}
+
+pub type ProviderInfo = Vec<(ProviderKind, Option<(PathBuf, String)>)>;
+
+#[derive(Clone, Debug)]
+pub enum Menu {
+    Main,
+    ConfirmDelete,
+    Rename(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectMenu {
+    pub project_id: String,
+    pub at: Point,
+    pub mode: Menu,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    SelectThread(String),
+    NewThread(String),
+    PathInput(String),
+    AddProject,
+    ToggleHiddenSection,
+    Editor(text_editor::Action),
+    Send,
+    Stop,
+    Agent(String, AgentEvent),
+    CursorMoved(Point),
+    OpenMenu(String),
+    CloseMenu,
+    MenuMode(Menu),
+    RenameInput(String),
+    RenameSubmit,
+    SetHidden(String, bool),
+    SetSandbox(String, bool),
+    DeleteProject(String),
+    CopyPath(String),
+    OpenFolder(String),
+    LinkClicked(markdown::Uri),
+    DeleteThread(String),
+    OpenPopup(PopupKind),
+    ClosePopup,
+    ModelQuery(String),
+    SetRail(Rail),
+    PickModel(String),
+    PickLevel(String),
+    PickAccess(Access),
+    ToggleFavorite(String),
+    QuickModel(usize),
+    OpenSettings,
+    CloseSettings,
+    GoSection(Section),
+    SetDark(bool),
+    Scale(f32),
+    Toggle(Flag),
+    GitLoaded(String, Option<GitInfo>),
+    ProvidersLoaded(ProviderInfo),
+    WindowResized(iced::Size),
+    Search(String),
+    OpenAdd,
+    CloseAdd,
+    AddPick(Option<AddSource>),
+    AddInput(String),
+    AddDest(String),
+    AddBrowse,
+    AddBrowsed(Option<PathBuf>),
+    AddSubmit,
+    AddFinished(Result<PathBuf, String>),
+    ToggleWork(String, usize),
+    ShowEarlier(String),
+    ShowDiff(String, Vec<FileChange>),
+    DiffLoaded(String),
+    CloseDiff,
+    TurnChanges(String, Vec<FileChange>),
+    DragWindow,
+    Minimize,
+    ToggleMaximize,
+    CloseWindow,
+    ResizeEdge(iced::window::Direction),
+    GoWorkspace,
+    GoTools,
+    GoSkills,
+    NewDoc,
+    OpenDoc(String),
+    DocEditor(text_editor::Action),
+    DocTitle(String),
+    DeleteDoc(String),
+    GoHome,
+    ImportElectron,
+    Imported(Result<usize, String>),
+    SetDefaultProvider(ProviderKind),
+    TogglePathInput,
+    OpenPath(PathBuf),
+}
+
+fn local_hour() -> u32 {
+    std::process::Command::new("date")
+        .arg("+%H")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(12)
+}
+
+fn load_providers() -> Task<Msg> {
+    Task::perform(
+        async {
+            let mut out: ProviderInfo = vec![];
+            for p in ProviderKind::ALL {
+                let found = match provider::locate(p) {
+                    Some(path) => {
+                        let v = tokio::process::Command::new(&path).arg("--version").output().await;
+                        let v = v.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
+                        Some((path, v))
+                    }
+                    None => None,
+                };
+                out.push((p, found));
+            }
+            out
+        },
+        Msg::ProvidersLoaded,
+    )
+}
+
+/// Native folder dialog through whatever the desktop provides (no extra crate).
+async fn pick_folder() -> Option<PathBuf> {
+    use tokio::process::Command;
+    let candidates: [(&str, &[&str]); 2] = [
+        ("kdialog", &["--getexistingdirectory", "."]),
+        ("zenity", &["--file-selection", "--directory"]),
+    ];
+    for (bin, args) in candidates {
+        if let Ok(out) = Command::new(bin).args(args).output().await {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                return (!p.is_empty()).then(|| PathBuf::from(p));
+            }
+            // Exit 1 is "cancelled"; other codes mean this dialog is broken, try the next.
+            if out.status.code() == Some(1) {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+pub struct App {
+    pub store: Store,
+    pub dark: bool,
+    pub active_thread: Option<String>,
+    pub provider: ProviderKind,
+    pub path_input: String,
+    pub show_hidden: bool,
+    pub editor: text_editor::Content,
+    pub menu: Option<ProjectMenu>,
+    pub cursor: Point,
+    pub window: iced::Size,
+    pub page: Page,
+    pub add: Option<AddProject>,
+    pub popup: Option<Popup>,
+    pub model_query: String,
+    pub rail: Rail,
+    pub expanded: HashSet<(String, usize)>,
+    pub limits: HashMap<String, usize>,
+    pub diff: Option<String>,
+    snapshots: HashMap<String, HashMap<String, (usize, usize)>>,
+    pub active_doc: Option<String>,
+    pub doc_editor: text_editor::Content,
+    pub skills: Vec<polaris_core::skills::Skill>,
+    pub hour: u32,
+    pub search: String,
+    pub path_open: bool,
+    pub git: HashMap<String, GitInfo>,
+    pub providers: ProviderInfo,
+    pub bwrap: bool,
+    started: HashMap<String, Instant>,
+    pub notice: Option<String>,
+    /// Running turns, so they can be stopped.
+    pub running: HashMap<String, iced::task::Handle>,
+    /// Markdown cache for assistant messages, parallel to each thread's messages.
+    pub md: HashMap<String, Vec<Option<markdown::Content>>>,
+}
+
+impl App {
+    fn new() -> (Self, Task<Msg>) {
+        let (store, notice) = match Store::open_default() {
+            Ok(s) => (s, None),
+            Err(e) => (
+                Store::open(std::env::temp_dir().join("polaris-rust-state.json")).expect("temp state"),
+                Some(format!("Could not read saved state ({e:#}). Starting empty.")),
+            ),
+        };
+        let dark = match std::env::var("POLARIS_THEME").ok().as_deref() {
+            Some("light") => false,
+            Some("dark") => true,
+            _ => store.state.settings.dark,
+        };
+        let default_provider = store.state.settings.default_provider;
+        let mut app = Self {
+            store,
+            dark,
+            active_thread: None,
+            provider: default_provider,
+            path_input: String::new(),
+            show_hidden: false,
+            editor: text_editor::Content::new(),
+            menu: None,
+            cursor: Point::ORIGIN,
+            window: iced::Size::new(1280.0, 820.0),
+            page: Page::Dashboard,
+            add: None,
+            popup: None,
+            model_query: String::new(),
+            rail: Rail::Claude,
+            expanded: HashSet::new(),
+            limits: HashMap::new(),
+            diff: None,
+            snapshots: HashMap::new(),
+            active_doc: None,
+            doc_editor: text_editor::Content::new(),
+            skills: vec![],
+            hour: local_hour(),
+            search: String::new(),
+            path_open: false,
+            git: HashMap::new(),
+            providers: vec![],
+            bwrap: polaris_core::sandbox::bwrap_available(),
+            started: HashMap::new(),
+            notice,
+            running: HashMap::new(),
+            md: HashMap::new(),
+        };
+        // `polaris /path/to/repo` opens that folder as a project.
+        if let Some(arg) = std::env::args().nth(1) {
+            if let Ok(id) = app.store.add_project(&PathBuf::from(arg)) {
+                app.page = Page::Chat;
+                app.active_thread = app.latest_thread_of(&id).or_else(|| app.store.add_thread(&id, ProviderKind::Claude).ok());
+            }
+        }
+        if app.active_thread.is_none() && app.store.state.settings.open_last_thread {
+            app.active_thread = app
+                .store
+                .state
+                .threads
+                .iter()
+                .filter(|t| app.project(&t.project_id).is_some_and(|p| !p.hidden))
+                .max_by_key(|t| t.updated_at)
+                .map(|t| t.id.clone());
+        }
+        let all_git: Vec<Task<Msg>> = app
+            .store
+            .state
+            .projects
+            .iter()
+            .map(|p| {
+                let (id, dir) = (p.id.clone(), p.path.clone());
+                Task::perform(
+                    async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
+                    move |g| Msg::GitLoaded(id.clone(), g),
+                )
+            })
+            .collect();
+        let first_run = app.store.state.projects.is_empty() && polaris_core::import::default_db().exists();
+        let import = if first_run { vec![app.import_task()] } else { vec![] };
+        if let Some(id) = app.active_thread.clone() {
+            app.markdown_for(&id);
+        }
+        let boot = Task::batch(all_git.into_iter().chain([load_providers()]).chain(import));
+        (app, boot)
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.store.state.settings
+    }
+
+    fn import_task(&self) -> Task<Msg> {
+        Task::perform(
+            async {
+                tokio::task::spawn_blocking(|| {
+                    let mut store = Store::open_default().map_err(|e| format!("{e:#}"))?;
+                    polaris_core::import::from_electron(&mut store, &polaris_core::import::default_db()).map_err(|e| format!("{e:#}"))
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            Msg::Imported,
+        )
+    }
+
+    fn refresh_git(&self) -> Task<Msg> {
+        let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) else { return Task::none() };
+        let Some(p) = self.project(&t.project_id) else { return Task::none() };
+        let (id, dir) = (p.id.clone(), p.path.clone());
+        Task::perform(
+            async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
+            move |g| Msg::GitLoaded(id.clone(), g),
+        )
+    }
+
+    pub fn tokens(&self) -> Tokens {
+        let mut t = if self.dark { Tokens::dark() } else { Tokens::light() };
+        t.scale = self.store.state.settings.text_scale;
+        t
+    }
+
+    pub fn project(&self, id: &str) -> Option<&Project> {
+        self.store.state.projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn thread(&self, id: &str) -> Option<&Thread> {
+        self.store.state.threads.iter().find(|t| t.id == id)
+    }
+
+    fn latest_thread_of(&self, project_id: &str) -> Option<String> {
+        self.store
+            .state
+            .threads
+            .iter()
+            .filter(|t| t.project_id == project_id)
+            .max_by_key(|t| t.updated_at)
+            .map(|t| t.id.clone())
+    }
+
+    fn subscription(&self) -> Subscription<Msg> {
+        Subscription::batch([
+            event::listen_with(|ev, _status, _window| match ev {
+                event::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Msg::CursorMoved(position)),
+                event::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. })
+                    if modifiers.control() =>
+                {
+                    c.as_str().parse::<usize>().ok().filter(|n| (1..=9).contains(n)).map(|n| Msg::QuickModel(n - 1))
+                }
+                _ => None,
+            }),
+            Subscription::none(),
+            iced::window::resize_events().map(|(_, size)| Msg::WindowResized(size)),
+        ])
+    }
+
+    /// Markdown cache for a thread, built on first use.
+    pub fn markdown_for(&mut self, thread_id: &str) {
+        if self.md.contains_key(thread_id) {
+            return;
+        }
+        let cache = self
+            .thread(thread_id)
+            .map(|t| {
+                t.messages
+                    .iter()
+                    .map(|m| match m {
+                        Message::Assistant { text } => Some(markdown::Content::parse(text)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.md.insert(thread_id.to_owned(), cache);
+    }
+
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::SelectThread(id) => {
+                self.markdown_for(&id);
+                self.active_thread = Some(id);
+                self.menu = None;
+                self.page = Page::Chat;
+                return self.refresh_git();
+            }
+            Msg::ImportElectron => {
+                self.notice = Some("Importing from Polaris (Electron)…".into());
+                return self.import_task();
+            }
+            Msg::Imported(r) => {
+                match r {
+                    Ok(n) => {
+                        self.notice = Some(format!("Imported {n} thread(s)."));
+                        // Reload from disk: the import ran on its own copy of the store.
+                        if let Ok(s) = Store::open_default() {
+                            self.store = s;
+                        }
+                        if self.active_thread.is_none() {
+                            self.active_thread = self.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| t.id.clone());
+                        }
+                        self.md.clear();
+                        if let Some(id) = self.active_thread.clone() {
+                            self.markdown_for(&id);
+                        }
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(format!("Import failed: {e}")),
+                }
+            }
+            Msg::GoHome => {
+                self.page = Page::Dashboard;
+                self.hour = local_hour();
+            }
+            Msg::GoWorkspace => self.page = Page::Workspace,
+            Msg::GoTools => self.page = Page::Tools,
+            Msg::GoSkills => {
+                let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                let projects: Vec<PathBuf> = self.store.state.projects.iter().map(|p| p.path.clone()).collect();
+                self.skills = polaris_core::skills::list(&home, &projects);
+                self.page = Page::Skills;
+            }
+            Msg::NewDoc => match self.store.add_doc() {
+                Ok(id) => {
+                    self.doc_editor = text_editor::Content::new();
+                    self.active_doc = Some(id);
+                }
+                Err(e) => self.notice = Some(format!("{e:#}")),
+            },
+            Msg::OpenDoc(id) => {
+                let text = self.store.state.docs.iter().find(|d| d.id == id).map(|d| d.text.clone()).unwrap_or_default();
+                self.doc_editor = text_editor::Content::with_text(&text);
+                self.active_doc = Some(id);
+            }
+            Msg::DocEditor(action) => {
+                let edit = action.is_edit();
+                self.doc_editor.perform(action);
+                if edit {
+                    if let Some(id) = self.active_doc.clone() {
+                        let text = self.doc_editor.text();
+                        if let Some(d) = self.store.doc_mut(&id) {
+                            d.text = text;
+                            d.updated_at = now_secs();
+                        }
+                        self.persist();
+                    }
+                }
+            }
+            Msg::DocTitle(title) => {
+                if let Some(id) = self.active_doc.clone() {
+                    if let Some(d) = self.store.doc_mut(&id) {
+                        d.title = title;
+                    }
+                    self.persist();
+                }
+            }
+            Msg::DeleteDoc(id) => {
+                self.active_doc = None;
+                let r = self.store.delete_doc(&id);
+                self.report(r);
+            }
+            Msg::DragWindow => return iced::window::latest().and_then(iced::window::drag),
+            Msg::Minimize => return iced::window::latest().and_then(|id| iced::window::minimize(id, true)),
+            Msg::ToggleMaximize => return iced::window::latest().and_then(iced::window::toggle_maximize),
+            Msg::CloseWindow => return iced::window::latest().and_then(iced::window::close),
+            Msg::ResizeEdge(dir) => return iced::window::latest().and_then(move |id| iced::window::drag_resize(id, dir)),
+            Msg::ToggleWork(id, idx) => {
+                let key = (id, idx);
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+            }
+            Msg::ShowEarlier(id) => *self.limits.entry(id).or_insert(60) += 60,
+            Msg::CloseDiff => self.diff = None,
+            Msg::DiffLoaded(text) => self.diff = Some(text),
+            Msg::ShowDiff(thread_id, files) => {
+                let Some(dir) = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone()) else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    async move { tokio::task::spawn_blocking(move || polaris_core::git::diff_text(&dir, &files)).await.unwrap_or_default() },
+                    Msg::DiffLoaded,
+                );
+            }
+            Msg::TurnChanges(id, files) => {
+                if !files.is_empty() {
+                    if let Some(t) = self.store.thread_mut(&id) {
+                        t.messages.push(Message::Changes { files });
+                        self.md.entry(id.clone()).or_default().push(None);
+                    }
+                    self.persist();
+                }
+            }
+            Msg::OpenPopup(kind) => {
+                self.popup = Some(Popup { kind });
+                self.model_query.clear();
+                if kind == PopupKind::Model {
+                    if let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) {
+                        self.rail = if t.provider == ProviderKind::Codex { Rail::Codex } else { Rail::Claude };
+                    }
+                }
+            }
+            Msg::ClosePopup => self.popup = None,
+            Msg::ModelQuery(q) => self.model_query = q,
+            Msg::SetRail(r) => self.rail = r,
+            Msg::PickModel(id) => {
+                self.popup = None;
+                if let (Some(tid), Some(m)) = (self.active_thread.clone(), catalog::MODELS.iter().find(|m| m.id == id)) {
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        if t.provider != m.provider {
+                            t.provider = m.provider;
+                            t.session_id = None; // another provider cannot resume this session
+                        }
+                        t.model = Some(m.id.to_owned());
+                    }
+                    self.persist();
+                }
+            }
+            Msg::QuickModel(n) => {
+                if self.page == Page::Chat {
+                    if let Some(m) = catalog::MODELS.get(n) {
+                        return self.update(Msg::PickModel(m.id.to_owned()));
+                    }
+                }
+            }
+            Msg::PickLevel(id) => {
+                self.popup = None;
+                if let Some(tid) = self.active_thread.clone() {
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        t.effort = Some(id);
+                    }
+                    self.persist();
+                }
+            }
+            Msg::PickAccess(a) => {
+                self.popup = None;
+                if let Some(tid) = self.active_thread.clone() {
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        t.access = a;
+                    }
+                    self.persist();
+                }
+            }
+            Msg::ToggleFavorite(id) => {
+                let f = &mut self.store.state.settings.favorites;
+                match f.iter().position(|x| *x == id) {
+                    Some(i) => {
+                        f.remove(i);
+                    }
+                    None => f.push(id),
+                }
+                self.persist();
+            }
+            Msg::OpenAdd => {
+                self.menu = None;
+                self.popup = None;
+                self.add = Some(AddProject::new());
+            }
+            Msg::CloseAdd => self.add = None,
+            Msg::AddPick(src) => {
+                if let Some(a) = &mut self.add {
+                    a.source = src;
+                    a.input.clear();
+                    a.error = None;
+                }
+            }
+            Msg::AddInput(s) => {
+                if let Some(a) = &mut self.add {
+                    a.input = s;
+                    a.error = None;
+                }
+            }
+            Msg::AddDest(s) => {
+                if let Some(a) = &mut self.add {
+                    a.dest = s;
+                }
+            }
+            Msg::AddBrowse => return Task::perform(pick_folder(), Msg::AddBrowsed),
+            Msg::AddBrowsed(Some(p)) => {
+                if let Some(a) = &mut self.add {
+                    if a.source == Some(AddSource::Folder) {
+                        a.input = p.to_string_lossy().into_owned();
+                    } else {
+                        a.dest = p.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            Msg::AddBrowsed(None) => {}
+            Msg::AddSubmit => {
+                let Some(a) = &mut self.add else { return Task::none() };
+                let Some(src) = a.source else { return Task::none() };
+                if a.busy {
+                    return Task::none();
+                }
+                let input = a.input.clone();
+                let parent = polaris_core::clone::expand_home(&a.dest);
+                a.error = None;
+                match src {
+                    AddSource::Folder => {
+                        let p = polaris_core::clone::expand_home(&input);
+                        if !p.is_dir() {
+                            a.error = Some("That folder does not exist".into());
+                            return Task::none();
+                        }
+                        return Task::done(Msg::AddFinished(Ok(p)));
+                    }
+                    AddSource::New => {
+                        return Task::done(Msg::AddFinished(polaris_core::clone::create_folder(&parent, &input, true).map_err(|e| format!("{e:#}"))));
+                    }
+                    AddSource::Clone(host) => {
+                        a.busy = true;
+                        return Task::perform(
+                            async move { polaris_core::clone::clone_repo(host, &input, &parent).await.map_err(|e| format!("{e:#}")) },
+                            Msg::AddFinished,
+                        );
+                    }
+                }
+            }
+            Msg::AddFinished(Err(e)) => {
+                if let Some(a) = &mut self.add {
+                    a.busy = false;
+                    a.error = Some(e);
+                }
+            }
+            Msg::AddFinished(Ok(path)) => {
+                self.add = None;
+                match self.store.add_project(&path) {
+                    Ok(id) => {
+                        self.page = Page::Chat;
+                        self.active_thread = self.latest_thread_of(&id).or_else(|| self.store.add_thread(&id, self.provider).ok());
+                        self.notice = None;
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(format!("Could not add project: {e:#}")),
+                }
+            }
+            Msg::Search(q) => self.search = q,
+            Msg::SetDefaultProvider(p) => {
+                self.store.state.settings.default_provider = p;
+                self.provider = p;
+                self.persist();
+            }
+            Msg::TogglePathInput => self.path_open = !self.path_open,
+            Msg::OpenPath(p) => {
+                let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+            }
+            Msg::OpenSettings => {
+                self.page = Page::Settings(Section::General);
+                self.menu = None;
+            }
+            Msg::CloseSettings => self.page = Page::Dashboard,
+            Msg::GoSection(s) => {
+                self.page = Page::Settings(s);
+                if s == Section::Providers {
+                    return load_providers();
+                }
+            }
+            Msg::SetDark(d) => {
+                self.dark = d;
+                self.store.state.settings.dark = d;
+                self.persist();
+            }
+            Msg::Scale(delta) => {
+                let s = &mut self.store.state.settings;
+                s.text_scale = ((s.text_scale + delta) * 100.0).round().clamp(80.0, 140.0) / 100.0;
+                self.persist();
+            }
+            Msg::Toggle(flag) => {
+                let s = &mut self.store.state.settings;
+                match flag {
+                    Flag::ConfirmDelete => s.confirm_delete = !s.confirm_delete,
+                    Flag::OpenLastThread => s.open_last_thread = !s.open_last_thread,
+                    Flag::RightPanel => s.show_right_panel = !s.show_right_panel,
+                    Flag::NewProjectsIsolated => s.new_projects_isolated = !s.new_projects_isolated,
+                    Flag::Calm => s.calm = !s.calm,
+                    Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
+                    Flag::IdleBeam => s.idle_beam = !s.idle_beam,
+                }
+                self.persist();
+            }
+            Msg::GitLoaded(id, g) => {
+                match g {
+                    Some(g) => self.git.insert(id, g),
+                    None => self.git.remove(&id),
+                };
+            }
+            Msg::ProvidersLoaded(p) => self.providers = p,
+            Msg::NewThread(project_id) => {
+                self.menu = None;
+                self.page = Page::Chat;
+                match self.store.add_thread(&project_id, self.provider) {
+                    Ok(id) => self.active_thread = Some(id),
+                    Err(e) => self.notice = Some(format!("{e:#}")),
+                }
+            }
+            Msg::PathInput(s) => self.path_input = s,
+            Msg::AddProject => {
+                let raw = self.path_input.trim().to_owned();
+                let path = match raw.strip_prefix("~/") {
+                    Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
+                    None => PathBuf::from(&raw),
+                };
+                match self.store.add_project(&path) {
+                    Ok(id) => {
+                        self.path_input.clear();
+                        self.notice = None;
+                        match self.store.add_thread(&id, self.provider) {
+                            Ok(t) => self.active_thread = Some(t),
+                            Err(e) => self.notice = Some(format!("{e:#}")),
+                        }
+                    }
+                    Err(e) => self.notice = Some(format!("Could not add project: {e:#}")),
+                }
+            }
+            Msg::ToggleHiddenSection => self.show_hidden = !self.show_hidden,
+            Msg::Editor(action) => self.editor.perform(action),
+            Msg::CursorMoved(p) => self.cursor = p,
+            Msg::OpenMenu(project_id) => {
+                self.menu = Some(ProjectMenu { project_id, at: self.cursor, mode: Menu::Main });
+            }
+            Msg::CloseMenu => self.menu = None,
+            Msg::MenuMode(mode) => {
+                if let Some(m) = &mut self.menu {
+                    m.mode = mode;
+                }
+            }
+            Msg::RenameInput(s) => {
+                if let Some(ProjectMenu { mode: Menu::Rename(v), .. }) = &mut self.menu {
+                    *v = s;
+                }
+            }
+            Msg::RenameSubmit => {
+                if let Some(ProjectMenu { project_id, mode: Menu::Rename(name), .. }) = self.menu.take() {
+                    if !name.trim().is_empty() {
+                        let r = self.store.rename_project(&project_id, name.trim().to_owned()); self.report(r);
+                    }
+                }
+            }
+            Msg::SetHidden(id, hidden) => {
+                self.menu = None;
+                let r = self.store.set_hidden(&id, hidden); self.report(r);
+                if hidden {
+                    if let Some(t) = self.active_thread.clone() {
+                        if self.thread(&t).is_some_and(|t| t.project_id == id) {
+                            self.active_thread = None;
+                        }
+                    }
+                }
+            }
+            Msg::SetSandbox(id, on) => {
+                self.menu = None;
+                let r = self.store.set_sandbox(&id, on); self.report(r);
+            }
+            Msg::DeleteProject(id) => {
+                self.menu = None;
+                let doomed: Vec<String> = self
+                    .store
+                    .state
+                    .threads
+                    .iter()
+                    .filter(|t| t.project_id == id)
+                    .map(|t| t.id.clone())
+                    .collect();
+                for t in &doomed {
+                    if let Some(h) = self.running.remove(t) {
+                        h.abort();
+                    }
+                    self.md.remove(t);
+                }
+                if self.active_thread.as_ref().is_some_and(|a| doomed.contains(a)) {
+                    self.active_thread = None;
+                }
+                let r = self.store.delete_project(&id); self.report(r);
+            }
+            Msg::CopyPath(id) => {
+                self.menu = None;
+                if let Some(p) = self.project(&id) {
+                    return iced::clipboard::write(p.path.to_string_lossy().into_owned());
+                }
+            }
+            Msg::OpenFolder(id) => {
+                self.menu = None;
+                if let Some(p) = self.project(&id) {
+                    let _ = std::process::Command::new("xdg-open").arg(&p.path).spawn();
+                }
+            }
+            Msg::LinkClicked(uri) => {
+                let _ = std::process::Command::new("xdg-open").arg(uri.as_str()).spawn();
+            }
+            Msg::WindowResized(size) => self.window = size,
+            Msg::DeleteThread(id) => {
+                if let Some(h) = self.running.remove(&id) {
+                    h.abort();
+                }
+                self.md.remove(&id);
+                if self.active_thread.as_deref() == Some(&id) {
+                    self.active_thread = None;
+                }
+                let r = self.store.delete_thread(&id);
+                self.report(r);
+            }
+            Msg::Stop => {
+                if let Some(id) = self.active_thread.clone() {
+                    if let Some(h) = self.running.remove(&id) {
+                        h.abort();
+                        self.finish_turn(&id);
+                    }
+                }
+            }
+            Msg::Send => return self.send(),
+            Msg::Agent(thread_id, ev) => {
+                let done = ev == AgentEvent::Done;
+                self.apply_event(&thread_id, ev);
+                if done {
+                    let before = self.snapshots.remove(&thread_id);
+                    let dir = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone());
+                    let git = self.refresh_git();
+                    if let (Some(before), Some(dir)) = (before, dir) {
+                        let id = thread_id.clone();
+                        let changes = Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let after = polaris_core::git::snapshot(&dir);
+                                    polaris_core::git::delta(&before, &after)
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            move |files| Msg::TurnChanges(id.clone(), files),
+                        );
+                        return Task::batch([git, changes]);
+                    }
+                    return git;
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn report(&mut self, r: anyhow::Result<()>) {
+        if let Err(e) = r {
+            self.notice = Some(format!("{e:#}"));
+        }
+    }
+
+    fn send(&mut self) -> Task<Msg> {
+        let prompt = self.editor.text().trim().to_owned();
+        let Some(thread_id) = self.active_thread.clone() else { return Task::none() };
+        if prompt.is_empty() || self.running.contains_key(&thread_id) {
+            return Task::none();
+        }
+        let Some(thread) = self.thread(&thread_id).cloned() else { return Task::none() };
+        let Some(project) = self.project(&thread.project_id).cloned() else { return Task::none() };
+
+        self.markdown_for(&thread_id);
+        self.editor = text_editor::Content::new();
+        if let Some(t) = self.store.thread_mut(&thread_id) {
+            if t.messages.is_empty() {
+                t.title = provider_title(&prompt);
+            }
+            t.messages.push(Message::User { text: prompt.clone() });
+            t.updated_at = now_secs();
+        }
+        self.md.entry(thread_id.clone()).or_default().push(None);
+        self.persist();
+
+        let req = TurnRequest {
+            provider: thread.provider,
+            project_dir: project.path.clone(),
+            prompt,
+            session_id: thread.session_id.clone(),
+            model: thread.model.clone(),
+            effort: thread.effort.clone(),
+            access: thread.access,
+            sandbox: project.sandbox,
+        };
+        self.started.insert(thread_id.clone(), Instant::now());
+        self.snapshots.insert(thread_id.clone(), polaris_core::git::snapshot(&project.path));
+        let id = thread_id.clone();
+        let stream = iced::stream::channel(64, async move |mut out: iced::futures::channel::mpsc::Sender<Msg>| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let forward = async {
+                while let Some(ev) = rx.recv().await {
+                    let _ = out.send(Msg::Agent(id.clone(), ev)).await;
+                }
+            };
+            future::join(provider::run_turn(req, tx), forward).await;
+        });
+        let (task, handle) = Task::run(stream, |m| m).abortable();
+        self.running.insert(thread_id, handle);
+        task
+    }
+
+    fn persist(&mut self) {
+        let r = self.store.save();
+        self.report(r);
+    }
+
+    fn finish_turn(&mut self, thread_id: &str) {
+        self.running.remove(thread_id);
+        if let Some(start) = self.started.remove(thread_id) {
+            let secs = start.elapsed().as_secs();
+            if secs >= 1 {
+                if let Some(t) = self.store.thread_mut(thread_id) {
+                    t.messages.push(Message::Worked { secs });
+                    self.md.entry(thread_id.to_owned()).or_default().push(None);
+                }
+            }
+        }
+        self.persist();
+    }
+
+    /// Folds one agent event into the thread's messages and markdown cache.
+    fn apply_event(&mut self, thread_id: &str, ev: AgentEvent) {
+        self.markdown_for(thread_id);
+        let Some(t) = self.store.state.threads.iter_mut().find(|t| t.id == thread_id) else { return };
+        let cache = self.md.entry(thread_id.to_owned()).or_default();
+        while cache.len() < t.messages.len() {
+            cache.push(None);
+        }
+        t.updated_at = now_secs();
+        match ev {
+            AgentEvent::Session(id) => t.session_id = Some(id),
+            AgentEvent::Text(s) => match t.messages.last_mut() {
+                Some(Message::Assistant { text }) => {
+                    text.push_str(&s);
+                    if let Some(Some(c)) = cache.last_mut() {
+                        c.push_str(&s);
+                    }
+                }
+                _ => {
+                    t.messages.push(Message::Assistant { text: s.clone() });
+                    cache.push(Some(markdown::Content::parse(&s)));
+                }
+            },
+            AgentEvent::Thinking(s) => match t.messages.last_mut() {
+                Some(Message::Thinking { text }) => text.push_str(&s),
+                _ => {
+                    t.messages.push(Message::Thinking { text: s });
+                    cache.push(None);
+                }
+            },
+            AgentEvent::ToolUse { id, name, summary } => {
+                t.messages.push(Message::Tool { id, name, summary, output: None, is_error: false });
+                cache.push(None);
+            }
+            AgentEvent::ToolResult { id, output, is_error } => {
+                for m in t.messages.iter_mut().rev() {
+                    if let Message::Tool { id: tid, output: o, is_error: e, .. } = m {
+                        if *tid == id {
+                            *o = Some(output);
+                            *e = is_error;
+                            break;
+                        }
+                    }
+                }
+            }
+            AgentEvent::Error(text) => {
+                t.messages.push(Message::Error { text });
+                cache.push(None);
+            }
+            AgentEvent::Done => self.finish_turn(thread_id),
+        }
+    }
+}
+
+/// First line of the prompt, shortened, as the thread title.
+fn provider_title(prompt: &str) -> String {
+    let line = prompt.lines().next().unwrap_or("New thread");
+    let mut s: String = line.chars().take(48).collect();
+    if line.chars().count() > 48 {
+        s.push('…');
+    }
+    s
+}

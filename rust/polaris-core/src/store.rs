@@ -1,0 +1,180 @@
+use crate::model::*;
+use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+
+/// Polaris's data folder: `$POLARIS_HOME`, else `~/.polaris`.
+pub fn home_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("POLARIS_HOME") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".polaris")
+}
+
+/// All state lives in one JSON file, written atomically.
+pub struct Store {
+    path: PathBuf,
+    pub state: State,
+}
+
+impl Store {
+    pub fn open_default() -> Result<Self> {
+        Self::open(home_dir().join("rust-state.json"))
+    }
+
+    pub fn open(path: PathBuf) -> Result<Self> {
+        let state = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text)
+                .with_context(|| format!("{} is not valid state", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Self { path, state })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.state)?)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+
+    pub fn add_project(&mut self, path: &Path) -> Result<String> {
+        let path = path.canonicalize().with_context(|| format!("{}", path.display()))?;
+        if let Some(existing) = self.state.projects.iter_mut().find(|p| p.path == path) {
+            existing.hidden = false;
+            let id = existing.id.clone();
+            self.save()?;
+            return Ok(id);
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let id = new_id("project");
+        self.state.projects.push(Project {
+            id: id.clone(),
+            name,
+            path,
+            hidden: false,
+            sandbox: self.state.settings.new_projects_isolated,
+            created_at: now_secs(),
+        });
+        self.save()?;
+        Ok(id)
+    }
+
+    pub fn project_mut(&mut self, id: &str) -> Option<&mut Project> {
+        self.state.projects.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> Result<()> {
+        if let Some(p) = self.project_mut(id) {
+            p.hidden = hidden;
+        }
+        self.save()
+    }
+
+    pub fn set_sandbox(&mut self, id: &str, on: bool) -> Result<()> {
+        if let Some(p) = self.project_mut(id) {
+            p.sandbox = on;
+        }
+        self.save()
+    }
+
+    pub fn rename_project(&mut self, id: &str, name: String) -> Result<()> {
+        if let Some(p) = self.project_mut(id) {
+            p.name = name;
+        }
+        self.save()
+    }
+
+    /// Removes the project and its threads from Polaris. Never touches files on disk.
+    pub fn delete_project(&mut self, id: &str) -> Result<()> {
+        self.state.projects.retain(|p| p.id != id);
+        self.state.threads.retain(|t| t.project_id != id);
+        self.save()
+    }
+
+    pub fn add_thread(&mut self, project_id: &str, provider: ProviderKind) -> Result<String> {
+        let id = new_id("thread");
+        self.state.threads.push(Thread {
+            id: id.clone(),
+            project_id: project_id.to_owned(),
+            provider,
+            title: "New thread".into(),
+            session_id: None,
+            model: None,
+            effort: None,
+            access: Default::default(),
+            messages: vec![],
+            updated_at: now_secs(),
+        });
+        self.save()?;
+        Ok(id)
+    }
+
+    pub fn thread_mut(&mut self, id: &str) -> Option<&mut Thread> {
+        self.state.threads.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn delete_thread(&mut self, id: &str) -> Result<()> {
+        self.state.threads.retain(|t| t.id != id);
+        self.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("polaris-test-{name}-{}", new_id("x")));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn hide_delete_and_persist() {
+        let dir = tmp("store");
+        let proj = tmp("proj");
+        let mut s = Store::open(dir.join("s.json")).unwrap();
+        let id = s.add_project(&proj).unwrap();
+        let t = s.add_thread(&id, ProviderKind::Claude).unwrap();
+        assert_eq!(s.add_project(&proj).unwrap(), id, "same path is not duplicated");
+
+        s.set_hidden(&id, true).unwrap();
+        let s2 = Store::open(dir.join("s.json")).unwrap();
+        assert!(s2.state.projects[0].hidden);
+        assert_eq!(s2.state.threads.len(), 1);
+
+        // Adding a hidden project again brings it back.
+        s.add_project(&proj).unwrap();
+        assert!(!s.state.projects[0].hidden);
+
+        s.delete_project(&id).unwrap();
+        assert!(s.state.projects.is_empty() && s.state.threads.is_empty());
+        assert!(s.thread_mut(&t).is_none());
+        assert!(proj.exists(), "deleting never touches the folder");
+    }
+}
+
+impl Store {
+    pub fn add_doc(&mut self) -> Result<String> {
+        let id = new_id("doc");
+        self.state.docs.push(Doc { id: id.clone(), title: "Untitled".into(), text: String::new(), updated_at: now_secs() });
+        self.save()?;
+        Ok(id)
+    }
+
+    pub fn doc_mut(&mut self, id: &str) -> Option<&mut Doc> {
+        self.state.docs.iter_mut().find(|d| d.id == id)
+    }
+
+    pub fn delete_doc(&mut self, id: &str) -> Result<()> {
+        self.state.docs.retain(|d| d.id != id);
+        self.save()
+    }
+}

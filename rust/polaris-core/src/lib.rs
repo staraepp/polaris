@@ -1,0 +1,17 @@
+//! Polaris core: everything except pixels.
+//!
+//! - [`model`] / [`store`]: projects, threads and messages, saved as JSON.
+//! - [`provider`]: drivers that run Claude Code and Codex and turn their
+//!   protocols into [`provider::AgentEvent`]s.
+//! - [`sandbox`]: runs an agent inside a bubblewrap container so it can only
+//!   touch the project folder.
+
+pub mod catalog;
+pub mod clone;
+pub mod git;
+pub mod import;
+pub mod model;
+pub mod provider;
+pub mod sandbox;
+pub mod skills;
+pub mod store;
