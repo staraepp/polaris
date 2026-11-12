@@ -930,11 +930,11 @@ impl<M, T, R: iced::advanced::Renderer> Widget<M, T, R> for Shimmer<'_, M, T, R>
 /// can be placed against it (the composer's pickers open just above it).
 pub struct Probe<'a, M, T, R> {
     content: Element<'a, M, T, R>,
-    on_bounds: fn(Rectangle) -> M,
+    on_bounds: Box<dyn Fn(Rectangle) -> M + 'a>,
 }
 
-pub fn probe<'a, M: 'a, T: 'a, R: iced::advanced::Renderer + 'a>(content: impl Into<Element<'a, M, T, R>>, on_bounds: fn(Rectangle) -> M) -> Element<'a, M, T, R> {
-    Element::new(Probe { content: content.into(), on_bounds })
+pub fn probe<'a, M: 'a, T: 'a, R: iced::advanced::Renderer + 'a>(content: impl Into<Element<'a, M, T, R>>, on_bounds: impl Fn(Rectangle) -> M + 'a) -> Element<'a, M, T, R> {
+    Element::new(Probe { content: content.into(), on_bounds: Box::new(on_bounds) })
 }
 
 impl<M, T, R: iced::advanced::Renderer> Widget<M, T, R> for Probe<'_, M, T, R> {

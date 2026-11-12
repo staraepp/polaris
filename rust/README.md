@@ -42,6 +42,10 @@ Iced's quad shader replaces the fill with the border color instead of blending, 
 
 For screenshots without a screen grabber: `POLARIS_HOME=/tmp/copy POLARIS_SHOT=/tmp/x.rgba [POLARIS_SHOT_PAGE=chat] cargo run --release` captures the window after 2.5 s to `"<w> <h>\n"` + RGBA and quits (`shot.rs`).
 
+## Composer pop-ups and usage
+
+Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened and on **Refresh**, never in the background. The gauge turns amber at 80 % used and red at 95 %. Codex usage is not shown yet.
+
 ## Added later
 
 - **Import** (`polaris-core/src/import.rs`): on first launch, and from Settings → Storage / Tools, copies projects and threads (user and assistant text, plus the Claude session id so a thread can continue) from `~/.polaris/userdata/statev2.sqlite`. Read-only: the DB and WAL are copied to a temp folder and queried with the `sqlite3` CLI.
