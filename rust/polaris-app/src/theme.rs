@@ -40,10 +40,30 @@ fn alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
+pub fn mix_pub(under: Color, over: Color, amount: f32) -> Color {
+    mix(under, over, amount)
+}
+
 /// Source-over blend of `over` (with its own alpha) on `under`.
 fn mix(under: Color, over: Color, amount: f32) -> Color {
     let f = |a: f32, b: f32| a * (1.0 - amount) + b * amount;
     Color::from_rgb(f(under.r, over.r), f(under.g, over.g), f(under.b, over.b))
+}
+
+/// A border color as the browser shows it: `border` composited over the
+/// surface's `bg`. Iced's quad shader *replaces* the background with the
+/// border color instead of blending, so a translucent border (the web's
+/// `white/6%`) would otherwise punch a dark, jagged ring into rounded corners.
+pub fn edge(bg: Color, border: Color) -> Color {
+    if border.a >= 0.999 {
+        return border;
+    }
+    let a = border.a + bg.a * (1.0 - border.a);
+    if a <= 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let f = |b: f32, u: f32| (b * border.a + u * bg.a * (1.0 - border.a)) / a;
+    Color::from_rgba(f(border.r, bg.r), f(border.g, bg.g), f(border.b, bg.b), a)
 }
 
 /// CSS `oklch(l c h)` to sRGB.
@@ -104,8 +124,10 @@ impl Tokens {
 
     pub fn dark() -> Self {
         let white = Color::WHITE;
-        let background = hex(0x0a0a0a);
-        let card = mix(background, white, 0.03);
+        // Sampled from the Electron app (dark): page #121212, composer #171717,
+        // sidebar #0c0c0c.
+        let background = hex(0x121212);
+        let card = hex(0x171717);
         let primary = oklch(0.52, 0.13, 168.0);
         let red = mix(hex(0xef4444), white, 0.1);
         Self {
@@ -124,7 +146,7 @@ impl Tokens {
             primary_hover: mix(background, primary, 0.9),
             primary_subtle: alpha(primary, 0.18),
             primary_foreground: white,
-            sidebar: card,
+            sidebar: hex(0x0c0c0c),
             sidebar_control: alpha(white, 0.03),
             row_hover: alpha(white, 0.04),
             row_active: alpha(white, 0.04),

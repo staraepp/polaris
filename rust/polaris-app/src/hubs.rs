@@ -29,7 +29,7 @@ fn tool_card<'a>(t: Tokens, ic: &'static str, title: &str, desc: &str, msg: Opti
         .style(move |_, status| iced::widget::button::Style {
             background: Some(Background::Color(if matches!(status, iced::widget::button::Status::Hovered) { t.accent } else { t.card })),
             text_color: t.foreground,
-            border: Border { color: t.border, width: 1.0, radius: 14.0.into() },
+            border: Border { color: crate::theme::edge(t.card, t.border), width: 1.0, radius: 14.0.into() },
             ..Default::default()
         })
         .into()
@@ -70,7 +70,7 @@ impl App {
                 .style(move |_| surface(t.card, t.border, 12.0)),
             );
         }
-        let back = button(text("← Tools").size(t.s(12.0))).on_press(Msg::GoTools).padding([4, 10]).style(flat_button(None, t.accent, t.muted_foreground, 8.0));
+        let back = button(text("← Tools").size(t.s(12.0))).on_press(Msg::GoTools).padding([4, 10]).flat(None, t.accent, t.muted_foreground, 8.0);
         page(t, "Skills", "Skill folders found on this machine.", column![back, list].spacing(14).into())
     }
 
@@ -85,7 +85,7 @@ impl App {
                     .on_press(Msg::OpenDoc(d.id.clone()))
                     .width(Length::Fill)
                     .padding([7, 10])
-                    .style(flat_button(active.then_some(t.accent), t.accent, t.foreground, 8.0)),
+                    .flat(active.then_some(t.accent), t.accent, t.foreground, 8.0),
             );
         }
         let new = button(row![icon("square-pen", t.s(13.0), t.primary_foreground), text("New document").size(t.s(12.0)).color(t.primary_foreground)].spacing(6).align_y(Alignment::Center))
@@ -110,7 +110,7 @@ impl App {
                         value: t.foreground,
                         selection: t.primary_subtle,
                     }),
-                    button(icon("trash", t.s(15.0), t.muted_foreground)).on_press(Msg::DeleteDoc(d.id.clone())).padding(6).style(flat_button(None, t.error_surface, t.muted_foreground, 6.0)),
+                    button(icon("trash", t.s(15.0), t.muted_foreground)).on_press(Msg::DeleteDoc(d.id.clone())).padding(6).flat(None, t.error_surface, t.muted_foreground, 6.0),
                 ]
                 .align_y(Alignment::Center),
                 text_editor(&self.doc_editor)

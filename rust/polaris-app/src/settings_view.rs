@@ -4,7 +4,7 @@ use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
-use iced::widget::{Column, button, column, container, row, space, text, toggler};
+use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 use polaris_core::model::*;
 
@@ -35,7 +35,7 @@ impl App {
         .on_press(Msg::CloseSettings)
         .width(Length::Fill)
         .padding([8, 12])
-        .style(flat_button(None, t.accent, t.foreground, 8.0));
+        .flat(None, t.accent, t.foreground, 8.0);
 
         let mut nav = Column::new().spacing(2);
         for s in Section::ALL {
@@ -52,7 +52,7 @@ impl App {
                 .on_press(Msg::GoSection(s))
                 .width(Length::Fill)
                 .padding([7, 12])
-                .style(flat_button(active.then_some(t.accent), t.accent, t.foreground, 8.0)),
+                .flat(active.then_some(t.accent), t.accent, t.foreground, 8.0),
             );
         }
         column![back, nav].spacing(12).padding(10).into()
@@ -89,7 +89,7 @@ impl App {
         let st = self.settings();
         let providers: Vec<ProviderKind> = ProviderKind::ALL.to_vec();
         let toggle = |label: &'static str, desc: &'static str, on: bool, f: Flag| {
-            setting_row(t, label, desc, toggler(on).on_toggle(move |_| Msg::Toggle(f)).into())
+            setting_row(t, label, desc, sw(t, on, move |_| Msg::Toggle(f)))
         };
         column![
             card(
@@ -102,7 +102,7 @@ impl App {
                         "Used for new threads.",
                         ghost_pick(t, providers, Some(st.default_provider), Msg::SetDefaultProvider).into(),
                     ),
-                    toggle("Isolate new projects", "New projects start with the sandbox on.", st.new_projects_isolated, Flag::NewProjectsIsolated),
+                    setting_row(t, "Isolate new projects", "Run agents in a sandbox that can only write to the project folder.", coming_soon_chip(t)),
                     toggle("Open last thread on launch", "Otherwise the app opens empty.", st.open_last_thread, Flag::OpenLastThread),
                 ]
             ),
@@ -161,9 +161,9 @@ impl App {
                 t,
                 Some("Effects"),
                 vec![
-                    setting_row(t, "Calm mode", "No beams, orbs or hopping bots.", toggler(self.settings().calm).on_toggle(|_| Msg::Toggle(Flag::Calm)).into()),
-                    setting_row(t, "Composer beam", "A moving border around the composer while the agent works.", toggler(self.settings().composer_beam).on_toggle(|_| Msg::Toggle(Flag::ComposerBeam)).into()),
-                    setting_row(t, "Idle beam", "A faint beam even when nothing is running.", toggler(self.settings().idle_beam).on_toggle(|_| Msg::Toggle(Flag::IdleBeam)).into()),
+                    setting_row(t, "Calm mode", "No beams, orbs or hopping bots.", sw(t, self.settings().calm, |_| Msg::Toggle(Flag::Calm))),
+                    setting_row(t, "Composer beam", "A moving border around the composer while the agent works.", sw(t, self.settings().composer_beam, |_| Msg::Toggle(Flag::ComposerBeam))),
+                    setting_row(t, "Idle beam", "A faint beam even when nothing is running.", sw(t, self.settings().idle_beam, |_| Msg::Toggle(Flag::IdleBeam))),
                 ]
             ),
             card(t, Some("Interface"), vec![setting_row(t, "Text size", "Scales all text in the app.", stepper.into())]),
@@ -179,11 +179,6 @@ impl App {
         let mut rows = vec![];
         for p in self.store.state.projects.iter().filter(|p| !p.hidden) {
             let ctl = row![
-                text(if p.sandbox { "Isolated" } else { "Full access" }).size(t.s(12.0)).color(t.muted_foreground),
-                toggler(p.sandbox).on_toggle({
-                    let id = p.id.clone();
-                    move |on| Msg::SetSandbox(id.clone(), on)
-                }),
                 small_button(t, "Hide", Msg::SetHidden(p.id.clone(), true), false),
                 small_button(t, "Remove", Msg::DeleteProject(p.id.clone()), true),
             ]
@@ -226,7 +221,7 @@ impl App {
         let bw = if self.bwrap { chip(t, "Available", t.primary_text, t.primary_subtle) } else { chip(t, "Missing", t.warning, t.accent) };
         column![
             card(t, Some("Agents"), rows),
-            card(t, Some("Isolation"), vec![setting_row(t, "bubblewrap", "Runs agents in a container that can only write to the project folder.", bw)]),
+            card(t, Some("Isolation"), vec![setting_row(t, "bubblewrap", "Isolated runs are coming soon. Until then agents use the access you pick in the composer.", row![bw, coming_soon_chip(t)].spacing(6).into())]),
         ]
     }
 
@@ -247,7 +242,7 @@ impl App {
                 t,
                 "Project panel",
                 "Shows branch and uncommitted changes (from the local git CLI) at the top right of a thread.",
-                toggler(self.settings().show_right_panel).on_toggle(|_| Msg::Toggle(Flag::RightPanel)).into(),
+                sw(t, self.settings().show_right_panel, |_| Msg::Toggle(Flag::RightPanel)),
             )]
         )]
     }
@@ -275,6 +270,18 @@ impl App {
     }
 }
 
+/// The animated switch used by every toggle on these pages.
+fn sw<'a>(t: Tokens, on: bool, f: impl Fn(bool) -> Msg + 'static) -> El<'a> {
+    crate::anim::switch(on, f, t.primary, if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.14) } else { Color::from_rgb8(0xd4, 0xd4, 0xd8) }, Color::WHITE).into()
+}
+
+fn coming_soon_chip<'a>(t: Tokens) -> El<'a> {
+    button(text("Coming soon").size(t.s(11.0)).color(t.muted_foreground))
+        .on_press(Msg::ComingSoon("Isolated runs".into()))
+        .padding([3, 9])
+        .flat(Some(t.accent), t.border, t.muted_foreground, 99.0)
+}
+
 fn chip<'a>(t: Tokens, label: &str, fg: Color, bg: Color) -> El<'a> {
     container(text(label.to_owned()).size(t.s(11.0)).color(fg))
         .padding([3, 8])
@@ -287,7 +294,7 @@ fn small_button<'a>(t: Tokens, label: &str, msg: Msg, danger: bool) -> El<'a> {
     button(text(label.to_owned()).size(t.s(12.0)).color(fg))
         .on_press(msg)
         .padding([5, 12])
-        .style(flat_button(Some(t.accent), if danger { t.error_surface } else { t.border }, fg, 8.0))
+        .flat(Some(t.accent), if danger { t.error_surface } else { t.border }, fg, 8.0)
         .into()
 }
 

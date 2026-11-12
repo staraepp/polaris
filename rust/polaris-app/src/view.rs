@@ -3,7 +3,8 @@
 //! centered chat column, floating composer card, floating project panel.
 
 use crate::app::*;
-use crate::beam::{Beam, Orb, Orbie};
+use crate::beam::{Beam, Orb};
+use crate::bot::{Bot, Mood};
 use crate::fx::{self, Layer};
 use crate::icons::icon;
 use crate::theme::{Tokens, oklch};
@@ -11,7 +12,7 @@ use iced::widget::{
     Column, button, canvas, column, container, markdown, mouse_area, pick_list, row, space, stack, text,
     text_editor, text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Font, Gradient, Length, Padding, Shadow, Theme, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Font, Gradient, Length, Padding, Shadow, Vector};
 use polaris_core::model::*;
 
 pub const SIDEBAR_WIDTH: f32 = 270.0;
@@ -22,29 +23,38 @@ pub type El<'a> = Element<'a, Msg>;
 pub fn surface(bg: Color, border: Color, radius: f32) -> container::Style {
     container::Style {
         background: Some(Background::Color(bg)),
-        border: Border { color: border, width: 1.0, radius: radius.into() },
+        border: Border { color: crate::theme::edge(bg, border), width: if border.a > 0.0 { 1.0 } else { 0.0 }, radius: radius.into() },
         ..Default::default()
     }
 }
 
-pub fn flat_button(
-    bg: Option<Color>,
-    hover: Color,
-    fg: Color,
-    radius: f32,
-) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: match (hovered, bg) {
-                (true, _) => Some(Background::Color(hover)),
-                (false, Some(b)) => Some(Background::Color(b)),
+/// Popups, menus and pickers sit on this surface.
+pub fn popup_bg(t: Tokens) -> Color {
+    if t.dark { Color::from_rgb8(0x17, 0x17, 0x17) } else { Color::WHITE }
+}
+
+/// A flat button whose hover background fades in and out (`anim::Hover`)
+/// instead of snapping, like the web app's `transition-colors`.
+pub trait Flat<'a> {
+    fn flat(self, bg: Option<Color>, hover: Color, fg: Color, radius: f32) -> El<'a>;
+}
+
+impl<'a> Flat<'a> for iced::widget::Button<'a, Msg> {
+    fn flat(self, bg: Option<Color>, hover: Color, fg: Color, radius: f32) -> El<'a> {
+        let b = self.style(move |_, status| button::Style {
+            background: match (status, bg) {
+                // A press darkens a little on top of the hover.
+                (button::Status::Pressed, Some(b)) => Some(Background::Color(crate::theme::edge(b, Color { a: hover.a * 0.6, ..hover }))),
+                (button::Status::Pressed, None) => Some(Background::Color(Color { a: hover.a * 0.6, ..hover })),
+                (_, Some(b)) => Some(Background::Color(b)),
                 _ => None,
             },
             text_color: fg,
             border: Border { radius: radius.into(), ..Default::default() },
+            snap: false,
             ..button::Style::default()
-        }
+        });
+        crate::anim::hover(b, hover, radius).into()
     }
 }
 
@@ -52,7 +62,7 @@ pub fn input_style(t: Tokens, status: text_input::Status) -> text_input::Style {
     let focused = matches!(status, text_input::Status::Focused { .. });
     text_input::Style {
         background: Background::Color(t.sidebar_control),
-        border: Border { color: if focused { t.primary } else { t.input }, width: 1.0, radius: 8.0.into() },
+        border: Border { color: crate::theme::edge(t.sidebar_control, if focused { t.primary } else { t.input }), width: 1.0, radius: 8.0.into() },
         icon: t.muted_foreground,
         placeholder: t.muted_foreground,
         value: t.foreground,
@@ -87,7 +97,7 @@ where
         })
         .menu_style(move |_| iced::overlay::menu::Style {
             background: Background::Color(if t.dark { Color::from_rgb8(0x17, 0x17, 0x17) } else { Color::WHITE }),
-            border: Border { color: t.input, width: 1.0, radius: 10.0.into() },
+            border: Border { color: crate::theme::edge(popup_bg(t), t.input), width: 1.0, radius: 10.0.into() },
             text_color: t.foreground,
             selected_text_color: t.foreground,
             selected_background: Background::Color(t.accent),
@@ -105,6 +115,28 @@ pub fn key_of<K: std::hash::Hash>(k: &K) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     k.hash(&mut h);
     h.finish()
+}
+
+/// What a thread's bot does (`orbie.ts`): hops while running, dozes off after
+/// 30 minutes without activity, otherwise awake.
+pub fn mood_for(running: bool, updated_at: u64) -> Mood {
+    if running {
+        Mood::Working
+    } else if now_secs().saturating_sub(updated_at) >= 30 * 60 {
+        Mood::Sleeping
+    } else {
+        Mood::Idle
+    }
+}
+
+/// Cuts `s` to `max` characters with an ellipsis (Iced has no text-overflow).
+pub fn ellipsize(s: &str, max: usize) -> String {
+    let line = s.lines().next().unwrap_or("");
+    if line.chars().count() <= max {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{} …", cut.trim_end().trim_end_matches('…').trim_end_matches("..."))
 }
 
 pub fn ago(ts: u64) -> String {
@@ -129,19 +161,23 @@ pub fn avatar<'a>(t: Tokens, name: &str, size: f32) -> El<'a> {
         .into()
 }
 
-/// Orbie, animated: hops while `working`, sleeps when `asleep`.
-pub fn orbie<'a>(size: f32, working: bool, asleep: bool) -> El<'a> {
-    canvas(Orbie { shape: 0, working, asleep, body: Color::from_rgb8(0xf0, 0x60, 0x7a) })
+/// Orbie's body: the brand green, lifted on light surfaces (`orbie.css`).
+pub fn orbie_color(t: Tokens) -> Color {
+    if t.dark { t.primary } else { crate::theme::mix_pub(t.primary, Color::WHITE, 0.28) }
+}
+
+/// Orbie, the assistant's own bot (a ball in the brand color).
+pub fn orbie<'a>(t: Tokens, size: f32, mood: Mood, live: bool) -> El<'a> {
+    canvas(Bot { shape: crate::bot::ORBIE_SHAPE, mood, body: orbie_color(t), live, seed: 0x0b1e })
         .width(size)
         .height(size)
         .into()
 }
 
-/// A project's own bot: its shape and color come from the project name.
-pub fn project_bot<'a>(t: Tokens, name: &str, size: f32, working: bool) -> El<'a> {
-    let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
-    let body = oklch(if t.dark { 0.62 } else { 0.66 }, 0.14, hue as f32);
-    canvas(Orbie { shape: crate::beam::shape_for(name), working, asleep: false, body })
+/// A project's own bot: shape (`botLook.ts`) and color (`projectIdentity.ts`) from its name.
+pub fn project_bot<'a>(t: Tokens, name: &str, size: f32, mood: Mood, live: bool) -> El<'a> {
+    let body = crate::bot::project_color(name, t.dark);
+    canvas(Bot { shape: crate::beam::shape_for(name) as usize, mood, body, live, seed: crate::bot::seed_of(name) })
         .width(size)
         .height(size)
         .into()
@@ -185,24 +221,31 @@ impl App {
             Page::Chat => self.chat_pane(t),
             Page::Settings(s) => self.with_bar(t, "Settings", self.settings_page(t, s)),
         };
-        let panel = move |bg: Color| {
-            move |_: &Theme| container::Style {
-                background: Some(Background::Color(bg)),
-                border: Border { color: t.border, width: 1.0, radius: 12.0.into() },
-                text_color: Some(t.foreground),
-                ..Default::default()
-            }
-        };
-        let side_panel = container(side).width(SIDEBAR_WIDTH).height(Length::Fill).style(panel(t.sidebar));
-        let main_panel = container(main).width(Length::Fill).height(Length::Fill).style(panel(t.background));
         let frame_bg = if t.dark { Color::from_rgb8(0x07, 0x07, 0x0a) } else { Color::from_rgb8(0xe9, 0xe9, 0xec) };
-        let base = container(row![side_panel, main_panel].spacing(8))
-            .padding(8)
+        // Pages fade and rise in when you switch (`key` changes).
+        let page_key = key_of(&(format!("{:?}", self.page), if self.page == Page::Chat { self.active_thread.clone() } else { None }));
+        let main: El<'_> = crate::anim::reveal(main, t.background, 12.0).rise(6.0).duration(0.22).key(page_key).into();
+        let side_key = key_of(&matches!(self.page, Page::Settings(_)));
+        let side: El<'_> = crate::anim::reveal(side, t.sidebar, 12.0).rise(4.0).duration(0.2).key(side_key).into();
+        // One rounded window, the sidebar and the main area side by side with a
+        // hairline between them, as in the Electron app.
+        let side_bg = t.sidebar;
+        let side_panel = container(side).width(SIDEBAR_WIDTH).height(Length::Fill).style(move |_| container::Style {
+            background: Some(Background::Color(side_bg)),
+            border: Border { radius: iced::border::left(11.0), ..Default::default() },
+            text_color: Some(t.foreground),
+            ..Default::default()
+        });
+        let divider = container(space().width(1).height(Length::Fill)).style(move |_| surface(crate::theme::edge(t.background, t.border), Color::TRANSPARENT, 0.0));
+        let main_panel = container(main).width(Length::Fill).height(Length::Fill);
+        let _ = frame_bg;
+        let base = container(row![side_panel, divider, main_panel])
+            .padding(1)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| container::Style {
-                background: Some(Background::Color(frame_bg)),
-                border: Border { color: Color::TRANSPARENT, width: 0.0, radius: 14.0.into() },
+                background: Some(Background::Color(t.background)),
+                border: Border { color: crate::theme::edge(t.background, t.input), width: 1.0, radius: 12.0.into() },
                 text_color: Some(t.foreground),
                 ..Default::default()
             });
@@ -219,6 +262,9 @@ impl App {
         if let Some(d) = &self.diff {
             layers = layers.push(self.diff_overlay(t, d));
         }
+        if let Some(what) = &self.coming_soon {
+            layers = layers.push(self.coming_soon_overlay(t, what));
+        }
         layers.push(resize_edges()).into()
     }
 
@@ -228,7 +274,7 @@ impl App {
             button(icon(name, t.s(13.0), t.muted_foreground))
                 .on_press(msg)
                 .padding([6, 9])
-                .style(flat_button(None, if close { t.error_surface } else { t.accent }, t.muted_foreground, 6.0))
+                .flat(None, if close { t.error_surface } else { t.accent }, t.muted_foreground, 6.0)
                 .into()
         };
         let controls = row![ctl("minus", Msg::Minimize, false), ctl("square", Msg::ToggleMaximize, false), ctl("x", Msg::CloseWindow, true)].spacing(2);
@@ -247,6 +293,39 @@ impl App {
         column![self.bar(t, left, space().into()), body].into()
     }
 
+    /// A small dialog for features that are not in the Rust build yet.
+    fn coming_soon_overlay<'a>(&'a self, t: Tokens, what: &'a str) -> El<'a> {
+        let card = container(
+            column![
+                row![icon("shield", t.s(16.0), t.muted_foreground), text(what).size(t.s(15.0))].spacing(10).align_y(Alignment::Center),
+                text("Coming soon").size(t.s(22.0)),
+                text("This isn't ready yet. Agents run with the access you pick in the composer.").size(t.s(13.0)).color(t.muted_foreground),
+                row![
+                    space::horizontal(),
+                    button(text("OK").size(t.s(13.0)).color(t.primary_foreground))
+                        .on_press(Msg::CloseComingSoon)
+                        .padding([7, 18])
+                        .flat(Some(t.primary), t.primary_hover, t.primary_foreground, 8.0),
+                ],
+            ]
+            .spacing(12),
+        )
+        .padding(22)
+        .width(380)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(popup_bg(t))),
+            border: Border { color: crate::theme::edge(popup_bg(t), t.input), width: 1.0, radius: 16.0.into() },
+            shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45), offset: Vector::new(0.0, 14.0), blur_radius: 40.0 },
+            ..Default::default()
+        });
+        stack![
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0)))
+                .on_press(Msg::CloseComingSoon),
+            container(crate::anim::reveal(card, popup_bg(t), 16.0).rise(12.0)).center(Length::Fill)
+        ]
+        .into()
+    }
+
     fn diff_overlay<'a>(&'a self, t: Tokens, diff: &'a str) -> El<'a> {
         let mut lines = Column::new().spacing(0);
         for l in diff.lines().take(4000) {
@@ -263,7 +342,7 @@ impl App {
         }
         let card = container(
             column![
-                row![text("Changes").size(t.s(14.0)), space::horizontal(), button(icon("x", t.s(14.0), t.muted_foreground)).on_press(Msg::CloseDiff).padding(6).style(flat_button(None, t.accent, t.muted_foreground, 6.0))]
+                row![text("Changes").size(t.s(14.0)), space::horizontal(), button(icon("x", t.s(14.0), t.muted_foreground)).on_press(Msg::CloseDiff).padding(6).flat(None, t.accent, t.muted_foreground, 6.0)]
                     .align_y(Alignment::Center),
                 container(smooth(t, lines.padding(Padding { right: 12.0, ..Padding::ZERO }), 1, false)).height(Length::Fill),
             ]
@@ -274,7 +353,7 @@ impl App {
         .max_height(680)
         .style(move |_| container::Style {
             background: Some(Background::Color(t.card)),
-            border: Border { color: t.input, width: 1.0, radius: 14.0.into() },
+            border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: 14.0.into() },
             shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.4), offset: Vector::new(0.0, 12.0), blur_radius: 40.0 },
             ..Default::default()
         });
@@ -288,27 +367,33 @@ impl App {
     // ---------------------------------------------------------------- sidebar
 
     fn sidebar(&self, t: Tokens) -> El<'_> {
+        // The green glow fades out over the header and the search row, with
+        // the blueprint art drawn faintly on top.
         let glow = Gradient::Linear(
             iced::gradient::Linear::new(std::f32::consts::PI)
-                .add_stop(0.0, Color { a: if t.dark { 0.35 } else { 0.18 }, ..t.primary_text })
-                .add_stop(1.0, Color { a: 0.0, ..t.primary_text }),
+                .add_stop(0.0, Color { a: if t.dark { 0.42 } else { 0.2 }, ..t.primary })
+                .add_stop(0.55, Color { a: if t.dark { 0.12 } else { 0.06 }, ..t.primary })
+                .add_stop(1.0, Color { a: 0.0, ..t.primary }),
         );
+        let backdrop = stack![
+            container(space()).width(Length::Fill).height(78).style(move |_| container::Style {
+                background: Some(Background::Gradient(glow)),
+                border: Border { radius: iced::border::top_left(11.0), ..Default::default() },
+                ..Default::default()
+            }),
+            canvas(crate::beam::HeaderArt { ink: if t.dark { Color::WHITE } else { t.primary } }).width(Length::Fill).height(64),
+        ];
         let top = mouse_area(
             container(
                 row![
-                    icon("panel-left", t.s(15.0), t.muted_foreground),
+                    button(icon("panel-left", t.s(15.0), t.foreground)).padding(4).on_press(Msg::GoHome).flat(None, Color { a: 0.08, ..Color::WHITE }, t.foreground, 6.0),
                     row![icon("sparkle", t.s(11.0), t.foreground), text("Polaris").size(t.s(13.0))].spacing(5).align_y(Alignment::Center),
                 ]
-                .spacing(14)
+                .spacing(10)
                 .align_y(Alignment::Center),
             )
-            .padding([14, 16])
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Gradient(glow)),
-                border: Border { radius: iced::border::top(12.0), ..Default::default() },
-                ..Default::default()
-            }),
+            .padding(Padding { top: 10.0, right: 14.0, bottom: 4.0, left: 12.0 })
+            .width(Length::Fill),
         )
         .on_press(Msg::DragWindow);
 
@@ -316,7 +401,7 @@ impl App {
             button(icon(name, t.s(15.0), t.muted_foreground))
                 .on_press(msg)
                 .padding(5)
-                .style(flat_button(None, t.accent, t.muted_foreground, 6.0))
+                .flat(None, t.accent, t.muted_foreground, 6.0)
                 .into()
         };
         let new_thread = self
@@ -398,7 +483,7 @@ impl App {
                         .on_press(Msg::NewThread(p.id.clone()))
                         .width(Length::Fill)
                         .padding(10)
-                        .style(flat_button(None, t.row_hover, t.foreground, 10.0)),
+                        .flat(None, t.row_hover, t.foreground, 10.0),
                     )
                     .on_right_press(Msg::OpenMenu(p.id.clone())),
                 );
@@ -420,7 +505,7 @@ impl App {
                 .on_press(Msg::ToggleHiddenSection)
                 .width(Length::Fill)
                 .padding([6, 14])
-                .style(flat_button(None, t.row_hover, t.muted_foreground, 8.0)),
+                .flat(None, t.row_hover, t.muted_foreground, 8.0),
             );
             if self.show_hidden {
                 let mut hl = Column::new().spacing(2).padding([0, 10]);
@@ -445,21 +530,23 @@ impl App {
             bottom = bottom.push(container(text(n.clone()).size(t.s(11.0)).color(t.error)).padding([4, 14]));
         }
         let foot = |name: &'static str, msg: Msg| -> El<'_> {
-            button(icon(name, t.s(15.0), t.muted_foreground)).on_press(msg).padding(6).style(flat_button(None, t.accent, t.muted_foreground, 6.0)).into()
+            button(icon(name, t.s(15.0), t.muted_foreground)).on_press(msg).padding(7).flat(None, t.accent, t.muted_foreground, 8.0)
         };
         let footer = row![
             foot("settings", Msg::OpenSettings),
-            foot("home", Msg::GoHome),
-            foot("file-diff", Msg::GoWorkspace),
+            foot("layout-grid", Msg::GoHome),
+            foot("notebook", Msg::GoWorkspace),
             foot("wrench", Msg::GoTools),
-            foot(if t.dark { "sun" } else { "moon" }, Msg::SetDark(!t.dark)),
-            foot("panel-right", Msg::Toggle(Flag::RightPanel)),
+            space::horizontal(),
+            foot("refresh-cw", Msg::RefreshGit),
         ]
         .spacing(4)
-        .padding([6, 14]);
+        .align_y(Alignment::Center)
+        .padding(Padding { top: 4.0, right: 10.0, bottom: 10.0, left: 10.0 });
 
         let col = column![top, search, container(smooth(t, cards, 7, false)).height(Length::Fill), bottom, footer].spacing(10);
-        col.into()
+        // The column is the base layer so it sets the size; the glow sits under it.
+        stack![container(column![backdrop]).width(Length::Fill).height(Length::Fill), col].into()
     }
 
     fn active_project_id(&self) -> Option<String> {
@@ -481,13 +568,13 @@ impl App {
         }
         let card = column![
             row![
-                project_bot(t, pname, t.s(18.0), busy && !self.settings().calm),
+                project_bot(t, pname, t.s(18.0), mood_for(busy, th.updated_at), busy && !self.settings().calm),
                 text(pname).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(text::Wrapping::None),
                 text(if busy { "●".to_owned() } else { ago(th.updated_at) }).size(t.s(11.0)).color(if busy { t.primary_text } else { t.muted_foreground }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text(&th.title).size(t.s(13.0)).color(t.foreground),
+            text(ellipsize(&th.title, 34)).size(t.s(13.0)).color(t.foreground).wrapping(text::Wrapping::None),
             row![
                 text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(text::Wrapping::None),
                 provider_glyph(t, th.provider),
@@ -495,19 +582,20 @@ impl App {
             .align_y(Alignment::Center),
         ]
         .spacing(6);
-        let bg = active.then_some(t.accent);
+        let btn = button(card)
+            .on_press(Msg::SelectThread(th.id.clone()))
+            .width(Length::Fill)
+            .padding(Padding { top: 10.0, right: 12.0, bottom: 9.0, left: 12.0 })
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Pressed).then_some(Background::Color(Color { a: t.row_hover.a * 0.7, ..t.row_hover })),
+                text_color: t.foreground,
+                border: Border { radius: 12.0.into(), ..Default::default() },
+                snap: false,
+                ..button::Style::default()
+            });
+        // Selection and hover both fade (`anim::Hover`).
         mouse_area(
-            button(card)
-                .on_press(Msg::SelectThread(th.id.clone()))
-                .width(Length::Fill)
-                .padding(Padding { top: 10.0, right: 12.0, bottom: 8.0, left: 12.0 })
-                .style(move |theme, status| {
-                    let mut s = flat_button(bg, t.row_hover, t.foreground, 12.0)(theme, status);
-                    if active {
-                        s.border = Border { color: t.border, width: 1.0, radius: 12.0.into() };
-                    }
-                    s
-                }),
+            crate::anim::hover(btn, t.row_hover, 12.0).selected(active, t.accent, None),
         )
         .on_right_press(Msg::OpenMenu(th.project_id.clone()))
         .into()
@@ -524,7 +612,7 @@ impl App {
                 .on_press(msg)
                 .width(Length::Fill)
                 .padding([6, 10])
-                .style(flat_button(None, if danger { t.error_surface } else { t.accent }, fg, 6.0))
+                .flat(None, if danger { t.error_surface } else { t.accent }, fg, 6.0)
                 .into()
         };
         let sep = || -> El<'a> {
@@ -537,11 +625,7 @@ impl App {
                 item("New thread".into(), Msg::NewThread(id.clone()), false),
                 item("Rename…".into(), Msg::MenuMode(Menu::Rename(p.name.clone())), false),
                 sep(),
-                item(
-                    if p.sandbox { "Turn isolation off".into() } else { "Turn isolation on".into() },
-                    Msg::SetSandbox(id.clone(), !p.sandbox),
-                    false,
-                ),
+                item("Isolation (coming soon)".into(), Msg::ComingSoon("Isolated runs".into()), false),
                 item("Copy path".into(), Msg::CopyPath(id.clone()), false),
                 item("Open folder".into(), Msg::OpenFolder(id.clone()), false),
                 sep(),
@@ -574,7 +658,7 @@ impl App {
         let veil = if t.dark { Color::from_rgb8(0x17, 0x17, 0x17) } else { Color::WHITE };
         let popup = container(content.spacing(1).width(Length::Fixed(230.0))).padding(4).style(move |_| container::Style {
             background: Some(Background::Color(if t.dark { Color::from_rgb8(0x17, 0x17, 0x17) } else { Color::WHITE })),
-            border: Border { color: if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.1) } else { t.border }, width: 1.0, radius: 10.0.into() },
+            border: Border { color: crate::theme::edge(popup_bg(t), if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.1) } else { t.border }), width: 1.0, radius: 12.0.into() },
             shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.25), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
             ..Default::default()
         });
@@ -607,8 +691,12 @@ impl App {
         let running = self.running.contains_key(&thread.id);
         let pname = project.map(|p| p.name.as_str()).unwrap_or("?");
 
+        let calm = self.settings().calm;
+        let mood = mood_for(running, thread.updated_at);
         let left: El<'_> = row![
-            project_bot(t, pname, t.s(20.0), running && !self.settings().calm),
+            // The header bot is the live one, as in the Electron app.
+            project_bot(t, pname, t.s(26.0), mood, !calm),
+            project_bot(t, pname, t.s(16.0), mood, false),
             text(pname).size(t.s(13.0)).color(t.muted_foreground),
             text("/").size(t.s(13.0)).color(t.muted_foreground),
             text(&thread.title).size(t.s(13.0)).wrapping(text::Wrapping::None),
@@ -617,15 +705,16 @@ impl App {
         .align_y(Alignment::Center)
         .into();
         let right: El<'_> = row![
-            button(icon("panel-right", t.s(15.0), t.muted_foreground))
-                .on_press(Msg::Toggle(Flag::RightPanel))
-                .padding(6)
-                .style(flat_button(None, t.accent, t.muted_foreground, 6.0)),
             button(icon("trash", t.s(15.0), t.muted_foreground))
                 .on_press(Msg::DeleteThread(thread.id.clone()))
                 .padding(6)
-                .style(flat_button(None, t.error_surface, t.muted_foreground, 6.0)),
+                .flat(None, t.error_surface, t.muted_foreground, 8.0),
+            button(icon("panel-right", t.s(15.0), t.muted_foreground))
+                .on_press(Msg::Toggle(Flag::RightPanel))
+                .padding(6)
+                .flat(None, t.accent, t.muted_foreground, 8.0),
         ]
+        .spacing(2)
         .into();
         let top = self.bar(t, left, right);
 
@@ -641,16 +730,7 @@ impl App {
                 Message::Worked { secs } => *secs as usize,
             })
             .unwrap_or(0);
-        let dep = (
-            thread.id.clone(),
-            thread.messages.len(),
-            last_len,
-            self.expanded.len(),
-            t.dark,
-            (t.scale * 100.0) as u32,
-            self.limits.get(&thread.id).copied(),
-        );
-        let _ = dep;
+        let _ = last_len;
         msgs = self.timeline(t, thread, msgs);
         if running && !self.settings().calm {
             let thinking = matches!(thread.messages.last(), Some(Message::Thinking { .. }));
@@ -658,17 +738,47 @@ impl App {
             let ink = fx::look(tier, t.dark)
                 .and_then(|l| if l.rainbow { Some(fx::hsl(300.0, 0.95, 0.62)) } else { l.palette.first().copied() })
                 .unwrap_or(t.primary_text);
-            msgs = msgs.push(
+            msgs = msgs.push(crate::anim::reveal(
                 row![
                     canvas(Orb { color: ink, thinking }).width(t.s(20.0)).height(t.s(20.0)),
-                    text(if thinking { "Thinking" } else { "Working" }).size(t.s(13.0)).color(t.muted_foreground),
+                    crate::anim::shimmer(text(if thinking { "Thinking" } else { "Working" }).size(t.s(13.0)).color(t.muted_foreground), t.background),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            );
+                t.background,
+                0.0,
+            ));
         }
         if thread.messages.is_empty() {
-            msgs = msgs.push(text("Ask anything. The agent works inside this project's folder.").size(t.s(14.0)).color(t.muted_foreground));
+            // A new thread: the question and the composer sit together in the middle.
+            let heading = column![
+                row![
+                    text("What should we build in ").size(t.s(26.0)),
+                    text(pname).size(t.s(26.0)),
+                    text("?").size(t.s(26.0)),
+                ],
+                text("or start without a project").size(t.s(13.0)).color(t.muted_foreground),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center);
+            let center = column![
+                crate::anim::reveal(heading, t.background, 0.0).rise(10.0).duration(0.3),
+                container(self.composer(t, thread, project, running)).width(Length::Fill),
+            ]
+            .spacing(22)
+            .align_x(Alignment::Center);
+            let body = column![top, container(center).center(Length::Fill).padding(Padding { bottom: 60.0, ..Padding::ZERO })];
+            let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill)];
+            if self.settings().show_right_panel {
+                if let Some(p) = project {
+                    layers = layers.push(
+                        container(crate::anim::reveal(self.project_panel(t, p), t.card, 16.0).rise(6.0))
+                            .align_right(Length::Fill)
+                            .padding(Padding { top: 52.0, right: 16.0, bottom: 0.0, left: 0.0 }),
+                    );
+                }
+            }
+            return layers.into();
         }
         let feed = container(smooth(
             t,
@@ -683,7 +793,7 @@ impl App {
         if self.settings().show_right_panel {
             if let Some(p) = project {
                 layers = layers.push(
-                    container(self.project_panel(t, p))
+                    container(crate::anim::reveal(self.project_panel(t, p), t.card, 16.0).rise(6.0))
                         .align_right(Length::Fill)
                         .padding(Padding { top: 52.0, right: 16.0, bottom: 0.0, left: 0.0 }),
                 );
@@ -692,47 +802,59 @@ impl App {
         layers.into()
     }
 
-    /// The floating card at the top right: project, branch and changes.
+    /// The floating card at the top right: project, branch and changes, laid
+    /// out like the Electron app's (rows with a split chevron, a divider).
     fn project_panel<'a>(&'a self, t: Tokens, p: &'a Project) -> El<'a> {
-        let rowi = |ic: &'static str, label: String, msg: Option<Msg>, extra: Option<El<'a>>| -> El<'a> {
-            let mut r = row![icon(ic, t.s(14.0), t.muted_foreground), text(label).size(t.s(12.0)).width(Length::Fill)]
-                .spacing(10)
-                .align_y(Alignment::Center);
+        let chevron = move || -> El<'a> {
+            row![
+                container(space().width(1).height(16)).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)),
+                icon("chevron-down", t.s(13.0), t.muted_foreground),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let rowi = |ic: &'static str, label: String, strong: bool, msg: Option<Msg>, extra: Option<El<'a>>| -> El<'a> {
+            let mut r = row![
+                icon(ic, t.s(15.0), t.muted_foreground),
+                text(label).size(t.s(13.0)).color(if strong { t.foreground } else { t.muted_foreground }).width(Length::Fill).wrapping(text::Wrapping::None),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
             if let Some(e) = extra {
                 r = r.push(e);
             }
-            button(r)
-                .on_press_maybe(msg)
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(flat_button(None, t.accent, t.foreground, 8.0))
-                .into()
+            button(r).on_press_maybe(msg).width(Length::Fill).padding([7, 10]).flat(None, t.accent, t.foreground, 10.0)
         };
         let sep = || -> El<'a> {
-            container(space().height(1)).width(Length::Fill).style(move |_| surface(Color { a: 0.0, ..t.border }, Color::TRANSPARENT, 0.0)).into()
+            container(container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)))
+                .padding([4, 0])
+                .into()
         };
         let mut col = column![
-            rowi("folder", p.name.clone(), None, None),
-            rowi("folder", "Open folder".into(), Some(Msg::OpenFolder(p.id.clone())), None),
+            rowi("folder", ellipsize(&p.name, 22), true, Some(Msg::OpenFolder(p.id.clone())), Some(chevron())),
+            rowi("code", "Open folder".into(), true, Some(Msg::OpenFolder(p.id.clone())), Some(chevron())),
+            rowi("plus", "Copy path".into(), true, Some(Msg::CopyPath(p.id.clone())), None),
         ]
-        .spacing(2);
-        if let Some(g) = self.git.get(&p.id) {
-            col = col.push(sep());
-            col = col.push(rowi("git-branch", g.branch.clone().unwrap_or_default(), None, None));
-            let diff: El<'a> = row![
-                text(format!("+{}", g.added)).size(t.s(10.0)).color(t.success),
-                text(format!("-{}", g.removed)).size(t.s(10.0)).color(t.error)
-            ]
-            .spacing(4)
-            .into();
-            col = col.push(rowi("file-diff", format!("Changes · {}", g.files), None, Some(diff)));
-        }
-        container(col.width(Length::Fixed(220.0)))
+        .spacing(1);
+        col = col.push(sep());
+        let g = self.git.get(&p.id);
+        col = col.push(rowi("git-branch", g.and_then(|g| g.branch.clone()).unwrap_or_else(|| "Select ref".into()), true, None, Some(chevron())));
+        col = col.push(rowi("git-commit", "Commit".into(), false, None, Some(chevron())));
+        let (added, removed) = g.map(|g| (g.added, g.removed)).unwrap_or((0, 0));
+        let diff: El<'a> = row![
+            text(format!("+{added}")).size(t.s(11.0)).font(Font::MONOSPACE).color(t.success),
+            text(format!("-{removed}")).size(t.s(11.0)).font(Font::MONOSPACE).color(t.error)
+        ]
+        .spacing(5)
+        .into();
+        col = col.push(rowi("file-plus-minus", "Changes".into(), false, None, Some(diff)));
+        container(col.width(Length::Fixed(222.0)))
             .padding(6)
             .style(move |_| container::Style {
                 background: Some(Background::Color(t.card)),
-                border: Border { color: t.border, width: 1.0, radius: 16.0.into() },
-                shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.2), offset: Vector::new(0.0, 6.0), blur_radius: 20.0 },
+                border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: 16.0.into() },
+                shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.28), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
                 ..Default::default()
             })
             .into()
@@ -749,7 +871,7 @@ impl App {
                 button(text(format!("Show {} earlier messages", start.min(60))).size(t.s(12.0)).color(t.muted_foreground))
                     .on_press(Msg::ShowEarlier(thread.id.clone()))
                     .padding([6, 12])
-                    .style(flat_button(Some(t.accent), t.border, t.muted_foreground, 8.0)),
+                    .flat(Some(t.accent), t.border, t.muted_foreground, 8.0),
             );
         }
         let is_work = |m: &Message| matches!(m, Message::Tool { .. } | Message::Thinking { .. });
@@ -776,22 +898,24 @@ impl App {
                                 .align_y(Alignment::Center),
                         )
                         .on_press(Msg::ToggleWork(thread.id.clone(), i))
-                        .padding([2, 0])
-                        .style(flat_button(None, Color::TRANSPARENT, t.muted_foreground, 4.0)),
+                        .padding([3, 8])
+                        .flat(None, t.accent, t.muted_foreground, 8.0),
                     );
                 }
                 if open {
                     let mut group = Column::new().spacing(6);
                     for k in i..j {
-                        group = group.push(self.message(t, &thread.id, &thread.messages[k], None));
+                        group = group.push(crate::anim::reveal(self.message(t, &thread.id, &thread.messages[k], None), t.background, 10.0).rise(6.0));
                     }
-                    msgs = msgs.push(group);
+                    // A finished turn's tools unfold; a running turn's just appear.
+                    msgs = msgs.push(if secs.is_some() { crate::anim::grow(group) } else { group.into() });
                 }
                 i = j;
                 continue;
             }
             if !matches!(m, Message::Worked { .. }) {
-                msgs = msgs.push(self.message(t, &thread.id, m, cache.and_then(|c| c.get(i)).and_then(|c| c.as_ref())));
+                let el = self.message(t, &thread.id, m, cache.and_then(|c| c.get(i)).and_then(|c| c.as_ref()));
+                msgs = msgs.push(crate::anim::reveal(el, t.background, 14.0).rise(10.0).duration(0.26));
             }
             i += 1;
         }
@@ -810,7 +934,7 @@ impl App {
                     button(row![icon("file-diff", t.s(12.0), t.muted_foreground), text("Open diff").size(t.s(12.0)).color(t.muted_foreground)].spacing(6).align_y(Alignment::Center))
                         .on_press(Msg::ShowDiff(thread_id.to_owned(), files.clone()))
                         .padding([3, 8])
-                        .style(flat_button(None, t.accent, t.muted_foreground, 6.0)),
+                        .flat(None, t.accent, t.muted_foreground, 6.0),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center);
@@ -855,7 +979,15 @@ impl App {
                     None => text(s.as_str()).size(t.s(14.0)).into(),
                 };
                 column![
-                    row![orbie(t.s(18.0), working, false), text("Orbie").size(t.s(12.0)).color(t.muted_foreground)].spacing(6).align_y(Alignment::Center),
+                    row![
+                        match self.thread(thread_id).and_then(|th| self.project(&th.project_id)) {
+                            Some(p) => project_bot(t, &p.name, t.s(20.0), Mood::Idle, working),
+                            None => orbie(t, t.s(20.0), Mood::Idle, working),
+                        },
+                        text("Orbie").size(t.s(12.0)).color(t.muted_foreground)
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
                     body
                 ]
                 .spacing(6)
@@ -906,7 +1038,7 @@ impl App {
 
     fn composer<'a>(&'a self, t: Tokens, thread: &'a Thread, project: Option<&'a Project>, running: bool) -> El<'a> {
         let editor = text_editor(&self.editor)
-            .placeholder("Ask anything, @tag files/folders, $use skills, or / for commands")
+            .placeholder("Ask for changes, send follow-ups, or attach images")
             .on_action(Msg::Editor)
             .height(iced::Length::Shrink)
             .min_height(48)
@@ -950,59 +1082,68 @@ impl App {
             PopupKind::Access,
             false,
         );
-        let isolated = project.is_some_and(|p| p.sandbox);
+        // Isolation is not ready: always gray, and a click explains that.
+        let dim = Color { a: 0.6, ..t.muted_foreground };
         let isolation: El<'a> = button(
-            row![
-                icon("shield", t.s(13.0), if isolated { t.primary_text } else { t.muted_foreground }),
-                text(if isolated { "Isolated" } else { "Not isolated" }).size(t.s(12.0)).color(if isolated { t.primary_text } else { t.muted_foreground }),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            row![icon("shield", t.s(14.0), dim), text("Isolated").size(t.s(13.0)).color(dim)].spacing(6).align_y(Alignment::Center),
         )
-        .on_press_maybe(project.map(|p| Msg::SetSandbox(p.id.clone(), !p.sandbox)))
+        .on_press(Msg::ComingSoon("Isolated runs".into()))
         .padding([6, 10])
-        .style(flat_button(isolated.then_some(t.primary_subtle), t.accent, t.foreground, 10.0))
-        .into();
+        .flat(None, t.accent, dim, 10.0);
 
         let ready = !self.editor.text().trim().is_empty();
         let send: El<'a> = if running {
-            button(icon("x", t.s(15.0), t.foreground))
+            button(container(icon("square", t.s(13.0), t.foreground)).center_x(t.s(14.0)).center_y(t.s(14.0)))
                 .on_press(Msg::Stop)
-                .padding(9)
-                .style(flat_button(Some(t.accent), t.border, t.foreground, 99.0))
-                .into()
+                .padding(8)
+                .flat(Some(t.accent), t.border, t.foreground, 99.0)
         } else {
-            button(icon("arrow-up", t.s(16.0), t.primary_foreground))
+            let b = button(container(icon("arrow-up", t.s(15.0), t.primary_foreground)).center_x(t.s(14.0)).center_y(t.s(14.0)))
                 .on_press_maybe(ready.then_some(Msg::Send))
-                .padding(9)
+                .padding(8)
                 .style(move |_, status| button::Style {
                     background: Some(Background::Color(match status {
-                        button::Status::Disabled => t.primary_subtle,
-                        button::Status::Hovered | button::Status::Pressed => t.primary_hover,
+                        button::Status::Disabled => Color { a: 0.55, ..t.primary },
+                        button::Status::Pressed => t.primary_hover,
                         _ => t.primary,
                     })),
                     text_color: t.primary_foreground,
                     border: Border { radius: 99.0.into(), ..Default::default() },
+                    snap: false,
                     ..Default::default()
-                })
-                .into()
+                });
+            crate::anim::hover(b, Color { a: 0.14, ..Color::WHITE }, 99.0).into()
+        };
+        let sep = || -> El<'a> {
+            container(container(space().width(1).height(16)).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0))).padding([0, 4]).into()
+        };
+        let tool = |name: &'static str, msg: Msg| -> El<'a> {
+            button(icon(name, t.s(16.0), t.muted_foreground)).on_press(msg).padding(7).flat(None, t.accent, t.muted_foreground, 99.0)
         };
 
         let controls = row![
             model_pill,
+            sep(),
             effort_pill,
+            sep(),
             access_pill,
             isolation,
             space::horizontal(),
-            icon("paperclip", t.s(15.0), t.muted_foreground),
+            tool("paperclip", Msg::ComingSoon("Attachments".into())),
+            tool("circle-dashed", Msg::OpenPopup(PopupKind::Effort)),
             send,
         ]
         .spacing(2)
         .align_y(Alignment::Center);
 
-        let mut card: El<'a> = container(column![editor, controls].spacing(10))
-            .padding(14)
-            .style(move |_| surface(t.card, t.input, 20.0))
+        let mut card: El<'a> = container(column![container(editor).padding([2, 4]), controls].spacing(14))
+            .padding(Padding { top: 14.0, right: 12.0, bottom: 12.0, left: 12.0 })
+            .style(move |_| container::Style {
+                background: Some(Background::Color(t.card)),
+                border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: 20.0.into() },
+                shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.35 } else { 0.08 }), offset: Vector::new(0.0, 6.0), blur_radius: 22.0 },
+                ..Default::default()
+            })
             .into();
         let tier = fx::tier_for(Some(thread.effort.as_deref().unwrap_or(polaris_core::catalog::DEFAULT_LEVEL)));
         let st = self.settings();
@@ -1015,9 +1156,30 @@ impl App {
             let beam = canvas(Beam { look, radius: 20.0 }).width(Length::Fill).height(Length::Fill);
             card = stack![card, beam].into();
         }
-        container(container(card).max_width(CONTENT_WIDTH))
+        // The strip under the composer: checkout and ref, like the Electron app's.
+        let branch = project.and_then(|p| self.git.get(&p.id)).and_then(|g| g.branch.clone());
+        let small = |ic: &'static str, label: String| -> El<'a> {
+            row![icon(ic, t.s(12.0), t.muted_foreground), text(label).size(t.s(11.0)).color(t.muted_foreground), icon("chevron-down", t.s(10.0), t.muted_foreground)]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into()
+        };
+        let strip_bg = if t.dark { crate::theme::mix_pub(t.card, Color::WHITE, 0.012) } else { t.muted };
+        let strip = container(
+            row![small("folder", "Current checkout".into()), space::horizontal(), small("git-branch", branch.unwrap_or_else(|| "Select ref".into()))]
+                .align_y(Alignment::Center),
+        )
+        .padding(Padding { top: 6.0, right: 12.0, bottom: 7.0, left: 12.0 })
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(strip_bg)),
+            border: Border { color: crate::theme::edge(strip_bg, t.border), width: 1.0, radius: iced::border::bottom(14.0) },
+            ..Default::default()
+        });
+        let with_strip = column![crate::anim::probe(card, Msg::ComposerAt), container(strip).padding([0, 16])];
+        container(container(with_strip).max_width(CONTENT_WIDTH))
             .center_x(Length::Fill)
-            .padding(Padding { top: 8.0, right: 20.0, bottom: 20.0, left: 20.0 })
+            .padding(Padding { top: 8.0, right: 20.0, bottom: 16.0, left: 20.0 })
             .into()
     }
 }

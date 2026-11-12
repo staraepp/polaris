@@ -24,15 +24,23 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 ## Project menu (right-click a project)
 
-New thread, Rename, Turn isolation on/off, Copy path, Open folder, Hide/Show, Delete. Hidden projects keep their threads and sit under "Hidden" in the sidebar. Delete removes the project and its threads from Polaris only; it never touches files on disk.
+New thread, Rename, Isolation (coming soon), Copy path, Open folder, Hide/Show, Delete. Hidden projects keep their threads and sit under "Hidden" in the sidebar. Delete removes the project and its threads from Polaris only; it never touches files on disk.
 
-## Isolation (on by default per project)
+## Isolation (coming soon)
 
-Agents run inside `bwrap`: read-only system, empty `$HOME` (tmpfs), private `/tmp`, **only the project folder writable**, network on (the agent needs its API). Only the agent's own config (`~/.claude`, `~/.codex`) and a read-only `~/.gitconfig` are mounted, so login works; that means the agent can read its own credentials. `~/.ssh`, other repos and browser profiles do not exist inside. Needs `bubblewrap`; without it a sandboxed turn fails with a clear message instead of running unprotected. Inside the sandbox Claude runs with `bypassPermissions` and Codex with `danger-full-access` (the container is the boundary); with isolation off Claude uses `acceptEdits` and Codex `workspace-write`.
+Isolated runs are switched off for now: the composer's "Isolated" button is always gray and opens a "Coming soon" dialog, and every turn runs without the sandbox, with the access picked in the composer. The bubblewrap code (`polaris-core/src/sandbox.rs`) is kept for when it returns.
 
 ## Look
 
-Modeled on the Electron app: green-glow sidebar header, thread cards (project, age, title, branch, provider), centered chat column with Orbie, a composer card with model, effort and access pickers (access = Isolated / Full access), a floating project panel (branch, changes) and a Settings page with the same section list as the web app. `icons.rs` has Lucide-style inline SVGs (ISC). Not pixel-verified against Electron yet. Ported settings: Project, General, Appearance (theme, text size), Keybindings, Providers, Source Control, Storage, Archive; the other pages say they are not ported.
+Modeled on the Electron app and checked against a screenshot of it (dark): one rounded window with the sidebar (#0c0c0c) and the page (#121212) split by a hairline, a green glow with faint blueprint art over the sidebar header, borderless thread cards (selected = soft fill), the header bot, a centered "What should we build in …?" with the composer for new threads, the composer card (#171717, model · effort · access separated by hairlines, a gray "Isolated" button) with the checkout / ref strip under it, the floating project panel (split chevrons, branch, Commit, Changes) and the footer icons (Settings, Home, Workspace, Tools, refresh). `icons.rs` has Lucide-style inline SVGs (ISC). Ported settings: Project, General, Appearance (theme, text size), Keybindings, Providers, Source Control, Storage, Archive; the other pages say they are not ported.
+
+## Motion
+
+`anim.rs` holds the animation widgets; each keeps its clock in the widget tree and only redraws while it moves. `SmoothScroll`: a wheel notch glides 110 px in 200 ms (fixed length, so it never trails behind), touchpads scroll 1:1, the scrollbar fades and can be dragged. `Hover` fades hover and selected backgrounds (every flat button goes through `.flat(...)` in `view.rs`). `Reveal` raises pages, dialogs, menus and new messages in; `Grow` unfolds "Worked for" groups; `Switch` is the settings toggle; `Shimmer` sweeps "Working". Bots (`bot.rs`) use the 18 outlines of `bot-avatars` (MIT, `bot_shapes.rs`): idle bots look around, blink and jump with a turn now and then, working bots hop, bots of threads quiet for 30 minutes sleep. Only the header and dashboard bots (and working ones) animate.
+
+Iced's quad shader replaces the fill with the border color instead of blending, so translucent borders punched dark rings into rounded corners; `theme::edge` composites them first. Use it for every border.
+
+For screenshots without a screen grabber: `POLARIS_HOME=/tmp/copy POLARIS_SHOT=/tmp/x.rgba [POLARIS_SHOT_PAGE=chat] cargo run --release` captures the window after 2.5 s to `"<w> <h>\n"` + RGBA and quits (`shot.rs`).
 
 ## Added later
 
