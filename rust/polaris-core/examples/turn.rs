@@ -13,6 +13,7 @@ async fn main() {
         project_dir: a[1].clone().into(),
         sandbox: a[2] == "1",
         prompt: a[3].clone(),
+        attachments: vec![],
         session_id: None,
         model: None,
         effort: None,

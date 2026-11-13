@@ -28,6 +28,7 @@ pub struct TurnRequest {
     pub provider: ProviderKind,
     pub project_dir: PathBuf,
     pub prompt: String,
+    pub attachments: Vec<crate::attachment::Attachment>,
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,

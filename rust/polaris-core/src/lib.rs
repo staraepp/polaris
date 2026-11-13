@@ -6,6 +6,7 @@
 //! - [`sandbox`]: runs an agent inside a bubblewrap container so it can only
 //!   touch the project folder.
 
+pub mod attachment;
 pub mod catalog;
 pub mod context;
 pub mod discord;

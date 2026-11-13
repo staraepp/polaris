@@ -154,7 +154,7 @@ pub fn from_electron(store: &mut Store, source: &Path) -> Result<Report> {
                     .filter(|m| m.thread_id == t.thread_id)
                     .filter_map(|m| {
                         let text = m.text.clone().filter(|x| !x.trim().is_empty())?;
-                        Some(if m.role == "user" { Message::User { text } } else { Message::Assistant { text } })
+                        Some(if m.role == "user" { Message::User { text, attachments: vec![] } } else { Message::Assistant { text } })
                     })
                     .collect();
                 store.state.threads.push(Thread {

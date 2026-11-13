@@ -273,6 +273,9 @@ impl App {
         if let Some(what) = &self.coming_soon {
             layers = layers.push(self.coming_soon_overlay(t, what));
         }
+        if self.drop_hover && self.page == Page::Chat && self.active_thread.is_some() {
+            layers = layers.push(self.drop_overlay(t));
+        }
         layers.push(resize_edges()).into()
     }
 
@@ -330,6 +333,31 @@ impl App {
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0)))
                 .on_press(Msg::CloseComingSoon),
             container(crate::anim::reveal(card, popup_bg(t), 16.0).rise(12.0)).center(Length::Fill)
+        ]
+        .into()
+    }
+
+    /// Shown while a file is dragged over a chat: a card that pops in over a dimmed window.
+    fn drop_overlay<'a>(&'a self, t: Tokens) -> El<'a> {
+        let card = container(
+            column![
+                container(icon("paperclip", t.s(26.0), t.primary_text)).padding(16).style(move |_| surface(t.primary_subtle, Color::TRANSPARENT, 99.0)),
+                text("Drop to attach").size(t.s(20.0)),
+                text("Release the file to add it to this message.").size(t.s(13.0)).color(t.muted_foreground),
+            ]
+            .spacing(10)
+            .align_x(Alignment::Center),
+        )
+        .padding([28, 44])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(popup_bg(t))),
+            border: Border { color: t.primary, width: 1.5, radius: 20.0.into() },
+            shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45), offset: Vector::new(0.0, 14.0), blur_radius: 40.0 },
+            ..Default::default()
+        });
+        stack![
+            container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.4), Color::TRANSPARENT, 0.0)),
+            container(crate::anim::reveal(card, popup_bg(t), 20.0).rise(16.0).duration(0.22)).center(Length::Fill)
         ]
         .into()
     }
@@ -786,7 +814,7 @@ impl App {
             .messages
             .last()
             .map(|m| match m {
-                Message::User { text } | Message::Assistant { text } | Message::Thinking { text } | Message::Error { text } => text.len(),
+                Message::User { text, .. } | Message::Assistant { text } | Message::Thinking { text } | Message::Error { text } => text.len(),
                 Message::Tool { output, .. } => output.as_ref().map_or(1, |o| o.len() + 2),
                 Message::Changes { files } => files.len(),
                 Message::Worked { secs } => *secs as usize,
@@ -1145,9 +1173,18 @@ impl App {
                     .style(move |_| surface(t.muted, t.border, 12.0))
                     .into();
             }
-            Message::User { text: s } => row![
+            Message::User { text: s, attachments } => row![
                 space::horizontal(),
-                container(text(s.as_str()).size(t.s(14.0)))
+                container({
+                    let mut col = column![].spacing(8).align_x(Alignment::End);
+                    if !s.is_empty() {
+                        col = col.push(text(s.as_str()).size(t.s(14.0)));
+                    }
+                    if !attachments.is_empty() {
+                        col = col.push(row(attachments.iter().map(|a| attachment_chip(t, a, None))).spacing(6).wrap());
+                    }
+                    col
+                })
                     .padding([10, 14])
                     .max_width(520)
                     .style(move |_| surface(if t.dark { Color::from_rgb8(0x16, 0x16, 0x16) } else { t.accent }, t.border, 14.0)),
@@ -1232,6 +1269,11 @@ impl App {
             .padding(2)
             .key_binding(|kp| {
                 use iced::keyboard::{Key, key::Named};
+                if let Key::Character(c) = &kp.key {
+                    if c.as_str().eq_ignore_ascii_case("v") && kp.modifiers.command() && !kp.modifiers.shift() && matches!(kp.status, text_editor::Status::Focused { .. }) {
+                        return Some(text_editor::Binding::Custom(Msg::Paste));
+                    }
+                }
                 if matches!(kp.key, Key::Named(Named::Enter)) && !kp.modifiers.shift() && matches!(kp.status, text_editor::Status::Focused { .. }) {
                     return Some(text_editor::Binding::Custom(Msg::Send));
                 }
@@ -1276,7 +1318,7 @@ impl App {
         .padding([6, 10])
         .flat(None, t.accent, dim, 10.0);
 
-        let ready = !self.editor.text().trim().is_empty();
+        let ready = !self.editor.text().trim().is_empty() || !self.attachments.is_empty();
         let send: El<'a> = if running {
             button(container(icon("square", t.s(13.0), t.foreground)).center_x(t.s(14.0)).center_y(t.s(14.0)))
                 .on_press(Msg::Stop)
@@ -1330,7 +1372,7 @@ impl App {
             access_pill,
             isolation,
             space::horizontal(),
-            tool("paperclip", Msg::ComingSoon("Attachments".into())),
+            tool("paperclip", Msg::PickAttachments),
             usage_btn,
             // Send is the main action: keep it clear of the quiet icon buttons.
             space().width(6),
@@ -1339,7 +1381,14 @@ impl App {
         .spacing(2)
         .align_y(Alignment::Center);
 
-        let mut card: El<'a> = container(column![container(editor).padding([2, 4]), controls].spacing(14))
+        let mut card: El<'a> = container({
+            let mut body = column![].spacing(14);
+            if !self.attachments.is_empty() {
+                let chips = row(self.attachments.iter().enumerate().map(|(i, a)| attachment_chip(t, a, Some(i)))).spacing(6).wrap();
+                body = body.push(container(chips).padding([0, 4]));
+            }
+            body.push(container(editor).padding([2, 4])).push(controls)
+        })
             .padding(Padding { top: 14.0, right: 12.0, bottom: 12.0, left: 12.0 })
             .style(move |_| container::Style {
                 background: Some(Background::Color(t.card)),
@@ -1390,6 +1439,22 @@ impl App {
             .padding(Padding { top: 8.0, right: 20.0, bottom: 16.0, left: 20.0 })
             .into()
     }
+}
+
+/// A small pill for an attached file. With an index it has a remove button (the composer).
+fn attachment_chip<'a>(t: Tokens, a: &'a polaris_core::attachment::Attachment, remove: Option<usize>) -> El<'a> {
+    let mut r = row![
+        icon(if a.is_image() { "image" } else { "file-text" }, t.s(13.0), t.muted_foreground),
+        text(a.name.as_str()).size(t.s(12.0)).wrapping(Wrapping::None),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if let Some(i) = remove {
+        r = r.push(
+            button(icon("x", t.s(11.0), t.muted_foreground)).on_press(Msg::RemoveAttachment(i)).padding(2).flat(None, t.accent, t.muted_foreground, 99.0),
+        );
+    }
+    container(r).padding([4, 10]).max_width(240).style(move |_| surface(t.muted, t.border, 99.0)).into()
 }
 
 /// Icon and summary words for a tool: (icon, verb, one, many).
