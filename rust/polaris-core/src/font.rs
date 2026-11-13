@@ -53,6 +53,12 @@ pub fn family_name(b: &[u8]) -> Option<String> {
 
 /// Copies a font file into the fonts folder after checking that it is a font.
 pub fn install(src: &Path) -> Result<CustomFont> {
+    // A font is a few MB at most; refuse anything huge before reading it all.
+    const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
+    let len = std::fs::metadata(src).with_context(|| format!("reading {}", src.display()))?.len();
+    if len > MAX_FONT_BYTES {
+        bail!("That font file is too large (over 32 MB).");
+    }
     let bytes = std::fs::read(src).with_context(|| format!("reading {}", src.display()))?;
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext != "ttf" && ext != "otf" {
@@ -62,7 +68,7 @@ pub fn install(src: &Path) -> Result<CustomFont> {
         bail!("{} is not a usable font file.", src.display());
     };
     let dir = fonts_dir();
-    std::fs::create_dir_all(&dir)?;
+    crate::store::private_dir(&dir)?;
     let file = format!("custom.{ext}");
     // Only one custom font at a time; drop the other extension's copy.
     for old in ["custom.ttf", "custom.otf"] {
@@ -88,6 +94,10 @@ pub fn system_families() -> Vec<String> {
 }
 
 pub fn load(font: &CustomFont) -> Option<Vec<u8>> {
+    // The name comes from the state file: only ever read our own two files.
+    if font.file != "custom.ttf" && font.file != "custom.otf" {
+        return None;
+    }
     std::fs::read(fonts_dir().join(&font.file)).ok()
 }
 

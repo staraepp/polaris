@@ -93,7 +93,8 @@ pub fn from_electron(store: &mut Store, source: &Path) -> Result<Report> {
         bail!("{} does not exist", source.display());
     }
     let tmp = std::env::temp_dir().join(new_id("polaris-import"));
-    std::fs::create_dir_all(&tmp)?;
+    // Owner-only: the copy holds whole conversations and /tmp is shared.
+    crate::store::private_dir(&tmp)?;
     let db = tmp.join("state.sqlite");
     std::fs::copy(source, &db)?;
     for ext in ["-wal", "-shm"] {
