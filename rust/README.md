@@ -2,6 +2,65 @@
 
 A native rewrite of Polaris in Rust, with no webview and no Node. The existing TypeScript app in the repo root is untouched and stays the reference for behavior and looks.
 
+## Install on Linux
+
+Polaris builds from source into one binary, `polaris`, and needs no Node or webview. Checked on Arch (CachyOS) with Rust 1.99; any Rust new enough for edition 2024 (1.85 or later) works.
+
+**1. Build tools and libraries**
+
+| Distro | Packages |
+| --- | --- |
+| Arch / CachyOS | `sudo pacman -S --needed rustup base-devel git curl sqlite fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable` |
+| Debian / Ubuntu | `sudo apt install build-essential git curl sqlite3 fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
+| Fedora | `sudo dnf install gcc git curl sqlite fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs) |
+
+The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
+
+**2. Build and install**
+
+```sh
+git clone https://github.com/arcthurr/polaris-rust polaris && cd polaris/rust
+cargo install --path polaris-app --locked                  # writes ~/.cargo/bin/polaris
+polaris                                                    # or: polaris /path/to/repo
+```
+
+The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`. To update, pull and run the same `cargo install` line again. To install somewhere else, add `--root ~/.local` (the binary goes to `~/.local/bin`).
+
+**3. Optional: an entry in the app menu**
+
+```sh
+mkdir -p ~/.local/share/applications
+cat > ~/.local/share/applications/polaris.desktop <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Polaris
+Comment=Coding agents in one native window
+Exec=$HOME/.cargo/bin/polaris
+Terminal=false
+Categories=Development;
+DESKTOP
+```
+
+**4. Tools Polaris calls (install the ones you need)**
+
+| Tool | For |
+| --- | --- |
+| `claude` ([Claude Code](https://claude.com/claude-code)) and/or `codex` | the agents themselves; sign in to them once in a terminal. Settings → Providers shows what was found |
+| `git` | branch and changes in the project panel, cloning projects |
+| `curl` | reading your Claude usage limits |
+| `sqlite3` | importing projects and threads from the Electron Polaris |
+| `fc-list` (fontconfig) | the installed-font picker in Settings → Appearance |
+| `kdialog` or `zenity` | "Choose folder" and font upload dialogs |
+| `xdg-open` | opening folders and links |
+| `bwrap` (bubblewrap) | isolated runs, which are switched off for now |
+| Discord desktop app | the Rich Presence card; Polaris connects to it by itself when it runs |
+
+**Where things live:** state is `~/.polaris/rust-state.json` and uploaded fonts are in `~/.polaris/fonts/` (override with `POLARIS_HOME`). On first launch, if `~/.polaris/userdata/statev2.sqlite` from the Electron Polaris exists, its projects and threads are imported; you can run the import again from the home page or Settings → Storage.
+
+**Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris.desktop` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
+
+## Run from a checkout
+
 ```sh
 cd rust
 cargo run -p polaris-app --release            # or: ... -- /path/to/repo to open a folder
