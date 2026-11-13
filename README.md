@@ -85,6 +85,7 @@ Found a vulnerability? Please open a private security advisory on GitHub rather 
 ## Credits
 
 - **[T3 Code](https://github.com/pingdotgg/t3code)** by T3 Tools Inc. (MIT): the project Polaris is forked from.
+- **[Staraepp's Polaris](https://github.com/staraepp/polaris)** was the forked and remade version of T3 Code in electron which, in this repo, is rewritten in Rust.
 - **[Iced](https://github.com/iced-rs/iced)** (MIT): the Rust GUI toolkit.
 - **[Claude Code](https://claude.com/claude-code)** by Anthropic and **[Codex](https://github.com/openai/codex)** by OpenAI: the agents Polaris drives.
 - **bot-avatars** by Jakub Antalik (MIT): Orbie and the project bots.
