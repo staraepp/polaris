@@ -10,6 +10,23 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".polaris")
 }
 
+/// Creates `dir` (and parents) readable only by the owner. State holds whole
+/// conversations, so other local users get no access. An existing folder is
+/// left as it is.
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+/// Writes a file readable only by the owner (0600), replacing any old copy.
+pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(bytes)
+}
+
 /// All state lives in one JSON file, written atomically.
 pub struct Store {
     path: PathBuf,
@@ -33,10 +50,10 @@ impl Store {
 
     pub fn save(&self) -> Result<()> {
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
+            private_dir(dir)?;
         }
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.state)?)?;
+        write_private(&tmp, &serde_json::to_vec_pretty(&self.state)?)?;
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
