@@ -84,6 +84,9 @@ export default defineConfig({
   fmt: {
     ignorePatterns: [
       ".repos/**",
+      // The native Rust app is formatted by rustfmt/cargo, not by the TypeScript
+      // toolchain (`vp fmt` rewrote Cargo.toml and failed CI).
+      "rust/**",
       // Macroscope's glob-per-line ignore grammar, not Markdown: formatting
       // it rewrites `*` as `_` and joins lines.
       ".macroscope/ignore.md",

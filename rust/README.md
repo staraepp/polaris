@@ -44,12 +44,12 @@ For screenshots without a screen grabber: `POLARIS_HOME=/tmp/copy POLARIS_SHOT=/
 
 ## Composer pop-ups and usage
 
-Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened and on **Refresh**, never in the background. The gauge turns amber at 80 % used and red at 95 %. Codex usage is not shown yet.
+Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened, on **Refresh**, at startup and every 5 minutes, so the composer knows the limits without the pop-up open (still read-only, and only the usage endpoint is called). Under 20 % left the composer shows "NN% left" in place of the gauge (amber under 20 %, red under 5 %); Settings → Appearance → *Always show usage left* shows it all the time. Codex usage is not shown yet.
 
 ## Added later
 
 - **Import** (`polaris-core/src/import.rs`): on first launch, and from Settings → Storage / Tools, copies projects and threads (user and assistant text, plus the Claude session id so a thread can continue) from `~/.polaris/userdata/statev2.sqlite`. Read-only: the DB and WAL are copied to a temp folder and queried with the `sqlite3` CLI.
-- **Dashboard** (home): Orbie's greeting, Start, Threads and an Activity heatmap (threads touched per day).
+- **Dashboard** (home): Orbie's greeting; total / week / today spend and tokens; Claude usage limits; models used; models by project; Start, Threads and an Activity heatmap. Spend and models come from `State.usage_log`, one record per model per turn written from Claude's `result` event (Codex turns are counted with no price). Turns from before this was added, and imported threads, have no record. Each row of cards has one fixed height so the edges line up.
 - **Workspace**: plain-text documents, autosaved in the state file. **Tools** hub and **Skills** list (`~/.claude/skills`, `~/.codex/skills`, project skills).
 - **Effects**: effort beam (`fx.rs` ports `composerFx.css`/`beamLooks.ts`; `beam.rs` draws it), idle beam, Orbie and per-project bots (shape from the same FNV-1a hash as `botLook.ts`, 8 silhouettes for 18 shapes), activity orb. Calm mode turns them off.
 
@@ -57,6 +57,26 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 "Choose folder…" uses `kdialog` or `zenity` (typing a path still works), ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude: opus/sonnet/haiku; Codex has no list yet).
 
+## Work steps and typing
+
+- A finished turn shows "Worked for …", a hairline and one bordered summary row ("Ran 5 commands and read 1 file"); a click lists every step. While a turn runs, its steps fold to one small, dim line with the current step; a click lists them all.
+- Printable keys that no focused widget takes, in an open chat with no dialog or pop-up, focus the composer and are typed at the end of the draft (`Msg::TypeAhead`).
+
+## New chat and custom font
+
+- **New chat** (header button in a thread): opens a fresh thread in the same project with the old context dropped. Choices: *Clean slate*, *Start with /init* (sends a prompt that has the agent study the project and write CLAUDE.md), or *Carry a summary* (`polaris-core/src/context.rs` compresses the thread locally, with no model call: recent requests, the last reply to each, changed files; it is stored as `Thread.seed` and sent once ahead of the first prompt).
+- **Font** (Settings → Appearance → Typography): pick any installed family (from `fc-list`) or upload a `.ttf`/`.otf` (copied to `<home>/fonts/custom.*`, family name read by `polaris-core/src/font.rs`). It changes at once, no restart: iced fixes its default font at startup, so every `text` goes through `uifont::text`, which sets the current family (`uifont.rs`); inputs, the composer and markdown set it too. Code, tool output and file changes keep `Font::MONOSPACE`. Use `uifont::text`, not `iced::widget::text`. Only bundle fonts with OFL/Apache licenses; uploaded ones stay on the user's machine.
+
 ## Not ported yet
 
 Excalidraw boards and rich-text docs, skills studio (editing), usage, pull requests, voice, backgrounds, keyword flames shader, liquid-gooey, calm palette, import of Claude/Codex/OpenCode/T3 Code session files, remote access, the other providers (Cursor, Grok, OpenCode, ...), effort picker, attachments, diff panel, terminal, git/worktrees.
+
+## Composer glow
+
+The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one thing at a time: **rainbow** while there is a draft (typing), **gold** while the agent works hard (reasoning level High or above, or 12+ tool calls in the turn), **silver** while it works lightly, and a slow **red flash** when nothing runs and under 20 % of any usage limit is left. Priority is that order. The light and its colours turn together as one rigid ring at one slow speed (`fx::GLOW_SECS`, 6 s per lap, placed by distance along the border), from one shared clock so switching looks never restarts the lap; the halo is thin concentric rings that may spill 10 px outside the card. Calm mode and the *Composer beam* switch turn all of it off. `POLARIS_SHOT_GLOW=typing|gold|silver|red` forces one for screenshots.
+
+## Discord Rich Presence
+
+Built in (`polaris-core/src/discord.rs`, after [claude-rpc](https://github.com/rar-file/claude-rpc), MIT): no daemon and no hooks, since Polaris already knows what is happening. A background thread talks to Discord's local IPC socket (native, Snap, Flatpak, Vesktop), reconnects whenever Discord starts or restarts, answers pings and re-sends the card every 15 s, so it is there whenever Polaris and Discord are both open. Every line says it is Polaris ("Using Polaris · Working in <project>"). Working shows tool, file and elapsed time; Thinking shows model, messages and tokens; Idle rotates through usage limits, cost today / all-time and lifetime turns, as claude-rpc does. It uses claude-rpc's bundled Discord application and art (`Settings.discord_client_id` overrides the id). A *View on GitHub →* button appears when the project's `origin` is on GitHub. Settings → Integrations has the switches: Rich Presence (on by default) and *Show project and file names* (off hides project, files and the GitHub button). Nothing leaves the machine except through the local Discord client.
+
+Discord's profile shows one card, so a running claude-rpc daemon (same application, fed by the Claude Code hooks Polaris turns fire) used to hide Polaris's card. While Polaris shows its card it snoozes claude-rpc with claude-rpc's own pause marker (`$TMPDIR/claude-rpc/pause.json`), refreshed every 15 s with a 60 s lease, so claude-rpc returns by itself within a minute after Polaris closes; a longer pause the user set is left alone. `POLARIS_DISCORD_DEBUG=1` prints the IPC conversation to stderr.

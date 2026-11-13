@@ -5,7 +5,8 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
 use polaris_core::model::Doc;
-use iced::widget::{Column, button, column, container, row, space, text, text_editor, text_input};
+use iced::widget::{Column, button, column, container, row, space, text_editor, text_input};
+use crate::uifont::{Wrapping, text};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 
 fn page<'a>(t: Tokens, title: &str, subtitle: &str, body: El<'a>) -> El<'a> {
@@ -39,7 +40,7 @@ impl App {
     pub fn tools_page(&self, t: Tokens) -> El<'_> {
         let body = column![
             tool_card(t, "sparkle", "Skills", "Browse the SKILL.md files Claude Code and Codex can use.", Some(Msg::GoSkills)),
-            tool_card(t, "archive", "Import", "Bring in projects and threads from the Electron app.", Some(Msg::ImportElectron)),
+            tool_card(t, "archive", "Import", "Bring in every project and thread from the Electron app.", Some(Msg::ImportElectron)),
             tool_card(t, "gauge", "Usage", "Token and cost history. Not in the Rust build yet.", None),
             tool_card(t, "git-branch", "Pull requests", "Not in the Rust build yet.", None),
         ]
@@ -81,7 +82,7 @@ impl App {
         for d in sorted {
             let active = self.active_doc.as_deref() == Some(d.id.as_str());
             docs = docs.push(
-                button(row![text(&d.title).size(t.s(13.0)).width(Length::Fill).wrapping(text::Wrapping::None), text(ago(d.updated_at)).size(t.s(11.0)).color(t.muted_foreground)])
+                button(row![text(&d.title).size(t.s(13.0)).width(Length::Fill).wrapping(Wrapping::None), text(ago(d.updated_at)).size(t.s(11.0)).color(t.muted_foreground)])
                     .on_press(Msg::OpenDoc(d.id.clone()))
                     .width(Length::Fill)
                     .padding([7, 10])
@@ -102,7 +103,7 @@ impl App {
         let editor: El<'_> = match self.active_doc.as_deref().and_then(|id| self.store.state.docs.iter().find(|d| d.id == id)) {
             Some(d) => column![
                 row![
-                    text_input("Title", &d.title).on_input(Msg::DocTitle).size(t.s(20.0)).padding(0).style(move |_, _| iced::widget::text_input::Style {
+                    text_input("Title", &d.title).font(crate::uifont::current()).on_input(Msg::DocTitle).size(t.s(20.0)).padding(0).style(move |_, _| iced::widget::text_input::Style {
                         background: Background::Color(Color::TRANSPARENT),
                         border: Border::default(),
                         icon: t.muted_foreground,
@@ -113,7 +114,7 @@ impl App {
                     button(icon("trash", t.s(15.0), t.muted_foreground)).on_press(Msg::DeleteDoc(d.id.clone())).padding(6).flat(None, t.error_surface, t.muted_foreground, 6.0),
                 ]
                 .align_y(Alignment::Center),
-                text_editor(&self.doc_editor)
+                text_editor(&self.doc_editor).font(crate::uifont::current())
                     .placeholder("Write here…")
                     .on_action(Msg::DocEditor)
                     .size(t.s(14.0))

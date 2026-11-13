@@ -4,7 +4,8 @@ use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
-use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text, text_input};
+use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text_input};
+use crate::uifont::text;
 use iced::{Alignment, Background, Border, Color, Length, Padding, Shadow, Vector};
 use polaris_core::catalog::{self, Access};
 use polaris_core::model::*;
@@ -151,7 +152,7 @@ impl App {
         let search = column![
             row![
                 icon("search", t.s(14.0), t.muted_foreground),
-                text_input("Search models…", &self.model_query)
+                text_input("Search models…", &self.model_query).font(crate::uifont::current())
                     .on_input(Msg::ModelQuery)
                     .size(t.s(13.0))
                     .padding(0)

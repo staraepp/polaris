@@ -14,6 +14,28 @@ use std::path::PathBuf;
 use std::time::Instant;
 use polaris_core::git::GitInfo;
 
+/// Widget id of the composer's editor (typing anywhere in a chat lands there).
+pub const COMPOSER_ID: &str = "composer";
+
+/// The family the interface wears: an uploaded font, else a picked system family.
+pub fn ui_family(st: &Settings) -> Option<String> {
+    st.custom_font.as_ref().map(|f| f.family.clone()).or_else(|| st.font_family.clone())
+}
+
+/// How the agent is busy right now, for the Discord card and the composer glow.
+#[derive(Clone, Debug)]
+pub struct Live {
+    pub thinking: bool,
+    pub tool: Option<String>,
+    pub file: Option<String>,
+    /// When the current tool (or thought) began, unix seconds.
+    pub since: u64,
+    pub model: Option<String>,
+}
+
+/// The picker's entry for "no custom font".
+pub const DEFAULT_FONT_LABEL: &str = "System default";
+
 pub fn run() -> iced::Result {
     iced::application(App::new, App::update, App::view)
         .title("Polaris")
@@ -96,6 +118,9 @@ pub enum Flag {
     Calm,
     ComposerBeam,
     IdleBeam,
+    UsageAlways,
+    Discord,
+    DiscordProject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -167,6 +192,8 @@ pub enum Msg {
     PickAccess(Access),
     ToggleFavorite(String),
     QuickModel(usize),
+    /// A key nobody else took while a chat is open: focus the composer and type it there.
+    TypeAhead(String),
     OpenSettings,
     CloseSettings,
     GoSection(Section),
@@ -207,7 +234,7 @@ pub enum Msg {
     DeleteDoc(String),
     GoHome,
     ImportElectron,
-    Imported(Result<usize, String>),
+    Imported(Result<polaris_core::import::Report, String>),
     SetDefaultProvider(ProviderKind),
     TogglePathInput,
     OpenPath(PathBuf),
@@ -218,6 +245,27 @@ pub enum Msg {
     UsageLoaded(Result<polaris_core::usage::Usage, String>),
     Shot(iced::window::Screenshot),
     CloseComingSoon,
+    FreshOpen,
+    FreshClose,
+    FreshStart(Fresh),
+    PickFont,
+    FontPicked(Option<PathBuf>),
+    ResetFont,
+    SetFont(String),
+    FontLoaded(Result<(), String>),
+    FamiliesLoaded(Vec<String>),
+    Tick,
+}
+
+/// How a new chat in the same project begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fresh {
+    /// Nothing carried over.
+    Blank,
+    /// The agent studies the project and writes it down (like `/init`).
+    Init,
+    /// A compressed summary of the current chat goes along with the first prompt.
+    Summary,
 }
 
 fn local_hour() -> u32 {
@@ -248,6 +296,27 @@ fn load_providers() -> Task<Msg> {
         },
         Msg::ProvidersLoaded,
     )
+}
+
+/// Native file dialog for a font, through whatever the desktop provides.
+async fn pick_font() -> Option<PathBuf> {
+    use tokio::process::Command;
+    let candidates: [(&str, &[&str]); 2] = [
+        ("kdialog", &["--getopenfilename", ".", "*.ttf *.otf|Fonts (*.ttf *.otf)"]),
+        ("zenity", &["--file-selection", "--file-filter=Fonts | *.ttf *.otf *.TTF *.OTF"]),
+    ];
+    for (bin, args) in candidates {
+        if let Ok(out) = Command::new(bin).args(args).output().await {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                return (!p.is_empty()).then(|| PathBuf::from(p));
+            }
+            if out.status.code() == Some(1) {
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// Native folder dialog through whatever the desktop provides (no extra crate).
@@ -289,6 +358,7 @@ pub struct App {
     pub model_query: String,
     pub rail: Rail,
     pub expanded: HashSet<(String, usize)>,
+    last_save: Instant,
     pub limits: HashMap<String, usize>,
     pub diff: Option<String>,
     snapshots: HashMap<String, HashMap<String, (usize, usize)>>,
@@ -315,6 +385,17 @@ pub struct App {
     pub usage: Option<polaris_core::usage::Usage>,
     pub usage_error: Option<String>,
     pub usage_loading: bool,
+    /// The "new chat" dialog is open.
+    pub fresh_open: bool,
+    /// Installed font families for the picker, read when Appearance opens.
+    pub font_families: Vec<String>,
+    /// Threads with a turn in flight, and what each is doing.
+    pub live: HashMap<String, Live>,
+    /// Tool calls so far in each running turn (a long, busy turn glows gold).
+    pub tool_calls: HashMap<String, usize>,
+    pub presence: polaris_core::discord::Presence,
+    pub started_at: u64,
+    ticks: u64,
 }
 
 impl App {
@@ -332,6 +413,11 @@ impl App {
             _ => store.state.settings.dark,
         };
         let default_provider = store.state.settings.default_provider;
+        let client_id = if store.state.settings.discord_client_id.trim().is_empty() {
+            polaris_core::discord::DEFAULT_CLIENT_ID.to_owned()
+        } else {
+            store.state.settings.discord_client_id.trim().to_owned()
+        };
         let mut app = Self {
             store,
             dark,
@@ -349,6 +435,7 @@ impl App {
             model_query: String::new(),
             rail: Rail::Claude,
             expanded: HashSet::new(),
+            last_save: Instant::now(),
             limits: HashMap::new(),
             diff: None,
             snapshots: HashMap::new(),
@@ -370,7 +457,15 @@ impl App {
             usage: None,
             usage_error: None,
             usage_loading: false,
+            fresh_open: false,
+            font_families: vec![],
+            live: HashMap::new(),
+            tool_calls: HashMap::new(),
+            presence: polaris_core::discord::Presence::start(&client_id),
+            started_at: now_secs(),
+            ticks: 0,
         };
+        crate::uifont::set(ui_family(app.settings()).as_deref());
         // `polaris /path/to/repo` opens that folder as a project.
         if let Some(arg) = std::env::args().nth(1) {
             if let Ok(id) = app.store.add_project(&PathBuf::from(arg)) {
@@ -397,8 +492,16 @@ impl App {
         if let Some(id) = app.active_thread.clone() {
             app.markdown_for(&id);
         }
-        let boot = Task::batch([all_git, load_providers()].into_iter().chain(import).chain(crate::shot::boot()));
+        let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
+        let usage = app.fetch_usage();
+        app.sync_presence();
+        let boot = Task::batch([all_git, load_providers(), usage].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
+    }
+
+    /// The smallest percent left across the limits Claude reports (`None` until usage is read).
+    pub fn usage_left(&self) -> Option<f32> {
+        self.usage.as_ref()?.windows.iter().map(|w| 100.0 - w.used).reduce(f32::min)
     }
 
     pub fn fetch_usage(&mut self) -> Task<Msg> {
@@ -474,8 +577,18 @@ impl App {
 
     fn subscription(&self) -> Subscription<Msg> {
         Subscription::batch([
-            event::listen_with(|ev, _status, _window| match ev {
+            event::listen_with(|ev, status, _window| match ev {
                 event::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Msg::CursorMoved(position)),
+                // Printable keys no focused widget used: they belong in the composer.
+                event::Event::Keyboard(iced::keyboard::Event::KeyPressed { text: Some(txt), modifiers, .. })
+                    if status == event::Status::Ignored
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && txt.chars().all(|c| !c.is_control()) =>
+                {
+                    Some(Msg::TypeAhead(txt.to_string()))
+                }
                 event::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. })
                     if modifiers.control() =>
                 {
@@ -483,7 +596,7 @@ impl App {
                 }
                 _ => None,
             }),
-            Subscription::none(),
+            iced::time::every(std::time::Duration::from_secs(5)).map(|_| Msg::Tick),
             iced::window::resize_events().map(|(_, size)| Msg::WindowResized(size)),
         ])
     }
@@ -518,13 +631,13 @@ impl App {
                 return self.refresh_git();
             }
             Msg::ImportElectron => {
-                self.notice = Some("Importing from Polaris (Electron)…".into());
+                self.notice = Some("Looking for projects in Polaris (Electron)…".into());
                 return self.import_task();
             }
             Msg::Imported(r) => {
                 match r {
                     Ok(n) => {
-                        self.notice = Some(format!("Imported {n} thread(s)."));
+                        self.notice = Some(n.to_string());
                         // Reload from disk: the import ran on its own copy of the store.
                         if let Ok(s) = Store::open_default() {
                             self.store = s;
@@ -653,6 +766,23 @@ impl App {
                         t.model = Some(m.id.to_owned());
                     }
                     self.persist();
+                }
+            }
+            Msg::TypeAhead(txt) => {
+                let open = self.page == Page::Chat
+                    && self.active_thread.is_some()
+                    && self.popup.is_none()
+                    && self.add.is_none()
+                    && self.menu.is_none()
+                    && self.coming_soon.is_none();
+                if open {
+                    use text_editor::{Action, Edit, Motion};
+                    // Keep the draft and add to its end, as if the caret had been there.
+                    self.editor.perform(Action::Move(Motion::DocumentEnd));
+                    for c in txt.chars() {
+                        self.editor.perform(Action::Edit(Edit::Insert(c)));
+                    }
+                    return iced::widget::operation::focus(COMPOSER_ID);
                 }
             }
             Msg::QuickModel(n) => {
@@ -793,6 +923,9 @@ impl App {
                 if s == Section::Providers {
                     return load_providers();
                 }
+                if s == Section::Appearance && self.font_families.is_empty() {
+                    return Task::perform(async { tokio::task::spawn_blocking(polaris_core::font::system_families).await.unwrap_or_default() }, Msg::FamiliesLoaded);
+                }
             }
             Msg::SetDark(d) => {
                 self.dark = d;
@@ -813,8 +946,12 @@ impl App {
                     Flag::Calm => s.calm = !s.calm,
                     Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
                     Flag::IdleBeam => s.idle_beam = !s.idle_beam,
+                    Flag::UsageAlways => s.usage_always_show = !s.usage_always_show,
+                    Flag::Discord => s.discord = !s.discord,
+                    Flag::DiscordProject => s.discord_show_project = !s.discord_show_project,
                 }
                 self.persist();
+                self.sync_presence();
             }
             Msg::GitLoaded(id, g) => {
                 match g {
@@ -948,6 +1085,54 @@ impl App {
                 self.coming_soon = Some(what);
             }
             Msg::CloseComingSoon => self.coming_soon = None,
+            Msg::FreshOpen => self.fresh_open = true,
+            Msg::FreshClose => self.fresh_open = false,
+            Msg::FreshStart(mode) => return self.fresh_start(mode),
+            Msg::PickFont => return Task::perform(pick_font(), Msg::FontPicked),
+            Msg::FontPicked(None) => {}
+            Msg::FontPicked(Some(path)) => match polaris_core::font::install(&path) {
+                Ok(f) => {
+                    let load = polaris_core::font::load(&f).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
+                    crate::uifont::set(Some(&f.family));
+                    self.store.state.settings.custom_font = Some(f);
+                    self.store.state.settings.font_family = None;
+                    self.notice = None;
+                    self.persist();
+                    return load.unwrap_or_else(Task::none);
+                }
+                Err(e) => self.notice = Some(format!("{e:#}")),
+            },
+            Msg::SetFont(family) => {
+                // A system family replaces an uploaded font.
+                polaris_core::font::remove();
+                let st = &mut self.store.state.settings;
+                st.custom_font = None;
+                st.font_family = (family != DEFAULT_FONT_LABEL).then_some(family);
+                crate::uifont::set(st.font_family.as_deref());
+                self.persist();
+            }
+            Msg::ResetFont => {
+                polaris_core::font::remove();
+                let st = &mut self.store.state.settings;
+                st.custom_font = None;
+                st.font_family = None;
+                crate::uifont::set(None);
+                self.persist();
+            }
+            Msg::FontLoaded(Err(e)) => self.notice = Some(format!("Could not load the font ({e}).")),
+            Msg::FontLoaded(Ok(())) => {}
+            Msg::FamiliesLoaded(f) => self.font_families = f,
+            Msg::Tick => {
+                self.ticks += 1;
+                if self.ticks % 12 == 0 {
+                    self.hour = local_hour();
+                }
+                self.sync_presence();
+                // The composer glow and usage button need fresh limits without opening the popup.
+                if self.ticks % 60 == 0 {
+                    return self.fetch_usage();
+                }
+            }
             Msg::RefreshGit => return self.git_all(),
             Msg::PillAt(kind, r) => {
                 self.pill_at.insert(kind, r);
@@ -967,6 +1152,11 @@ impl App {
             Msg::Agent(thread_id, ev) => {
                 let done = ev == AgentEvent::Done;
                 self.apply_event(&thread_id, ev);
+                // Save while the answer streams (at most twice a second), so a restart keeps it.
+                if !done && self.last_save.elapsed().as_millis() >= 500 {
+                    self.last_save = Instant::now();
+                    self.persist();
+                }
                 if done {
                     let before = self.snapshots.remove(&thread_id);
                     let dir = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone());
@@ -1010,6 +1200,12 @@ impl App {
 
         self.markdown_for(&thread_id);
         self.editor = text_editor::Content::new();
+        // Compressed context from the chat this one replaced goes ahead of the first prompt, once.
+        let seed = self.store.thread_mut(&thread_id).and_then(|t| t.seed.take());
+        let sent = match &seed {
+            Some(s) => format!("{s}\n---\n{prompt}"),
+            None => prompt.clone(),
+        };
         if let Some(t) = self.store.thread_mut(&thread_id) {
             if t.messages.is_empty() {
                 t.title = provider_title(&prompt);
@@ -1023,7 +1219,7 @@ impl App {
         let req = TurnRequest {
             provider: thread.provider,
             project_dir: project.path.clone(),
-            prompt,
+            prompt: sent,
             session_id: thread.session_id.clone(),
             model: thread.model.clone(),
             effort: thread.effort.clone(),
@@ -1031,6 +1227,8 @@ impl App {
             // Isolation is "coming soon": no turn runs in the sandbox for now.
             sandbox: false,
         };
+        self.tool_calls.insert(thread_id.clone(), 0);
+        self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, file: None, since: now_secs(), model: thread.model.clone() });
         self.started.insert(thread_id.clone(), Instant::now());
         self.snapshots.insert(thread_id.clone(), polaris_core::git::snapshot(&project.path));
         let id = thread_id.clone();
@@ -1048,6 +1246,36 @@ impl App {
         task
     }
 
+    /// Opens a new chat in the same project with the old context dropped.
+    fn fresh_start(&mut self, mode: Fresh) -> Task<Msg> {
+        self.fresh_open = false;
+        let Some(old) = self.active_thread.as_deref().and_then(|id| self.thread(id)).cloned() else { return Task::none() };
+        let id = match self.store.add_thread(&old.project_id, old.provider) {
+            Ok(id) => id,
+            Err(e) => {
+                self.notice = Some(format!("{e:#}"));
+                return Task::none();
+            }
+        };
+        if let Some(t) = self.store.thread_mut(&id) {
+            t.model = old.model.clone();
+            t.effort = old.effort.clone();
+            t.access = old.access;
+            if mode == Fresh::Summary {
+                t.seed = Some(polaris_core::context::compact(&old));
+            }
+        }
+        self.persist();
+        self.page = Page::Chat;
+        self.active_thread = Some(id);
+        self.editor = text_editor::Content::new();
+        if mode == Fresh::Init {
+            self.editor = text_editor::Content::with_text(polaris_core::context::INIT_PROMPT);
+            return self.send();
+        }
+        Task::none()
+    }
+
     fn persist(&mut self) {
         let r = self.store.save();
         self.report(r);
@@ -1055,6 +1283,8 @@ impl App {
 
     fn finish_turn(&mut self, thread_id: &str) {
         self.running.remove(thread_id);
+        self.live.remove(thread_id);
+        self.tool_calls.remove(thread_id);
         if let Some(start) = self.started.remove(thread_id) {
             let secs = start.elapsed().as_secs();
             if secs >= 1 {
@@ -1069,6 +1299,31 @@ impl App {
 
     /// Folds one agent event into the thread's messages and markdown cache.
     fn apply_event(&mut self, thread_id: &str, ev: AgentEvent) {
+        match &ev {
+            AgentEvent::Model(m) => {
+                if let Some(l) = self.live.get_mut(thread_id) {
+                    l.model = Some(m.clone());
+                }
+                return;
+            }
+            AgentEvent::Cost { model, cost_usd, input_tokens, output_tokens } => {
+                if let Some((project_id, provider)) = self.thread(thread_id).map(|t| (t.project_id.clone(), t.provider)) {
+                    self.store.state.usage_log.push(UsageRecord {
+                        at: now_secs(),
+                        project_id,
+                        provider,
+                        model: model.clone(),
+                        cost_usd: *cost_usd,
+                        input_tokens: *input_tokens,
+                        output_tokens: *output_tokens,
+                    });
+                    self.persist();
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.track_live(thread_id, &ev);
         self.markdown_for(thread_id);
         let Some(t) = self.store.state.threads.iter_mut().find(|t| t.id == thread_id) else { return };
         let cache = self.md.entry(thread_id.to_owned()).or_default();
@@ -1117,7 +1372,75 @@ impl App {
                 cache.push(None);
             }
             AgentEvent::Done => self.finish_turn(thread_id),
+            AgentEvent::Model(_) | AgentEvent::Cost { .. } => {}
         }
+    }
+
+    /// Notes what a running turn is doing now (read by the Discord card).
+    fn track_live(&mut self, thread_id: &str, ev: &AgentEvent) {
+        let Some(l) = self.live.get_mut(thread_id) else { return };
+        match ev {
+            AgentEvent::ToolUse { name, summary, .. } => {
+                *self.tool_calls.entry(thread_id.to_owned()).or_default() += 1;
+                *l = Live { thinking: false, tool: Some(name.clone()), file: file_of(summary), since: now_secs(), model: l.model.clone() };
+            }
+            AgentEvent::Text(_) if l.tool.as_deref() != Some("Writing") => {
+                *l = Live { thinking: false, tool: Some("Writing".into()), file: None, since: now_secs(), model: l.model.clone() };
+            }
+            AgentEvent::Thinking(_) | AgentEvent::ToolResult { .. } if !l.thinking => {
+                *l = Live { thinking: true, tool: None, file: None, since: now_secs(), model: l.model.clone() };
+            }
+            _ => {}
+        }
+    }
+
+    /// The card Discord shows for the current state; sent on every tick (it dedups).
+    pub fn sync_presence(&self) {
+        use polaris_core::discord::{Snapshot, Status};
+        let st = self.settings();
+        if !st.discord {
+            self.presence.set(None);
+            return;
+        }
+        self.presence.set_client_id(&st.discord_client_id);
+        let now = now_secs();
+        let live = self.live.iter().max_by_key(|(_, l)| l.since);
+        let focus = live.map(|(id, _)| id.clone()).or_else(|| (self.page == Page::Chat).then(|| self.active_thread.clone()).flatten());
+        let thread = focus.as_deref().and_then(|id| self.thread(id));
+        let project = thread.and_then(|t| self.project(&t.project_id));
+        let model = match (live.and_then(|(_, l)| l.model.as_deref()), thread) {
+            (Some(m), Some(t)) => catalog::model_name(t.provider, Some(m)),
+            (None, Some(t)) => catalog::model_name(t.provider, t.model.as_deref()),
+            _ => catalog::model_name(self.provider, None),
+        };
+        let day_start = now - now % 86_400;
+        let log = &self.store.state.usage_log;
+        let window = |label: &str| self.usage.as_ref().and_then(|u| u.windows.iter().find(|w| w.label.starts_with(label))).map(|w| w.used);
+        let snap = Snapshot {
+            status: Some(match live {
+                Some((_, l)) if l.thinking => Status::Thinking,
+                Some(_) => Status::Working,
+                None => Status::Idle,
+            }),
+            project: project.map(|p| p.name.clone()),
+            model,
+            tool: live.and_then(|(_, l)| l.tool.clone()),
+            file: live.and_then(|(_, l)| l.file.clone()),
+            tool_secs: live.map(|(_, l)| now.saturating_sub(l.since)),
+            tokens: log.iter().filter(|r| r.at >= self.started_at).map(|r| r.input_tokens + r.output_tokens).sum(),
+            messages: thread.map(|t| t.messages.len()).unwrap_or(0),
+            started: self.started_at,
+            now,
+            session_used: window("Session"),
+            weekly_used: window("Weekly").filter(|_| self.usage.is_some()),
+            cost_today: log.iter().filter(|r| r.at >= day_start).map(|r| r.cost_usd).sum(),
+            cost_total: log.iter().map(|r| r.cost_usd).sum(),
+            turns_total: log.len(),
+            threads: self.store.state.threads.len(),
+            github: if st.discord_show_project { project.and_then(|p| polaris_core::discord::github_url(&p.path)) } else { None },
+            show_project: st.discord_show_project,
+        };
+        self.presence.set(Some(polaris_core::discord::render(&snap)));
     }
 }
 
@@ -1129,4 +1452,12 @@ fn provider_title(prompt: &str) -> String {
         s.push('…');
     }
     s
+}
+
+/// The file name a tool summary points at, if it points at one (`/a/b/main.rs` gives `main.rs`).
+fn file_of(summary: &str) -> Option<String> {
+    let first = summary.split_whitespace().next()?;
+    (first.contains('/') || first.rsplit_once('.').is_some_and(|(_, ext)| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())))
+        .then(|| first.rsplit('/').next().unwrap_or(first).to_owned())
+        .filter(|n| !n.is_empty() && n.len() < 60)
 }

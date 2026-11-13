@@ -59,9 +59,36 @@ fn iso_secs(s: &str) -> u64 {
     (days * 86400 + n(11, 13) * 3600 + n(14, 16) * 60 + n(17, 19)).max(0) as u64
 }
 
-/// Imports projects and threads (user and assistant text). Returns how many
-/// threads were added; running it again adds nothing new.
-pub fn from_electron(store: &mut Store, source: &Path) -> Result<usize> {
+/// What an import found and did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Projects the Electron app has (not deleted there).
+    pub found: usize,
+    /// Projects that were not in Polaris yet.
+    pub added: Vec<String>,
+    /// Projects Polaris already had (their new threads are still brought over).
+    pub already: usize,
+    /// Projects whose folder no longer exists, by name.
+    pub missing: Vec<String>,
+    pub threads: usize,
+}
+
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Found {} project(s): {} added", self.found, self.added.len())?;
+        if self.already > 0 {
+            write!(f, ", {} already here", self.already)?;
+        }
+        if !self.missing.is_empty() {
+            write!(f, ", {} skipped because the folder is gone ({})", self.missing.len(), self.missing.join(", "))?;
+        }
+        write!(f, ". {} new thread(s).", self.threads)
+    }
+}
+
+/// Imports every project the Electron app has, with their threads (user and
+/// assistant text). Running it again only adds what is new.
+pub fn from_electron(store: &mut Store, source: &Path) -> Result<Report> {
     if !source.exists() {
         bail!("{} does not exist", source.display());
     }
@@ -78,7 +105,7 @@ pub fn from_electron(store: &mut Store, source: &Path) -> Result<usize> {
             let _ = std::fs::copy(&s, &d);
         }
     }
-    let result = (|| -> Result<usize> {
+    let result = (|| -> Result<Report> {
         let projects: Vec<P> = query(&db, "select project_id,title,workspace_root from projection_projects where deleted_at is null")?;
         let threads: Vec<T> = query(
             &db,
@@ -93,14 +120,27 @@ pub fn from_electron(store: &mut Store, source: &Path) -> Result<usize> {
              where role in ('user','assistant') order by created_at, message_id",
         )?;
 
-        let mut added = 0;
+        let mut report = Report { found: projects.len(), ..Default::default() };
         for p in &projects {
             let path = PathBuf::from(&p.workspace_root);
             if !path.exists() {
+                report.missing.push(p.title.clone());
                 continue;
             }
-            let pid = store.add_project(&path)?;
-            store.rename_project(&pid, p.title.clone())?;
+            // A project Polaris already has keeps its name and its hidden state.
+            let existing = path.canonicalize().ok().and_then(|c| store.state.projects.iter().find(|x| x.path == c).map(|x| x.id.clone()));
+            let pid = match existing {
+                Some(id) => {
+                    report.already += 1;
+                    id
+                }
+                None => {
+                    let id = store.add_project(&path)?;
+                    store.rename_project(&id, p.title.clone())?;
+                    report.added.push(p.title.clone());
+                    id
+                }
+            };
             for t in threads.iter().filter(|t| t.project_id == p.project_id) {
                 let id = format!("e-{}", t.thread_id);
                 if store.state.threads.iter().any(|x| x.id == id) {
@@ -127,12 +167,13 @@ pub fn from_electron(store: &mut Store, source: &Path) -> Result<usize> {
                     access: Default::default(),
                     messages: msgs,
                     updated_at: iso_secs(&t.updated_at),
+                    seed: None,
                 });
-                added += 1;
+                report.threads += 1;
             }
         }
         store.save()?;
-        Ok(added)
+        Ok(report)
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     result

@@ -111,6 +111,7 @@ impl Store {
             access: Default::default(),
             messages: vec![],
             updated_at: now_secs(),
+            seed: None,
         });
         self.save()?;
         Ok(id)

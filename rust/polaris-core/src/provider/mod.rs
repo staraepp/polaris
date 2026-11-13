@@ -15,6 +15,10 @@ pub enum AgentEvent {
     Thinking(String),
     ToolUse { id: String, name: String, summary: String },
     ToolResult { id: String, output: String, is_error: bool },
+    /// The model the provider actually runs this turn.
+    Model(String),
+    /// What the turn cost for one model.
+    Cost { model: String, cost_usd: f64, input_tokens: u64, output_tokens: u64 },
     Done,
     Error(String),
 }

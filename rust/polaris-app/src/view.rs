@@ -5,13 +5,14 @@
 use crate::app::*;
 use crate::beam::{Beam, Orb};
 use crate::bot::{Bot, Mood};
-use crate::fx::{self, Layer};
+use crate::fx;
 use crate::icons::icon;
 use crate::theme::{Tokens, oklch};
 use iced::widget::{
-    Column, button, canvas, column, container, markdown, mouse_area, pick_list, row, space, stack, text,
+    Column, button, canvas, column, container, markdown, mouse_area, pick_list, row, space, stack,
     text_editor, text_input,
 };
+use crate::uifont::{Wrapping, text};
 use iced::{Alignment, Background, Border, Color, Element, Font, Gradient, Length, Padding, Shadow, Vector};
 use polaris_core::model::*;
 
@@ -82,6 +83,7 @@ where
     V: std::borrow::Borrow<T> + 'a,
 {
     pick_list(options, selected, on)
+        .font(crate::uifont::current())
         .text_size(t.s(13.0))
         .padding([5, 8])
         .style(move |_, status| pick_list::Style {
@@ -206,6 +208,9 @@ fn resize_edges<'a>() -> El<'a> {
     .into()
 }
 
+/// Offset that keeps thinking-line toggles apart from "Worked for" toggles in `expanded`.
+const THINK_KEY: usize = 1_000_000;
+
 impl App {
     pub fn view(&self) -> El<'_> {
         let t = self.tokens();
@@ -261,6 +266,9 @@ impl App {
         }
         if let Some(d) = &self.diff {
             layers = layers.push(self.diff_overlay(t, d));
+        }
+        if self.fresh_open {
+            layers = layers.push(self.fresh_overlay(t));
         }
         if let Some(what) = &self.coming_soon {
             layers = layers.push(self.coming_soon_overlay(t, what));
@@ -321,6 +329,52 @@ impl App {
         stack![
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0)))
                 .on_press(Msg::CloseComingSoon),
+            container(crate::anim::reveal(card, popup_bg(t), 16.0).rise(12.0)).center(Length::Fill)
+        ]
+        .into()
+    }
+
+    /// "New chat" in the same project: pick what carries over.
+    fn fresh_overlay<'a>(&'a self, t: Tokens) -> El<'a> {
+        let option = |icon_name: &'static str, title: &'static str, hint: &'static str, mode: Fresh| -> El<'a> {
+            button(
+                row![
+                    icon(icon_name, t.s(16.0), t.primary_text),
+                    column![text(title).size(t.s(14.0)), text(hint).size(t.s(12.0)).color(t.muted_foreground)].spacing(2),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Msg::FreshStart(mode))
+            .width(Length::Fill)
+            .padding([10, 12])
+            .flat(None, t.accent, t.foreground, 10.0)
+        };
+        let card = container(
+            column![
+                text("New chat in this project").size(t.s(18.0)),
+                text("The agent forgets this conversation. Choose what it keeps.").size(t.s(13.0)).color(t.muted_foreground),
+                option("square-pen", "Clean slate", "Nothing carried over.", Fresh::Blank),
+                option("sparkles", "Start with /init", "The agent studies the project and writes it into CLAUDE.md first.", Fresh::Init),
+                option("archive", "Carry a summary", "A compressed recap of this chat (requests, results, changed files) goes with your first message.", Fresh::Summary),
+                row![
+                    space::horizontal(),
+                    button(text("Cancel").size(t.s(13.0))).on_press(Msg::FreshClose).padding([7, 16]).flat(None, t.accent, t.foreground, 8.0),
+                ],
+            ]
+            .spacing(8),
+        )
+        .padding(20)
+        .width(440)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(popup_bg(t))),
+            border: Border { color: crate::theme::edge(popup_bg(t), t.input), width: 1.0, radius: 16.0.into() },
+            shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45), offset: Vector::new(0.0, 14.0), blur_radius: 40.0 },
+            ..Default::default()
+        });
+        stack![
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0)))
+                .on_press(Msg::FreshClose),
             container(crate::anim::reveal(card, popup_bg(t), 16.0).rise(12.0)).center(Length::Fill)
         ]
         .into()
@@ -410,7 +464,7 @@ impl App {
             .unwrap_or(Msg::TogglePathInput);
         let search = row![
             icon("search", t.s(14.0), t.muted_foreground),
-            text_input("Search", &self.search)
+            text_input("Search", &self.search).font(crate::uifont::current())
                 .on_input(Msg::Search)
                 .size(t.s(13.0))
                 .padding(0)
@@ -434,7 +488,7 @@ impl App {
         let mut cards = Column::new().spacing(6).padding([0, 10]);
         if self.path_open {
             cards = cards.push(
-                text_input("Project folder path, then Enter", &self.path_input)
+                text_input("Project folder path, then Enter", &self.path_input).font(crate::uifont::current())
                     .on_input(Msg::PathInput)
                     .on_submit(Msg::AddProject)
                     .size(t.s(13.0))
@@ -569,14 +623,14 @@ impl App {
         let card = column![
             row![
                 project_bot(t, pname, t.s(18.0), mood_for(busy, th.updated_at), busy && !self.settings().calm),
-                text(pname).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(text::Wrapping::None),
+                text(pname).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
                 text(if busy { "●".to_owned() } else { ago(th.updated_at) }).size(t.s(11.0)).color(if busy { t.primary_text } else { t.muted_foreground }),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text(ellipsize(&th.title, 34)).size(t.s(13.0)).color(t.foreground).wrapping(text::Wrapping::None),
+            text(ellipsize(&th.title, 34)).size(t.s(13.0)).color(t.foreground).wrapping(Wrapping::None),
             row![
-                text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(text::Wrapping::None),
+                text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
                 provider_glyph(t, th.provider),
             ]
             .align_y(Alignment::Center),
@@ -643,7 +697,7 @@ impl App {
             .spacing(6)
             .padding([4, 8]),
             Menu::Rename(name) => column![
-                text_input("Project name", name)
+                text_input("Project name", name).font(crate::uifont::current())
                     .on_input(Msg::RenameInput)
                     .on_submit(Msg::RenameSubmit)
                     .size(t.s(13.0))
@@ -699,12 +753,20 @@ impl App {
             project_bot(t, pname, t.s(16.0), mood, false),
             text(pname).size(t.s(13.0)).color(t.muted_foreground),
             text("/").size(t.s(13.0)).color(t.muted_foreground),
-            text(&thread.title).size(t.s(13.0)).wrapping(text::Wrapping::None),
+            text(&thread.title).size(t.s(13.0)).wrapping(Wrapping::None),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
         .into();
         let right: El<'_> = row![
+            button(
+                row![icon("refresh-cw", t.s(13.0), t.muted_foreground), text("New chat").size(t.s(12.0)).color(t.muted_foreground)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            )
+            .on_press_maybe((!running).then_some(Msg::FreshOpen))
+            .padding([6, 10])
+            .flat(None, t.accent, t.muted_foreground, 8.0),
             button(icon("trash", t.s(15.0), t.muted_foreground))
                 .on_press(Msg::DeleteThread(thread.id.clone()))
                 .padding(6)
@@ -757,7 +819,9 @@ impl App {
                     text(pname).size(t.s(26.0)),
                     text("?").size(t.s(26.0)),
                 ],
-                text("or start without a project").size(t.s(13.0)).color(t.muted_foreground),
+                text(if thread.seed.is_some() { "A summary of the earlier chat goes with your first message" } else { "or start without a project" })
+                    .size(t.s(13.0))
+                    .color(t.muted_foreground),
             ]
             .spacing(8)
             .align_x(Alignment::Center);
@@ -817,7 +881,7 @@ impl App {
         let rowi = |ic: &'static str, label: String, strong: bool, msg: Option<Msg>, extra: Option<El<'a>>| -> El<'a> {
             let mut r = row![
                 icon(ic, t.s(15.0), t.muted_foreground),
-                text(label).size(t.s(13.0)).color(if strong { t.foreground } else { t.muted_foreground }).width(Length::Fill).wrapping(text::Wrapping::None),
+                text(label).size(t.s(13.0)).color(if strong { t.foreground } else { t.muted_foreground }).width(Length::Fill).wrapping(Wrapping::None),
             ]
             .spacing(10)
             .align_y(Alignment::Center);
@@ -888,27 +952,39 @@ impl App {
                     .iter()
                     .take_while(|m| !matches!(m, Message::User { .. }))
                     .find_map(|m| if let Message::Worked { secs } = m { Some(*secs) } else { None });
-                let open = secs.is_none() || self.expanded.contains(&(thread.id.clone(), i));
+                let open = self.expanded.contains(&(thread.id.clone(), i));
+                let items = &thread.messages[i..j];
+                let toggle = Msg::ToggleWork(thread.id.clone(), i);
                 if let Some(secs) = secs {
-                    let label = if secs >= 60 { format!("Worked for {}m {}s", secs / 60, secs % 60) } else { format!("Worked for {secs}s") };
-                    msgs = msgs.push(
-                        button(
-                            row![text(label).size(t.s(12.0)).color(t.muted_foreground), icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground)]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
-                        )
-                        .on_press(Msg::ToggleWork(thread.id.clone(), i))
-                        .padding([3, 8])
-                        .flat(None, t.accent, t.muted_foreground, 8.0),
-                    );
-                }
-                if open {
-                    let mut group = Column::new().spacing(6);
-                    for k in i..j {
-                        group = group.push(crate::anim::reveal(self.message(t, &thread.id, &thread.messages[k], None), t.background, 10.0).rise(6.0));
+                    // Only the turn's first group carries the "Worked for" header.
+                    let first_in_turn = !thread.messages[..i].iter().rev().take_while(|m| !matches!(m, Message::User { .. })).any(is_work);
+                    let mut block = Column::new().spacing(8);
+                    if first_in_turn {
+                        let label = if secs >= 60 { format!("Worked for {}m {}s", secs / 60, secs % 60) } else { format!("Worked for {secs}s") };
+                        block = block.push(
+                            button(
+                                row![text(label).size(t.s(12.0)).color(t.muted_foreground), icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground)]
+                                    .spacing(4)
+                                    .align_y(Alignment::Center),
+                            )
+                            .on_press(toggle.clone())
+                            .padding([3, 8])
+                            .flat(None, t.accent, t.muted_foreground, 8.0),
+                        );
+                        block = block.push(container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)));
                     }
-                    // A finished turn's tools unfold; a running turn's just appear.
-                    msgs = msgs.push(if secs.is_some() { crate::anim::grow(group) } else { group.into() });
+                    block = block.push(self.work_summary(t, items, open, toggle));
+                    if open {
+                        block = block.push(crate::anim::grow(self.work_list(t, &thread.id, i, items)));
+                    }
+                    msgs = msgs.push(block);
+                } else {
+                    // Still running: one small, dim line with what it is doing now; a click lists every step.
+                    let mut block = Column::new().spacing(4).push(self.work_now(t, items, open, toggle));
+                    if open {
+                        block = block.push(self.work_list(t, &thread.id, i, items));
+                    }
+                    msgs = msgs.push(block);
                 }
                 i = j;
                 continue;
@@ -920,6 +996,115 @@ impl App {
             i += 1;
         }
         msgs
+    }
+
+    /// "Ran 5 commands and read 1 file" in a bordered row, like the Electron app's.
+    fn work_summary<'a>(&'a self, t: Tokens, items: &'a [Message], open: bool, toggle: Msg) -> El<'a> {
+        let (ic, label) = work_sentence(items);
+        let edge = if open { Color { a: 0.55, ..t.primary } } else { t.border };
+        button(
+            container(
+                row![
+                    icon(ic, t.s(14.0), t.muted_foreground),
+                    text(label).size(t.s(13.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                    text(format!("{} step{}", items.len(), if items.len() == 1 { "" } else { "s" })).size(t.s(11.0)).color(Color { a: 0.7, ..t.muted_foreground }),
+                    icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 12])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                border: Border { color: crate::theme::edge(t.background, edge), width: 1.0, radius: 8.0.into() },
+                ..Default::default()
+            }),
+        )
+        .on_press(toggle)
+        .padding(0)
+        .width(Length::Fill)
+        .flat(None, t.accent, t.muted_foreground, 8.0)
+    }
+
+    /// The running turn's single line: what the agent is doing right now.
+    fn work_now<'a>(&'a self, t: Tokens, items: &'a [Message], open: bool, toggle: Msg) -> El<'a> {
+        let dim = Color { a: t.muted_foreground.a * 0.62, ..t.muted_foreground };
+        let (ic, what, detail) = match items.last() {
+            Some(Message::Tool { name, summary, .. }) => (tool_kind(name).0, name.clone(), summary.clone()),
+            Some(Message::Thinking { text: s }) => ("brain", "Thinking".to_owned(), s.split_whitespace().collect::<Vec<_>>().join(" ")),
+            _ => ("wrench", "Working".to_owned(), String::new()),
+        };
+        let more = items.len().saturating_sub(1);
+        button(
+            row![
+                icon(ic, t.s(11.0), dim),
+                text(what).size(t.s(11.0)).color(dim),
+                text(detail).size(t.s(11.0)).font(Font::MONOSPACE).color(Color { a: dim.a * 0.85, ..dim }).width(Length::Fill).wrapping(Wrapping::None),
+                text(if more > 0 { format!("+{more}") } else { String::new() }).size(t.s(10.0)).color(dim),
+                icon(if open { "chevron-down" } else { "chevron-right" }, t.s(10.0), dim),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(toggle)
+        .padding([2, 8])
+        .width(Length::Fill)
+        .flat(None, t.accent, dim, 6.0)
+    }
+
+    /// Every step of a group: compact rows, thinking folded to one line.
+    fn work_list<'a>(&'a self, t: Tokens, thread_id: &str, start: usize, items: &'a [Message]) -> El<'a> {
+        let mut list = Column::new().spacing(2).padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 10.0 });
+        for (k, m) in items.iter().enumerate() {
+            let el: El<'a> = match m {
+                Message::Thinking { text: s } => self.thinking_line(t, thread_id, start + k, s),
+                Message::Tool { name, summary, output, is_error, .. } => {
+                    let status: El<'a> = match (output, is_error) {
+                        (None, _) => text("…").size(t.s(11.0)).color(t.muted_foreground).into(),
+                        (Some(_), true) => text("failed").size(t.s(11.0)).color(t.error).into(),
+                        (Some(_), false) => text("✓").size(t.s(11.0)).color(t.primary_text).into(),
+                    };
+                    row![
+                        icon(tool_kind(name).0, t.s(12.0), t.muted_foreground),
+                        text(name.as_str()).size(t.s(12.0)).color(t.foreground),
+                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                        status,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .padding([3, 8])
+                    .into()
+                }
+                other => self.message(t, thread_id, other, None),
+            };
+            list = list.push(crate::anim::reveal(el, t.background, 6.0).rise(4.0));
+        }
+        list.into()
+    }
+
+    /// The model's thinking, folded to one line; a click opens the full text.
+    fn thinking_line<'a>(&'a self, t: Tokens, thread_id: &str, idx: usize, s: &'a str) -> El<'a> {
+        let key = (thread_id.to_owned(), THINK_KEY + idx);
+        let open = self.expanded.contains(&key);
+        let preview: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let head = button(
+            row![
+                icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground),
+                text("Thinking").size(t.s(12.0)).color(t.muted_foreground),
+                text(if open { String::new() } else { preview }).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Msg::ToggleWork(thread_id.to_owned(), THINK_KEY + idx))
+        .padding([3, 8])
+        .width(Length::Fill)
+        .flat(None, t.accent, t.muted_foreground, 8.0);
+        if open {
+            column![head, container(text(s.trim()).size(t.s(12.0)).color(t.muted_foreground)).padding([0, 8])].spacing(2).into()
+        } else {
+            head.into()
+        }
     }
 
     fn message<'a>(&'a self, t: Tokens, thread_id: &str, m: &'a Message, md: Option<&'a markdown::Content>) -> El<'a> {
@@ -943,7 +1128,7 @@ impl App {
                     list = list.push(
                         row![
                             icon("file-diff", t.s(12.0), t.muted_foreground),
-                            text(f.path.clone()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(text::Wrapping::None),
+                            text(f.path.clone()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
                             text(format!("+{}", f.added)).size(t.s(11.0)).color(t.success),
                             text(format!("−{}", f.removed)).size(t.s(11.0)).color(t.error),
                         ]
@@ -971,10 +1156,11 @@ impl App {
             Message::Assistant { text: s } => {
                 let working = false;
                 let body: El<'a> = match md {
-                    Some(c) => markdown::view(
-                        c.items(),
-                        markdown::Settings::with_text_size(t.s(14.0), markdown::Style::from(&t.iced_theme())),
-                    )
+                    Some(c) => markdown::view(c.items(), {
+                        let mut style = markdown::Style::from(&t.iced_theme());
+                        style.font = crate::uifont::current();
+                        markdown::Settings::with_text_size(t.s(14.0), style)
+                    })
                     .map(Msg::LinkClicked),
                     None => text(s.as_str()).size(t.s(14.0)).into(),
                 };
@@ -993,10 +1179,7 @@ impl App {
                 .spacing(6)
                 .into()
             }
-            Message::Thinking { text: s } => {
-                let shown: String = s.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
-                text(format!("Thinking · {}", shown.trim())).size(t.s(12.0)).color(t.muted_foreground).into()
-            }
+            Message::Thinking { .. } => text("Thinking").size(t.s(12.0)).color(t.muted_foreground).into(),
             Message::Tool { name, summary, output, is_error, .. } => {
                 let status = match (output, is_error) {
                     (None, _) => text("…").size(t.s(12.0)).color(t.muted_foreground),
@@ -1006,7 +1189,7 @@ impl App {
                 container(
                     row![
                         text(name.as_str()).size(t.s(12.0)).font(Font::MONOSPACE),
-                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(text::Wrapping::None),
+                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
                         status
                     ]
                     .spacing(10)
@@ -1038,6 +1221,8 @@ impl App {
 
     fn composer<'a>(&'a self, t: Tokens, thread: &'a Thread, project: Option<&'a Project>, running: bool) -> El<'a> {
         let editor = text_editor(&self.editor)
+            .id(crate::app::COMPOSER_ID)
+            .font(crate::uifont::current())
             .placeholder("Ask for changes, send follow-ups, or attach images")
             .on_action(Msg::Editor)
             .height(iced::Length::Shrink)
@@ -1120,15 +1305,20 @@ impl App {
         let tool = |name: &'static str, msg: Msg| -> El<'a> {
             button(icon(name, t.s(16.0), t.muted_foreground)).on_press(msg).padding(7).flat(None, t.accent, t.muted_foreground, 99.0)
         };
-        // The usage button: the gauge turns amber / red as the 5-hour limit fills up.
-        let usage_ink = self
-            .usage
-            .as_ref()
-            .and_then(|u| u.windows.first())
-            .map(|w| if w.used >= 80.0 { crate::popups::usage_color(t, w.used) } else { t.muted_foreground })
-            .unwrap_or(t.muted_foreground);
+        // The usage button. Under 20 % left (or always, if the setting says so) it shows the
+        // percent left in place of the bare gauge; amber under 20 %, red under 5 %.
+        let left = self.usage_left();
+        let show_left = left.filter(|l| *l < 20.0 || self.settings().usage_always_show);
+        let usage_ink = show_left.map(|l| crate::popups::usage_color(t, 100.0 - l)).unwrap_or(t.muted_foreground);
+        let usage_face: El<'a> = match show_left {
+            Some(l) => row![icon("gauge", t.s(14.0), usage_ink), text(format!("{l:.0}% left")).size(t.s(12.0)).color(usage_ink)]
+                .spacing(5)
+                .align_y(Alignment::Center)
+                .into(),
+            None => icon("gauge", t.s(16.0), usage_ink).into(),
+        };
         let usage_btn: El<'a> = crate::anim::probe(
-            button(icon("gauge", t.s(16.0), usage_ink)).on_press(Msg::OpenPopup(PopupKind::Usage)).padding(7).flat(None, t.accent, usage_ink, 99.0),
+            button(usage_face).on_press(Msg::OpenPopup(PopupKind::Usage)).padding(if show_left.is_some() { [7, 10] } else { [7, 7] }).flat(None, t.accent, usage_ink, 99.0),
             |r| Msg::PillAt(PopupKind::Usage, r),
         );
 
@@ -1142,6 +1332,8 @@ impl App {
             space::horizontal(),
             tool("paperclip", Msg::ComingSoon("Attachments".into())),
             usage_btn,
+            // Send is the main action: keep it clear of the quiet icon buttons.
+            space().width(6),
             send,
         ]
         .spacing(2)
@@ -1158,10 +1350,15 @@ impl App {
             .into();
         let tier = fx::tier_for(Some(thread.effort.as_deref().unwrap_or(polaris_core::catalog::DEFAULT_LEVEL)));
         let st = self.settings();
-        let look = match fx::resolve_layer(running && st.composer_beam, tier, st.calm) {
-            Layer::Beam => fx::look(tier, t.dark),
-            Layer::None if st.idle_beam && !st.calm && !running => Some(fx::idle_look(t.dark)),
-            Layer::None => None,
+        // A turn is "heavy" at a high reasoning level or after a dozen tool calls.
+        let heavy = fx::heavy_tier(tier) || self.tool_calls.get(&thread.id).copied().unwrap_or(0) >= 12;
+        let quota_low = self.usage_left().is_some_and(|l| l < 20.0);
+        let glow = if st.calm || !st.composer_beam { None } else { fx::pick_glow(ready, running, heavy, quota_low) };
+        let glow = crate::shot::forced_glow().or(glow);
+        let look = match glow {
+            Some(g) => Some(fx::glow_look(g, t.dark)),
+            None if st.idle_beam && !st.calm => Some(fx::idle_look(t.dark)),
+            None => None,
         };
         if let Some(look) = look {
             let beam = canvas(Beam { look, radius: 20.0 }).width(Length::Fill).height(Length::Fill);
@@ -1192,5 +1389,74 @@ impl App {
             .center_x(Length::Fill)
             .padding(Padding { top: 8.0, right: 20.0, bottom: 16.0, left: 20.0 })
             .into()
+    }
+}
+
+/// Icon and summary words for a tool: (icon, verb, one, many).
+fn tool_kind(name: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    let n = name.to_ascii_lowercase();
+    match n.as_str() {
+        "bash" | "shell" | "exec" | "command" | "commandexecution" | "local_shell" | "bashoutput" => ("terminal", "Ran", "command", "commands"),
+        "read" | "notebookread" | "view" => ("file-text", "Read", "file", "files"),
+        "edit" | "multiedit" | "write" | "notebookedit" | "apply_patch" | "filechange" | "str_replace_based_edit_tool" => ("pencil", "Edited", "file", "files"),
+        "grep" | "glob" | "ls" | "search" | "toolsearch" => ("search", "Ran", "search", "searches"),
+        "webfetch" | "websearch" | "web_search" => ("globe", "Looked up", "page", "pages"),
+        "task" | "agent" => ("sparkles", "Ran", "agent", "agents"),
+        "todowrite" => ("square-pen", "Updated", "plan", "plans"),
+        _ => ("wrench", "Used", "tool", "tools"),
+    }
+}
+
+/// "Ran 5 commands and read 1 file" for a group of steps, with the icon of its first kind.
+fn work_sentence(items: &[Message]) -> (&'static str, String) {
+    let mut groups: Vec<((&'static str, &'static str, &'static str, &'static str), usize)> = vec![];
+    let mut thoughts = 0;
+    for m in items {
+        match m {
+            Message::Tool { name, .. } => {
+                let k = tool_kind(name);
+                // Group by phrase, not icon: "Ran 2 commands" and "Ran 1 search" stay apart.
+                match groups.iter_mut().find(|(g, _)| g.1 == k.1 && g.2 == k.2) {
+                    Some((_, c)) => *c += 1,
+                    None => groups.push((k, 1)),
+                }
+            }
+            Message::Thinking { .. } => thoughts += 1,
+            _ => {}
+        }
+    }
+    if groups.is_empty() {
+        return ("brain", if thoughts > 1 { format!("Thought {thoughts} times") } else { "Thought".to_owned() });
+    }
+    let parts: Vec<String> = groups
+        .iter()
+        .enumerate()
+        .map(|(idx, ((_, verb, one, many), c))| {
+            let verb = if idx == 0 { verb.to_string() } else { verb.to_lowercase() };
+            format!("{verb} {c} {}", if *c == 1 { one } else { many })
+        })
+        .collect();
+    let sentence = match parts.len() {
+        1 => parts[0].clone(),
+        n => format!("{} and {}", parts[..n - 1].join(", "), parts[n - 1]),
+    };
+    (groups[0].0.0, sentence)
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    fn tool(name: &str) -> Message {
+        Message::Tool { id: String::new(), name: name.into(), summary: String::new(), output: None, is_error: false }
+    }
+
+    #[test]
+    fn sentence_groups_kinds_in_order() {
+        let items = vec![tool("Bash"), tool("Read"), tool("Bash"), Message::Thinking { text: "x".into() }];
+        assert_eq!(work_sentence(&items), ("terminal", "Ran 2 commands and read 1 file".to_owned()));
+        let items = vec![tool("Edit"), tool("Grep"), tool("Write")];
+        assert_eq!(work_sentence(&items).1, "Edited 2 files and ran 1 search");
+        assert_eq!(work_sentence(&[Message::Thinking { text: "x".into() }]).1, "Thought");
     }
 }
