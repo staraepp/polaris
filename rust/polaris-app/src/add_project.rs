@@ -4,7 +4,8 @@ use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
-use iced::widget::{button, column, container, mouse_area, row, space, stack, text, text_input};
+use iced::widget::{button, column, container, mouse_area, row, space, stack, text_input};
+use crate::uifont::text;
 use iced::{Alignment, Background, Border, Color, Length, Shadow, Vector};
 use polaris_core::clone::Host;
 
@@ -44,7 +45,7 @@ impl AddProject {
 }
 
 fn field<'a>(t: Tokens, placeholder: &str, value: &str, on: impl Fn(String) -> Msg + 'a) -> iced::widget::TextInput<'a, Msg> {
-    text_input(placeholder, value).on_input(on).size(t.s(13.0)).padding(10).style(move |_, s| input_style(t, s))
+    text_input(placeholder, value).font(crate::uifont::current()).on_input(on).size(t.s(13.0)).padding(10).style(move |_, s| input_style(t, s))
 }
 
 impl App {

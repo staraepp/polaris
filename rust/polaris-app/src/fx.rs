@@ -48,6 +48,8 @@ pub struct Look {
     /// High tier: the library's rainbow, hue drifting with time.
     pub rainbow: bool,
     pub brightness: f32,
+    /// Whole border fades in and out together (the low-usage warning).
+    pub flash: bool,
 }
 
 fn hexes(list: &[u32]) -> Vec<Color> {
@@ -69,33 +71,77 @@ pub fn look(tier: Tier, dark: bool) -> Option<Look> {
         (Tier::Max, true) => (hexes(&[0xf0f9ff, 0xbae6fd, 0xe0f2fe, 0x7dd3fc]), 1.1, 1.0, false, false, 1.5),
         (Tier::Neutral, _) => (hexes(&[if dark { 0x9ca3af } else { 0x6b7280 }]), 2.0, 1.0, false, false, 1.0),
     };
-    Some(Look { palette, duration, strength, pulse, rainbow, brightness })
+    Some(Look { palette, duration, strength, pulse, rainbow, brightness, flash: false })
 }
 
 /// The subtle idle beam (`--polaris-beam-idle`).
 pub fn idle_look(dark: bool) -> Look {
     Look {
         palette: if dark { hexes(&[0x2fbf95, 0x5ad8b0, 0x1fa37e]) } else { hexes(&[0x0f8a6c, 0x14a37f, 0x0b6e57]) },
-        duration: 3.5,
+        duration: GLOW_SECS,
         strength: 0.5,
         pulse: false,
         rainbow: false,
         brightness: 1.0,
+        flash: false,
     }
 }
 
+/// What the composer border is saying, most important first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layer {
-    Beam,
-    None,
+pub enum Glow {
+    /// You are typing: rainbow.
+    Typing,
+    /// The agent is working hard: gold.
+    Gold,
+    /// The agent is working lightly: silver.
+    Silver,
+    /// Nothing is running and little usage is left: a slow red flash.
+    LowQuota,
 }
 
-/// Priority from `composerFxState.ts`, for the layers this build has.
-pub fn resolve_layer(running: bool, tier: Tier, calm: bool) -> Layer {
-    if calm {
-        return Layer::None;
+/// Typing beats working (the draft is what you are looking at); working beats the quota warning.
+pub fn pick_glow(typing: bool, running: bool, heavy: bool, quota_low: bool) -> Option<Glow> {
+    if typing {
+        Some(Glow::Typing)
+    } else if running {
+        Some(if heavy { Glow::Gold } else { Glow::Silver })
+    } else if quota_low {
+        Some(Glow::LowQuota)
+    } else {
+        None
     }
-    if running && tier != Tier::None { Layer::Beam } else { Layer::None }
+}
+
+/// Typing, working and the low-usage warning all move at this one slow speed (seconds per lap).
+pub const GLOW_SECS: f32 = 6.0;
+
+pub fn glow_look(g: Glow, dark: bool) -> Look {
+    let base = Look { palette: vec![], duration: GLOW_SECS, strength: 1.0, pulse: false, rainbow: false, brightness: 1.0, flash: false };
+    match g {
+        Glow::Typing => Look { rainbow: true, brightness: 1.3, ..base },
+        Glow::Gold => Look {
+            palette: hexes(if dark { &[0xf5c542, 0xffe08a, 0xe0a800, 0xfff0b3] } else { &[0xd99a00, 0xc28a00, 0xe6a700, 0xb07d00] }),
+            brightness: 1.5,
+            ..base
+        },
+        Glow::Silver => Look {
+            palette: hexes(if dark { &[0xe5e7eb, 0xc0c4cc, 0xf3f4f6, 0x9ca3af] } else { &[0x9ca3af, 0x6b7280, 0xb4bac4, 0x4b5563] }),
+            brightness: 1.4,
+            ..base
+        },
+        Glow::LowQuota => Look {
+            palette: hexes(if dark { &[0xef4444, 0xff6b6b, 0xdc2626] } else { &[0xdc2626, 0xb91c1c, 0xef4444] }),
+            brightness: 1.5,
+            flash: true,
+            ..base
+        },
+    }
+}
+
+/// Reasoning tiers that count as "working very much".
+pub fn heavy_tier(tier: Tier) -> bool {
+    matches!(tier, Tier::High | Tier::XHigh | Tier::Max)
 }
 
 pub fn hsl(h: f32, s: f32, l: f32) -> Color {
@@ -119,14 +165,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn glow_priority() {
+        assert_eq!(pick_glow(true, true, true, true), Some(Glow::Typing));
+        assert_eq!(pick_glow(false, true, true, true), Some(Glow::Gold));
+        assert_eq!(pick_glow(false, true, false, true), Some(Glow::Silver));
+        assert_eq!(pick_glow(false, false, false, true), Some(Glow::LowQuota));
+        assert_eq!(pick_glow(false, false, false, false), None);
+        assert!(glow_look(Glow::LowQuota, true).flash && glow_look(Glow::Typing, false).rainbow);
+        assert!(heavy_tier(Tier::Max) && !heavy_tier(Tier::Medium));
+    }
+
+    #[test]
     fn tiers() {
         assert_eq!(tier_for(Some("High")), Tier::High);
         assert_eq!(tier_for(Some("ultrathink")), Tier::Max);
         assert_eq!(tier_for(None), Tier::Neutral);
         assert_eq!(tier_for(Some("off")), Tier::None);
         assert!(look(Tier::None, true).is_none());
-        assert_eq!(resolve_layer(true, Tier::Low, false), Layer::Beam);
-        assert_eq!(resolve_layer(true, Tier::Low, true), Layer::None);
-        assert_eq!(resolve_layer(false, Tier::High, false), Layer::None);
     }
 }

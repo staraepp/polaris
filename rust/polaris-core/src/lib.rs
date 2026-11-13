@@ -7,6 +7,9 @@
 //!   touch the project folder.
 
 pub mod catalog;
+pub mod context;
+pub mod discord;
+pub mod font;
 pub mod clone;
 pub mod git;
 pub mod import;

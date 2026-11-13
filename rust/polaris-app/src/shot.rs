@@ -18,7 +18,9 @@ pub fn boot() -> Option<Task<Msg>> {
         Ok("usage") => Some(crate::app::PopupKind::Usage),
         _ => None,
     };
+    let fresh = std::env::var("POLARIS_SHOT_POPUP").as_deref() == Ok("fresh");
     let open = match popup {
+        None if fresh => Task::perform(tokio::time::sleep(Duration::from_millis(600)), |_| Msg::FreshOpen),
         Some(k) => Task::perform(tokio::time::sleep(Duration::from_millis(600)), move |_| Msg::OpenPopup(k)),
         None => Task::none(),
     };
@@ -38,4 +40,16 @@ pub fn save(s: iced::window::Screenshot) -> Task<Msg> {
         let _ = std::fs::write(path, out);
     }
     iced::window::latest().and_then(iced::window::close)
+}
+
+/// `POLARIS_SHOT_GLOW=typing|gold|silver|red` forces the composer glow for screenshots.
+pub fn forced_glow() -> Option<crate::fx::Glow> {
+    use crate::fx::Glow;
+    match std::env::var("POLARIS_SHOT_GLOW").ok()?.as_str() {
+        "typing" => Some(Glow::Typing),
+        "gold" => Some(Glow::Gold),
+        "silver" => Some(Glow::Silver),
+        "red" => Some(Glow::LowQuota),
+        _ => None,
+    }
 }

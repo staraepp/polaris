@@ -12,6 +12,7 @@ mod popups;
 mod settings_view;
 mod shot;
 mod theme;
+mod uifont;
 mod view;
 
 fn main() -> iced::Result {

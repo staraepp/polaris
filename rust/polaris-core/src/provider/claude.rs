@@ -93,6 +93,28 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             if let Some(id) = v["session_id"].as_str() {
                 out.push(AgentEvent::Session(id.to_owned()));
             }
+            if let Some(m) = v["model"].as_str() {
+                out.push(AgentEvent::Model(m.to_owned()));
+            }
+        }
+        Some("result") if v["is_error"].as_bool() != Some(true) => {
+            if let Some(models) = v["modelUsage"].as_object().filter(|m| !m.is_empty()) {
+                for (model, u) in models {
+                    out.push(AgentEvent::Cost {
+                        model: model.clone(),
+                        cost_usd: u["costUSD"].as_f64().unwrap_or(0.0),
+                        input_tokens: u["inputTokens"].as_u64().unwrap_or(0),
+                        output_tokens: u["outputTokens"].as_u64().unwrap_or(0),
+                    });
+                }
+            } else if let Some(cost) = v["total_cost_usd"].as_f64() {
+                out.push(AgentEvent::Cost {
+                    model: "claude".into(),
+                    cost_usd: cost,
+                    input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+                    output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+                });
+            }
         }
         Some("stream_event") => {
             let d = &v["event"]["delta"];
@@ -165,6 +187,17 @@ fn tool_summary(input: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_model_and_cost() {
+        let init = r#"{"type":"system","subtype":"init","session_id":"abc","model":"claude-opus-5-5"}"#;
+        assert_eq!(parse_line(init), vec![AgentEvent::Session("abc".into()), AgentEvent::Model("claude-opus-5-5".into())]);
+        let res = r#"{"type":"result","is_error":false,"total_cost_usd":0.5,"modelUsage":{"claude-opus-5-5":{"inputTokens":10,"outputTokens":20,"costUSD":0.5}}}"#;
+        assert_eq!(
+            parse_line(res),
+            vec![AgentEvent::Cost { model: "claude-opus-5-5".into(), cost_usd: 0.5, input_tokens: 10, output_tokens: 20 }]
+        );
+    }
 
     #[test]
     fn parses_stream() {

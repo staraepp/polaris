@@ -112,6 +112,17 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
                 }
             }
             Some("turn/completed") => {
+                if p["turn"]["status"] != "failed" {
+                    // Codex reports no price here; the turn is still counted under its model.
+                    let model = req.model.clone().unwrap_or_else(|| "codex".into());
+                    let tokens = &p["turn"]["usage"];
+                    let _ = tx.send(AgentEvent::Cost {
+                        model,
+                        cost_usd: 0.0,
+                        input_tokens: tokens["inputTokens"].as_u64().unwrap_or(0),
+                        output_tokens: tokens["outputTokens"].as_u64().unwrap_or(0),
+                    });
+                }
                 if p["turn"]["status"] == "failed" {
                     let m = p["turn"]["error"]["message"].as_str().unwrap_or("the turn failed");
                     let _ = tx.send(AgentEvent::Error(m.to_owned()));

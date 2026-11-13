@@ -119,6 +119,9 @@ pub struct Thread {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub updated_at: u64,
+    /// Compressed context from an earlier chat, sent once ahead of the first prompt.
+    #[serde(default)]
+    pub seed: Option<String>,
 }
 
 /// App-wide settings (Settings page).
@@ -150,6 +153,48 @@ pub struct Settings {
     /// Starred model ids.
     #[serde(default)]
     pub favorites: Vec<String>,
+    /// A font the user uploaded; replaces the interface font (not code or diffs).
+    #[serde(default)]
+    pub custom_font: Option<CustomFont>,
+    /// An installed font family picked from the list (an uploaded font wins over it).
+    #[serde(default)]
+    pub font_family: Option<String>,
+    /// Always show the composer's usage button, not just the percent left under 20 %.
+    #[serde(default)]
+    pub usage_always_show: bool,
+    /// Discord Rich Presence while Polaris is open.
+    #[serde(default = "yes")]
+    pub discord: bool,
+    /// Put the project name on the Discord card.
+    #[serde(default = "yes")]
+    pub discord_show_project: bool,
+    /// Discord application id for the card; empty uses the built-in one.
+    #[serde(default)]
+    pub discord_client_id: String,
+}
+
+/// What one turn cost, per model (Claude reports this; Codex records zero).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageRecord {
+    pub at: u64,
+    pub project_id: String,
+    pub provider: ProviderKind,
+    pub model: String,
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+}
+
+/// An uploaded font, copied into `<home>/fonts/`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomFont {
+    /// File name inside the fonts folder.
+    pub file: String,
+    /// Family name read from the font itself.
+    pub family: String,
 }
 
 fn one() -> f32 {
@@ -186,6 +231,8 @@ pub struct State {
     pub projects: Vec<Project>,
     #[serde(default)]
     pub threads: Vec<Thread>,
+    #[serde(default)]
+    pub usage_log: Vec<UsageRecord>,
 }
 
 pub fn now_secs() -> u64 {

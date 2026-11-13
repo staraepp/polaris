@@ -4,7 +4,8 @@ use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
-use iced::widget::{Column, button, column, container, row, space, text};
+use iced::widget::{Column, button, column, container, row, space};
+use crate::uifont::text;
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 use polaris_core::model::*;
 
@@ -68,7 +69,8 @@ impl App {
             Section::SourceControl => self.s_source_control(t),
             Section::Storage => self.s_storage(t),
             Section::Archive => self.s_archive(t),
-            Section::SnapShots | Section::Integrations | Section::ScheduledTasks | Section::Connections => column![card(
+            Section::Integrations => self.s_integrations(t),
+            Section::SnapShots | Section::ScheduledTasks | Section::Connections => column![card(
                 t,
                 None,
                 vec![setting_row(
@@ -164,15 +166,62 @@ impl App {
                     setting_row(t, "Calm mode", "No beams, orbs or hopping bots.", sw(t, self.settings().calm, |_| Msg::Toggle(Flag::Calm))),
                     setting_row(t, "Composer beam", "A moving border around the composer while the agent works.", sw(t, self.settings().composer_beam, |_| Msg::Toggle(Flag::ComposerBeam))),
                     setting_row(t, "Idle beam", "A faint beam even when nothing is running.", sw(t, self.settings().idle_beam, |_| Msg::Toggle(Flag::IdleBeam))),
+                    setting_row(t, "Always show usage left", "The composer shows the percent of usage left in place of the usage button once under 20 %. On shows it all the time.", sw(t, self.settings().usage_always_show, |_| Msg::Toggle(Flag::UsageAlways))),
                 ]
             ),
             card(t, Some("Interface"), vec![setting_row(t, "Text size", "Scales all text in the app.", stepper.into())]),
             card(
                 t,
                 Some("Typography"),
-                vec![setting_row(t, "Fonts", "Uses your system sans-serif and monospace fonts.", space().into())]
+                vec![self.font_row(t, &seg)]
             ),
         ]
+    }
+
+    fn font_row(&self, t: Tokens, seg: &dyn Fn(&'static str, bool, Msg) -> El<'_>) -> El<'_> {
+        let st = self.settings();
+        let uploaded = st.custom_font.as_ref().map(|f| f.family.clone());
+        let desc = match (&uploaded, &st.font_family) {
+            (Some(f), _) => format!("{f} (uploaded). Changes show right away. Code and file changes keep their monospace font."),
+            (None, Some(f)) => format!("{f}. Changes show right away. Code and file changes keep their monospace font."),
+            _ => "Pick an installed font, or upload a .ttf or .otf file. Code and file changes keep their monospace font.".into(),
+        };
+        let mut options = vec![DEFAULT_FONT_LABEL.to_owned()];
+        options.extend(self.font_families.iter().cloned());
+        // An uploaded family is not in fontconfig's list; show it as the current entry anyway.
+        if let Some(u) = &uploaded {
+            options.insert(1, u.clone());
+        }
+        let selected = uploaded.or_else(|| st.font_family.clone()).unwrap_or_else(|| DEFAULT_FONT_LABEL.to_owned());
+        let picker = ghost_pick(t, options, Some(selected), Msg::SetFont).width(190);
+        let mut ctl = row![picker, seg("Upload…", false, Msg::PickFont)].spacing(6).align_y(Alignment::Center);
+        if st.custom_font.is_some() || st.font_family.is_some() {
+            ctl = ctl.push(seg("Reset", false, Msg::ResetFont));
+        }
+        let preview = text("The quick brown fox jumps over the lazy dog. 0123456789").size(t.s(13.0)).color(t.muted_foreground);
+        column![setting_row(t, "Interface font", &desc, ctl.into()), container(preview).padding(Padding { top: 0.0, right: 16.0, bottom: 12.0, left: 16.0 })].into()
+    }
+
+    fn s_integrations(&self, t: Tokens) -> Column<'_, Msg> {
+        let st = self.settings();
+        column![card(
+            t,
+            Some("Discord"),
+            vec![
+                setting_row(
+                    t,
+                    "Rich Presence",
+                    "Shows on your Discord profile that you are using Polaris: status, model, tool, tokens, usage and cost. Needs the Discord desktop app; it connects by itself whenever Discord is running, and pauses claude-rpc's card while Polaris is open.",
+                    sw(t, st.discord, |_| Msg::Toggle(Flag::Discord)),
+                ),
+                setting_row(
+                    t,
+                    "Show project and file names",
+                    "Off keeps repo, project and file names, and the GitHub button, off the card.",
+                    sw(t, st.discord_show_project, |_| Msg::Toggle(Flag::DiscordProject)),
+                ),
+            ]
+        )]
     }
 
     fn s_projects(&self, t: Tokens) -> Column<'_, Msg> {
@@ -262,8 +311,8 @@ impl App {
             ),
             setting_row(
                 t,
-                "Import from Polaris (Electron)",
-                "Copies projects and threads from ~/.polaris/userdata. Read-only; running it twice adds nothing new.",
+                "Import all projects from Polaris (Electron)",
+                "Finds every project in ~/.polaris/userdata and copies it with its threads. Read-only; running it again only adds what is new.",
                 small_button(t, "Import", Msg::ImportElectron, false),
             )]
         )]
