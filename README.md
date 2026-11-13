@@ -1,99 +1,101 @@
 # Polaris
 
-A desktop home for your coding agents. Polaris runs Claude Code, Codex, OpenCode, Cursor, Grok Build and Google Antigravity side by side, with your own subscriptions, and wraps them in a calmer, more personal workspace.
+A native Linux home for your coding agents. Polaris runs **Claude Code** and **Codex** side by side with your own subscriptions, in one fast window written in Rust: no Electron, no webview, no Node.
 
-Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT). It started from upstream commit `3e6b450` and is developed separately; it does not track upstream.
+![Polaris dashboard](docs/screenshots/dashboard.webp)
 
-## Download
+Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT). The native app lives in [`rust/`](./rust); the original TypeScript/Electron app it grew from is still in this repository (see [Repository map](#repository-map)).
 
-| Platform              | Link                                                                             |
-| --------------------- | -------------------------------------------------------------------------------- |
-| macOS (Apple Silicon) | [Polaris-mac.dmg](https://polaris.sstarvfx.com/download/Polaris-mac.dmg)         |
-| Windows (x64)         | [Polaris-windows.exe](https://polaris.sstarvfx.com/download/Polaris-windows.exe) |
+## Showcase
 
-Both links always point to the newest release. The builds are not code-signed yet, so the first launch needs one extra step:
+The screenshot above is the home page, with real data from a running install:
 
-- **macOS:** open the dmg and drag **Polaris (Alpha)** into Applications. The first time, right-click the app and choose **Open**, then **Open** again. If macOS says the app is damaged, run `xattr -dr com.apple.quarantine "/Applications/Polaris (Alpha).app"` in Terminal.
-- **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **Greeting and Orbie**, the assistant's bot. Every project gets its own bot.
+- **Spend and tokens**: total, this week, today, and tokens per turn.
+- **Usage limits**: your Claude 5-hour and weekly limits, with time until reset.
+- **Models used** and **models by project**.
+- **Start, Threads and Activity**: jump into a new thread, pick up an old one, see the last 18 weeks as a heatmap.
 
-In-app updates come from a private feed and need an invite code (Settings → General → Updates). Without one, download the new version from the links above.
+More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, a project panel with branch and changes, an import of your threads from the Electron Polaris, and your own font.
 
-## Before you start
+## Install (Linux)
 
-Polaris drives the agent CLIs already on your computer. Install and sign in to at least one:
+Polaris builds from source into one binary, `polaris`. Checked on Arch (CachyOS) with Rust 1.99; any Rust new enough for edition 2024 (1.85 or later) works.
 
-- Claude Code: install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`
-- Codex: install the [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`
-- OpenCode: install [OpenCode](https://opencode.ai), run `opencode auth login`, then turn it on in Settings → Providers
-- Cursor: install the [Cursor CLI](https://cursor.com/cli) and run `agent login`
-- Grok Build: install the [Grok Build CLI](https://x.ai/cli) and run `grok login`
-- Google Antigravity: turn it on in Settings, then use **Install Antigravity** and **Sign in with Google**
+**1. Build tools and libraries**
 
-## What Polaris adds
+| Distro          | Packages                                                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Arch / CachyOS  | `sudo pacman -S --needed rustup base-devel git curl sqlite fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable`                 |
+| Debian / Ubuntu | `sudo apt install build-essential git curl sqlite3 fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
+| Fedora          | `sudo dnf install gcc git curl sqlite fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)           |
 
-- **A dashboard as home.** A greeting, the thread that is waiting on you, first steps, and widgets you can move, resize and remove (recent threads, usage, pull requests, notes, links).
-- **Calm mode.** A quieter look with warm neutrals, fewer words and no decorative motion (Settings → Appearance → Calm, or the command palette).
-- **Workspace.** Docs with a "/" menu and Markdown export, and Excalidraw whiteboards. They are stored in this app on your computer.
-- **Usage.** What each provider costs, tokens over time, how much of each limit is left, and a warning when a quota runs low.
-- **Composer effects.** A beam whose color follows the thinking effort, and real shader flames at the top thinking level. All of it respects Reduce Motion and turns off in Calm mode.
-- **Orbie.** A small bot for the assistant and for each project, with thinking orbs while an agent works.
-- **Make it yours.** Per-theme fonts, your own image or video background, and icons for chats.
-- **Voice input.** Dictate into the composer through [Clide](https://github.com/staraepp/clide_stt) or any OpenAI-compatible transcription server.
-- **Import your history.** Bring in sessions from Claude Code, Codex and OpenCode, and threads from the T3 Code app. Their files are only read, never changed.
-- **Skill studio and Tools hub.** Write agent skills (`SKILL.md`) from templates, and find the extra tools in one place.
+The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
 
-Everything runs on your machine. Polaris talks to the providers you sign in to and, for updates, to its update feed.
-
-## Build from source
-
-You need macOS or Linux, [Node.js 24.13.1](./.nvmrc) and [pnpm](https://pnpm.io) 11.
+**2. Build and install**
 
 ```sh
-pnpm install
-node scripts/polaris-dev.mjs start    # isolated dev stack in a temporary home; prints the pairing URL
-node scripts/polaris-dev.mjs stop <pgid>
+git clone https://github.com/arcthurr/polaris-rust polaris
+cd polaris/rust
+cargo install --path polaris-app --locked   # writes ~/.cargo/bin/polaris
+polaris                                     # or: polaris /path/to/repo
 ```
 
-The dev stack keeps its state in a temporary folder, so it never touches an installed Polaris or T3 Code. Open the printed `pairingUrl` once in your browser.
+The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`. To update, pull and run the same `cargo install` line again.
 
-Checks, with the repository's own tools in `node_modules/.bin`:
+**3. Agents**
+
+Install and sign in to at least one agent in a terminal first. Settings → Providers shows what Polaris found.
+
+- Claude Code: install [Claude Code](https://claude.com/claude-code), then `claude auth login`
+- Codex: install the [Codex CLI](https://developers.openai.com/codex/cli), then `codex login`
+
+Optional extras (`git`, `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with an app-menu entry, where data lives and how to uninstall.
+
+## Run from a checkout
 
 ```sh
-node_modules/.bin/vp fmt
-node_modules/.bin/vp lint
-cd apps/web && ../../node_modules/.bin/vp test run
+cd rust
+cargo run -p polaris-app --release
+cargo test
 ```
 
-Packaging the desktop app (needs Rust 1.95):
+## Security and privacy
 
-```sh
-# macOS Apple Silicon: writes release/Polaris-<version>-arm64.dmg
-RUSTUP_TOOLCHAIN=1.95.0 node_modules/.bin/vp run dist:desktop:dmg:arm64
+- Everything runs on your machine. State is one file, `~/.polaris/rust-state.json` (override with `POLARIS_HOME`), readable only by you.
+- The only network call Polaris makes itself is the read-only Claude usage request to `api.anthropic.com`, using the token Claude Code already stored. It goes to curl over stdin, never on a command line. Your agents talk to their own providers.
+- Prompts go to the agent over stdin, never as command-line arguments.
+- Links in agent output open only if they are `http`, `https` or `mailto`.
+- Cloning refuses option-like input and blocks command-running git transports.
+- Discord Rich Presence is local only and can hide project and file names (Settings → Integrations).
+- The access picker matters: _Full access_ runs the agent without permission prompts. Use it on projects you trust. Isolated runs are switched off for now.
 
-# Windows x64, cross-built on a Mac (needs cargo-xwin): writes release/Polaris-<version>-x64.exe
-XWIN_ACCEPT_LICENSE=1 RUSTUP_TOOLCHAIN=1.95.0 node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64
-```
-
-Set `POLARIS_UPDATE_FEED=off` to build without the private update feed.
+Found a vulnerability? Please open a private security advisory on GitHub rather than a public issue.
 
 ## Repository map
 
-| Path           | What lives there                                                      |
-| -------------- | --------------------------------------------------------------------- |
-| `apps/web`     | The React app (most Polaris features are in `apps/web/src/polaris/`)  |
-| `apps/server`  | The local server that runs the agents (Effect, SQLite)                |
-| `apps/desktop` | The Electron shell, packaging and updates                             |
-| `packages/`    | Shared contracts, client runtime and helpers                          |
-| `infra/`       | The update server's configuration                                     |
-| `docs/`        | Upstream's user and internals docs, still mostly accurate for Polaris |
-| `AGENTS.md`    | How to work on this repository (for people and coding agents)         |
+| Path                | What lives there                                                              |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `rust/polaris-app`  | The native UI (Iced 0.14)                                                     |
+| `rust/polaris-core` | No UI: state, providers (Claude, Codex), usage, Discord, import               |
+| `apps/`, `packages/` | The original TypeScript/Electron Polaris, kept for reference and for importing |
+| `docs/`             | Screenshots and upstream's user and internals docs                            |
+| `AGENTS.md`         | How to work on this repository (for people and coding agents)                 |
 
-Internal package names (`@t3tools/*`, the `t3` server) are kept from upstream on purpose.
+## Credits
+
+- **[T3 Code](https://github.com/pingdotgg/t3code)** by T3 Tools Inc. (MIT): the project Polaris is forked from.
+- **[Iced](https://github.com/iced-rs/iced)** (MIT): the Rust GUI toolkit.
+- **[Claude Code](https://claude.com/claude-code)** by Anthropic and **[Codex](https://github.com/openai/codex)** by OpenAI: the agents Polaris drives.
+- **bot-avatars** by Jakub Antalik (MIT): Orbie and the project bots.
+- **[claude-rpc](https://github.com/rar-file/claude-rpc)** (MIT): the idea and the Discord application behind Rich Presence.
+- **[Lucide](https://lucide.dev)** (ISC): icons.
+- **border-beam** (MIT): the origin of the composer beam. See `apps/web/src/polaris/vendor/border-beam/NOTICE.md`.
 
 ## Contributing
 
-Polaris is a personal project shared in the open. Issues and small pull requests are welcome; read [AGENTS.md](./AGENTS.md) first for the conventions and checks. For bugs in T3 Code itself, please go to [upstream](https://github.com/pingdotgg/t3code).
+Polaris is a personal project shared in the open. Issues and small pull requests are welcome; read [AGENTS.md](./AGENTS.md) first. For bugs in T3 Code itself, go to [upstream](https://github.com/pingdotgg/t3code).
 
 ## License
 
-[MIT](./LICENSE). Copyright T3 Tools Inc. for T3 Code, and staraepp for the Polaris changes. Third-party notices for bundled code are kept next to that code (for example `apps/web/src/polaris/vendor/border-beam/NOTICE.md`).
+[MIT](./LICENSE). Copyright T3 Tools Inc. for T3 Code, and staraepp for the Polaris changes. Third-party notices for bundled code are kept next to that code.
