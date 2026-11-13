@@ -64,6 +64,8 @@ fn yes() -> bool {
 pub enum Message {
     User {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::attachment::Attachment>,
     },
     Assistant {
         text: String,

@@ -250,6 +250,17 @@ pub enum Msg {
     FreshStart(Fresh),
     PickFont,
     FontPicked(Option<PathBuf>),
+    PickAttachments,
+    /// Files chosen or dropped; they are copied into the attachment store.
+    AttachPaths(Vec<PathBuf>),
+    Attached(Vec<Result<polaris_core::attachment::Attachment, String>>),
+    RemoveAttachment(usize),
+    /// A file is being dragged over the window.
+    DropHover(bool),
+    /// Ctrl+V in the composer: files or an image on the clipboard attach, text pastes.
+    Paste,
+    Pasted(Result<Vec<polaris_core::attachment::Attachment>, String>),
+    PasteText(Option<String>),
     ResetFont,
     SetFont(String),
     FontLoaded(Result<(), String>),
@@ -319,6 +330,26 @@ async fn pick_font() -> Option<PathBuf> {
     None
 }
 
+/// Native multi-file dialog through whatever the desktop provides (no extra crate).
+async fn pick_files() -> Vec<PathBuf> {
+    use tokio::process::Command;
+    let candidates: [(&str, &[&str]); 2] = [
+        ("kdialog", &["--getopenfilename", ".", "--multiple", "--separate-output"]),
+        ("zenity", &["--file-selection", "--multiple", "--separator=\n"]),
+    ];
+    for (bin, args) in candidates {
+        if let Ok(out) = Command::new(bin).args(args).output().await {
+            if out.status.success() {
+                return String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+            }
+            if out.status.code() == Some(1) {
+                return vec![];
+            }
+        }
+    }
+    vec![]
+}
+
 /// Native folder dialog through whatever the desktop provides (no extra crate).
 async fn pick_folder() -> Option<PathBuf> {
     use tokio::process::Command;
@@ -349,6 +380,9 @@ pub struct App {
     pub path_input: String,
     pub show_hidden: bool,
     pub editor: text_editor::Content,
+    /// Files waiting to go with the next prompt.
+    pub attachments: Vec<polaris_core::attachment::Attachment>,
+    pub drop_hover: bool,
     pub menu: Option<ProjectMenu>,
     pub cursor: Point,
     pub window: iced::Size,
@@ -426,6 +460,8 @@ impl App {
             path_input: String::new(),
             show_hidden: false,
             editor: text_editor::Content::new(),
+            attachments: vec![],
+            drop_hover: false,
             menu: None,
             cursor: Point::ORIGIN,
             window: iced::Size::new(1280.0, 820.0),
@@ -594,6 +630,9 @@ impl App {
                 {
                     c.as_str().parse::<usize>().ok().filter(|n| (1..=9).contains(n)).map(|n| Msg::QuickModel(n - 1))
                 }
+                event::Event::Window(iced::window::Event::FileDropped(path)) => Some(Msg::AttachPaths(vec![path])),
+                event::Event::Window(iced::window::Event::FileHovered(_)) => Some(Msg::DropHover(true)),
+                event::Event::Window(iced::window::Event::FilesHoveredLeft) => Some(Msg::DropHover(false)),
                 _ => None,
             }),
             iced::time::every(std::time::Duration::from_secs(5)).map(|_| Msg::Tick),
@@ -1098,6 +1137,58 @@ impl App {
             Msg::FreshOpen => self.fresh_open = true,
             Msg::FreshClose => self.fresh_open = false,
             Msg::FreshStart(mode) => return self.fresh_start(mode),
+            Msg::PickAttachments => {
+                let path = std::env::var("PATH").unwrap_or_default();
+                if ["kdialog", "zenity"].iter().all(|b| polaris_core::sandbox::find_in_path(b, &path).is_none()) {
+                    self.notice = Some("No file dialog found. Install zenity or kdialog, or drop files onto the window.".into());
+                    return Task::none();
+                }
+                return Task::perform(pick_files(), Msg::AttachPaths);
+            }
+            Msg::DropHover(on) => self.drop_hover = on,
+            Msg::Paste => {
+                return Task::perform(
+                    async { polaris_core::attachment::from_clipboard().await.map_err(|e| format!("{e:#}")) },
+                    Msg::Pasted,
+                );
+            }
+            Msg::Pasted(Ok(found)) if found.is_empty() => return iced::clipboard::read().map(Msg::PasteText),
+            Msg::Pasted(Ok(found)) => self.attachments.extend(found),
+            Msg::Pasted(Err(e)) => self.notice = Some(e),
+            Msg::PasteText(text) => {
+                if let Some(s) = text.filter(|s| !s.is_empty()) {
+                    self.editor.perform(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(s))));
+                }
+            }
+            Msg::AttachPaths(paths) => {
+                self.drop_hover = false;
+                if paths.is_empty() || self.active_thread.is_none() || self.page != Page::Chat {
+                    return Task::none();
+                }
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            paths.iter().map(|p| polaris_core::attachment::import(p).map_err(|e| format!("{e:#}"))).collect()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Msg::Attached,
+                );
+            }
+            Msg::Attached(results) => {
+                for r in results {
+                    match r {
+                        Ok(a) => self.attachments.push(a),
+                        Err(e) => self.notice = Some(e),
+                    }
+                }
+            }
+            Msg::RemoveAttachment(i) => {
+                if i < self.attachments.len() {
+                    self.attachments.remove(i);
+                }
+            }
             Msg::PickFont => return Task::perform(pick_font(), Msg::FontPicked),
             Msg::FontPicked(None) => {}
             Msg::FontPicked(Some(path)) => match polaris_core::font::install(&path) {
@@ -1202,7 +1293,7 @@ impl App {
     fn send(&mut self) -> Task<Msg> {
         let prompt = self.editor.text().trim().to_owned();
         let Some(thread_id) = self.active_thread.clone() else { return Task::none() };
-        if prompt.is_empty() || self.running.contains_key(&thread_id) {
+        if (prompt.is_empty() && self.attachments.is_empty()) || self.running.contains_key(&thread_id) {
             return Task::none();
         }
         let Some(thread) = self.thread(&thread_id).cloned() else { return Task::none() };
@@ -1210,6 +1301,7 @@ impl App {
 
         self.markdown_for(&thread_id);
         self.editor = text_editor::Content::new();
+        let attachments = std::mem::take(&mut self.attachments);
         // Compressed context from the chat this one replaced goes ahead of the first prompt, once.
         let seed = self.store.thread_mut(&thread_id).and_then(|t| t.seed.take());
         let sent = match &seed {
@@ -1218,9 +1310,9 @@ impl App {
         };
         if let Some(t) = self.store.thread_mut(&thread_id) {
             if t.messages.is_empty() {
-                t.title = provider_title(&prompt);
+                t.title = if prompt.is_empty() { attachments.first().map(|a| a.name.clone()).unwrap_or_default() } else { provider_title(&prompt) };
             }
-            t.messages.push(Message::User { text: prompt.clone() });
+            t.messages.push(Message::User { text: prompt.clone(), attachments: attachments.clone() });
             t.updated_at = now_secs();
         }
         self.md.entry(thread_id.clone()).or_default().push(None);
@@ -1230,6 +1322,7 @@ impl App {
             provider: thread.provider,
             project_dir: project.path.clone(),
             prompt: sent,
+            attachments,
             session_id: thread.session_id.clone(),
             model: thread.model.clone(),
             effort: thread.effort.clone(),

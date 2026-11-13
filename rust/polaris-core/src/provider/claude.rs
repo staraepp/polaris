@@ -32,7 +32,34 @@ pub fn args(req: &TurnRequest) -> Vec<OsString> {
     if let Some(s) = &req.session_id {
         a.extend(["--resume".into(), s.into()]);
     }
+    if !req.attachments.is_empty() {
+        // The copies live outside the project; let the agent read them.
+        a.extend(["--add-dir".into(), crate::attachment::dir().into()]);
+    }
+    if req.attachments.iter().any(|x| x.inline_image()) {
+        a.extend(["--input-format".into(), "stream-json".into()]);
+    }
     a
+}
+
+/// The first user message in `--input-format stream-json`: images, then the text.
+pub fn user_message(text: &str, attachments: &[crate::attachment::Attachment]) -> Result<String> {
+    let mut content: Vec<Value> = vec![];
+    for a in attachments.iter().filter(|a| a.inline_image()) {
+        content.push(serde_json::json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": a.mime, "data": a.base64()?},
+        }));
+    }
+    content.push(serde_json::json!({"type": "text", "text": text}));
+    let mut line = serde_json::json!({
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": null,
+    })
+    .to_string();
+    line.push('\n');
+    Ok(line)
 }
 
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
@@ -50,10 +77,20 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
     // keyword level (ultrathink, ultracode) is a word at its start.
     let keyword = req.effort.as_deref().and_then(|l| crate::catalog::effort_args(req.provider, l).1);
     let mut stdin = child.stdin.take().unwrap();
-    if let Some(k) = keyword {
-        stdin.write_all(format!("{k}\n\n").as_bytes()).await?;
+    // Every attachment is named by path (the agent can open it); images also go inline.
+    let prompt = crate::attachment::prompt_with_paths(&req.prompt, &req.attachments);
+    if req.attachments.iter().any(|a| a.inline_image()) {
+        let text = match keyword {
+            Some(k) => format!("{k}\n\n{prompt}"),
+            None => prompt,
+        };
+        stdin.write_all(user_message(&text, &req.attachments)?.as_bytes()).await?;
+    } else {
+        if let Some(k) = keyword {
+            stdin.write_all(format!("{k}\n\n").as_bytes()).await?;
+        }
+        stdin.write_all(prompt.as_bytes()).await?;
     }
-    stdin.write_all(req.prompt.as_bytes()).await?;
     drop(stdin);
 
     let mut stderr = child.stderr.take().unwrap();

@@ -21,7 +21,7 @@ pub fn compact(thread: &Thread) -> String {
     let mut files: Vec<String> = vec![];
     for m in &thread.messages {
         match m {
-            Message::User { text } => asks.push((clip(text, 300), String::new())),
+            Message::User { text, .. } => asks.push((clip(text, 300), String::new())),
             Message::Assistant { text } => {
                 if let Some(last) = asks.last_mut() {
                     last.1 = clip(text, 500); // the last reply of a request wins
@@ -76,7 +76,7 @@ mod tests {
             updated_at: 0,
             seed: None,
         };
-        t.messages.push(Message::User { text: "fix\nthe bug".into() });
+        t.messages.push(Message::User { text: "fix\nthe bug".into(), attachments: vec![] });
         t.messages.push(Message::Assistant { text: "first".into() });
         t.messages.push(Message::Assistant { text: "done".into() });
         t.messages.push(Message::Changes { files: vec![FileChange { path: "a.rs".into(), added: 1, removed: 0 }] });

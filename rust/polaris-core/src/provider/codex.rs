@@ -71,16 +71,21 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
             Some(2) => {
                 let id = msg["result"]["thread"]["id"].as_str().context("codex returned no thread id")?;
                 let _ = tx.send(AgentEvent::Session(id.to_owned()));
+                // Each attachment is named by path; images also go inline as data URLs.
+                let prompt = crate::attachment::prompt_with_paths(&req.prompt, &req.attachments);
                 let mut turn = json!({
                     "threadId": id,
-                    "input":[{"type":"text","text":req.prompt,"text_elements":[]}],
+                    "input":[{"type":"text","text":prompt,"text_elements":[]}],
                 });
+                for a in req.attachments.iter().filter(|a| a.inline_image()) {
+                    turn["input"].as_array_mut().unwrap().push(json!({"type":"image","url":a.data_url()?}));
+                }
                 let level = req.effort.as_deref().unwrap_or(crate::catalog::DEFAULT_LEVEL);
                 if let (Some(e), _) = crate::catalog::effort_args(req.provider, level) {
                     turn["effort"] = json!(e);
                 }
                 if let (_, Some(k)) = crate::catalog::effort_args(req.provider, level) {
-                    turn["input"][0]["text"] = json!(format!("{k}\n\n{}", req.prompt));
+                    turn["input"][0]["text"] = json!(format!("{k}\n\n{prompt}"));
                 }
                 send(&mut stdin, json!({"id":3,"method":"turn/start","params":turn})).await?;
             }

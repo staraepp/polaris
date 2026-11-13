@@ -15,6 +15,24 @@ mod theme;
 mod uifont;
 mod view;
 
+/// winit 0.30 cannot receive dropped files on Wayland (only on X11), so on a
+/// Wayland session the window runs through XWayland. `POLARIS_WAYLAND=1` keeps native Wayland.
+fn prefer_x11_for_file_drops() {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let has_x11 = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
+    if wayland && has_x11 && std::env::var_os("POLARIS_WAYLAND").is_none() {
+        // SAFETY: called first in main, before any other thread exists.
+        unsafe {
+            // Kept for `wl-paste`, which reads the clipboard for pasted files and images.
+            if let Some(d) = std::env::var_os("WAYLAND_DISPLAY") {
+                std::env::set_var("POLARIS_WAYLAND_DISPLAY", d);
+            }
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+    }
+}
+
 fn main() -> iced::Result {
+    prefer_x11_for_file_drops();
     app::run()
 }
