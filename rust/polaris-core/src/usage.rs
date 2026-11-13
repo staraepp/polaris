@@ -44,13 +44,19 @@ pub async fn fetch() -> Result<Usage> {
             bail!("The Claude sign-in has expired. Run Claude Code once to refresh it.");
         }
     }
+    // The token goes into a curl config file on stdin: a quote, backslash or
+    // line break in it would end the header and add options of its own.
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\') {
+        bail!("Claude Code's sign-in token looks malformed. Sign in again.");
+    }
     let plan = oauth["subscriptionType"].as_str().map(str::to_owned);
 
     let config = format!(
         "header = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\nheader = \"Accept: application/json\"\n"
     );
     let mut child = Command::new("curl")
-        .args(["-sS", "-m", "15", "--config", "-", "-w", "\n%{http_code}", "https://api.anthropic.com/api/oauth/usage"])
+        // `-q` first: ignore ~/.curlrc. `--proto =https`: never follow a redirect to another scheme.
+        .args(["-q", "-sS", "-m", "15", "--proto", "=https", "--config", "-", "-w", "\n%{http_code}", "https://api.anthropic.com/api/oauth/usage"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

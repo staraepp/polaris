@@ -911,6 +911,8 @@ impl App {
             }
             Msg::TogglePathInput => self.path_open = !self.path_open,
             Msg::OpenPath(p) => {
+                // A path starting with "-" must not be read as an option.
+                let p = if p.to_string_lossy().starts_with('-') { PathBuf::from(".").join(p) } else { p };
                 let _ = std::process::Command::new("xdg-open").arg(p).spawn();
             }
             Msg::OpenSettings => {
@@ -1056,7 +1058,15 @@ impl App {
                 }
             }
             Msg::LinkClicked(uri) => {
-                let _ = std::process::Command::new("xdg-open").arg(uri.as_str()).spawn();
+                // Links come from model output: open web and mail links only, never
+                // file:// or app-specific schemes that could launch other programs.
+                let u = uri.as_str();
+                let lower = u.to_ascii_lowercase();
+                if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+                    let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+                } else {
+                    self.notice = Some("Polaris only opens http, https and mailto links.".into());
+                }
             }
             Msg::WindowResized(size) => self.window = size,
             Msg::DeleteThread(id) => {

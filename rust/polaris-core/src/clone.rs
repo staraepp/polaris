@@ -49,10 +49,16 @@ pub fn clone_url(host: Host, input: &str) -> Result<String> {
     if input.is_empty() {
         bail!("Enter a repository");
     }
+    // A leading dash would be read by `git clone` as an option (for example
+    // `--upload-pack=<command>`), and whitespace or control characters never
+    // belong in a clone URL.
+    if input.starts_with('-') || input.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("That is not a valid repository");
+    }
     if looks_like_url(input) {
         return Ok(input.to_owned());
     }
-    let valid = input.split('/').count() >= 2 && !input.contains(' ');
+    let valid = input.split('/').count() >= 2;
     let base = match host {
         Host::GitHub => "https://github.com/",
         Host::GitLab => "https://gitlab.com/",
@@ -84,12 +90,18 @@ pub fn expand_home(p: &str) -> PathBuf {
 pub async fn clone_repo(host: Host, input: &str, parent: &Path) -> Result<PathBuf> {
     let url = clone_url(host, input)?;
     std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
-    let dest = parent.join(dir_name(&url));
+    let name = dir_name(&url);
+    if name.is_empty() || name == "." || name == ".." {
+        bail!("Cannot tell a folder name from that URL");
+    }
+    let dest = parent.join(name);
     if dest.exists() && std::fs::read_dir(&dest).map(|mut d| d.next().is_some()).unwrap_or(false) {
         bail!("{} already exists and is not empty", dest.display());
     }
     let mut cmd = tokio::process::Command::new("git");
-    cmd.arg("clone").arg(&url).arg(&dest).env("GIT_TERMINAL_PROMPT", "0").stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    // `--` ends option parsing; the protocol allowlist blocks `ext::` (runs a
+    // command) and other transports a pasted URL could use.
+    cmd.arg("clone").arg("--").arg(&url).arg(&dest).env("GIT_TERMINAL_PROMPT", "0").env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file").stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     let out = cmd.output().await.context("git is not installed")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -129,5 +141,15 @@ mod tests {
         assert!(clone_url(Host::Forgejo, "o/r").is_err());
         assert_eq!(dir_name("https://github.com/a/b.git"), "b");
         assert_eq!(dir_name("git@host:o/r.git"), "r");
+    }
+
+    #[test]
+    fn refuses_option_injection_and_odd_input() {
+        assert!(clone_url(Host::Url, "--upload-pack=touch /tmp/x://").is_err());
+        assert!(clone_url(Host::Url, "-c core.sshCommand=x://y").is_err());
+        assert!(clone_url(Host::GitHub, "--config=a/b").is_err());
+        assert!(clone_url(Host::Url, "https://host/a b").is_err());
+        assert!(clone_url(Host::Url, "https://host/a\nb").is_err());
+        assert!(clone_url(Host::GitHub, "a/b").is_ok());
     }
 }

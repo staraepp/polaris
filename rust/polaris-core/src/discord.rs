@@ -255,6 +255,10 @@ fn pause_until(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn is_symlink(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
 /// Keep claude-rpc snoozed for another lease; `false` when a user pause outlasts ours.
 fn hold_claude_rpc(path: &Path) -> bool {
     let now = now_ms();
@@ -266,6 +270,14 @@ fn hold_claude_rpc(path: &Path) -> bool {
             // Only step in when claude-rpc is installed and has made its state dir.
             return false;
         }
+        // The folder is in the shared temp dir: never write through a symlink
+        // another user may have planted there.
+        if is_symlink(dir) {
+            return false;
+        }
+    }
+    if is_symlink(path) {
+        return false;
     }
     let _ = std::fs::write(path, json!({"until": now + PAUSE_LEASE_MS}).to_string());
     true
