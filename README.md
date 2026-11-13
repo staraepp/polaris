@@ -43,14 +43,28 @@ polaris                                     # or: polaris /path/to/repo
 
 The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`. To update, pull and run the same `cargo install` line again.
 
-**3. Agents**
+**3. Add it to your app menu (optional)**
+
+This makes Polaris start like any other desktop app. It works in bash, zsh and fish, and uses its own file name so it does not replace an older Polaris entry:
+
+```sh
+mkdir -p ~/.local/share/applications
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Polaris (Rust)' 'Comment=Coding agents in one native window' "Exec=$HOME/.cargo/bin/polaris %U" 'Terminal=false' 'Categories=Development;' > ~/.local/share/applications/polaris-rust.desktop
+update-desktop-database ~/.local/share/applications 2>/dev/null
+```
+
+"Polaris (Rust)" now shows up in your launcher. It always starts the newest build, so updating needs no change here. To remove it, delete `~/.local/share/applications/polaris-rust.desktop`.
+
+If typing `polaris` in a terminal starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins. Use `~/.cargo/bin/polaris`, or rely on the menu entry, which uses the full path.
+
+**4. Agents**
 
 Install and sign in to at least one agent in a terminal first. Settings → Providers shows what Polaris found.
 
 - Claude Code: install [Claude Code](https://claude.com/claude-code), then `claude auth login`
 - Codex: install the [Codex CLI](https://developers.openai.com/codex/cli), then `codex login`
 
-Optional extras (`git`, `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with an app-menu entry, where data lives and how to uninstall.
+Optional extras (`git`, `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with where data lives and how to uninstall.
 
 ## Run from a checkout
 
