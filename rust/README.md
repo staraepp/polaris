@@ -28,18 +28,15 @@ The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`.
 
 **3. Optional: an entry in the app menu**
 
+This works in bash, zsh and fish. The file has its own name (`polaris-rust.desktop`) so it does not replace an older Polaris entry.
+
 ```sh
 mkdir -p ~/.local/share/applications
-cat > ~/.local/share/applications/polaris.desktop <<DESKTOP
-[Desktop Entry]
-Type=Application
-Name=Polaris
-Comment=Coding agents in one native window
-Exec=$HOME/.cargo/bin/polaris
-Terminal=false
-Categories=Development;
-DESKTOP
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Polaris (Rust)' 'Comment=Coding agents in one native window' "Exec=$HOME/.cargo/bin/polaris %U" 'Terminal=false' 'Categories=Development;' > ~/.local/share/applications/polaris-rust.desktop
+update-desktop-database ~/.local/share/applications 2>/dev/null
 ```
+
+If you installed with `--root`, change the `Exec=` path to match. If typing `polaris` starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins, and the menu entry above is not affected because it uses the full path.
 
 **4. Tools Polaris calls (install the ones you need)**
 
@@ -57,7 +54,7 @@ DESKTOP
 
 **Where things live:** state is `~/.polaris/rust-state.json` and uploaded fonts are in `~/.polaris/fonts/` (override with `POLARIS_HOME`). On first launch, if `~/.polaris/userdata/statev2.sqlite` from the Electron Polaris exists, its projects and threads are imported; you can run the import again from the home page or Settings → Storage.
 
-**Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris.desktop` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
+**Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris-rust.desktop` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
 
 ## Run from a checkout
 
