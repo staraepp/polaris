@@ -24,11 +24,11 @@ Polaris builds from source into one binary, `polaris`. Checked on Arch (CachyOS)
 
 **1. Build tools and libraries**
 
-| Distro          | Packages                                                                                                                                                   |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Arch / CachyOS  | `sudo pacman -S --needed rustup base-devel git curl sqlite fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable`                 |
+| Distro          | Packages                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Arch / CachyOS  | `sudo pacman -S --needed rustup base-devel git curl sqlite fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable`                         |
 | Debian / Ubuntu | `sudo apt install build-essential git curl sqlite3 fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
-| Fedora          | `sudo dnf install gcc git curl sqlite fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)           |
+| Fedora          | `sudo dnf install gcc git curl sqlite fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)                    |
 
 The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
 
@@ -81,13 +81,13 @@ Found a vulnerability? Please open a private security advisory on GitHub rather 
 
 ## Repository map
 
-| Path                | What lives there                                                              |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `rust/polaris-app`  | The native UI (Iced 0.14)                                                     |
-| `rust/polaris-core` | No UI: state, providers (Claude, Codex, OpenCode), usage, Discord, import               |
+| Path                 | What lives there                                                               |
+| -------------------- | ------------------------------------------------------------------------------ |
+| `rust/polaris-app`   | The native UI (Iced 0.14)                                                      |
+| `rust/polaris-core`  | No UI: state, providers (Claude, Codex, OpenCode), usage, Discord, import      |
 | `apps/`, `packages/` | The original TypeScript/Electron Polaris, kept for reference and for importing |
-| `docs/`             | Screenshots and upstream's user and internals docs                            |
-| `AGENTS.md`         | How to work on this repository (for people and coding agents)                 |
+| `docs/`              | Screenshots and upstream's user and internals docs                             |
+| `AGENTS.md`          | How to work on this repository (for people and coding agents)                  |
 
 ## Credits
 
