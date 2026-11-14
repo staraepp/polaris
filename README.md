@@ -43,19 +43,11 @@ polaris                                     # or: polaris /path/to/repo
 
 The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`. To update, pull and run the same `cargo install` line again.
 
-**3. Add it to your app menu (optional)**
+**3. App menu and taskbar (automatic)**
 
-This makes Polaris start like any other desktop app. It works in bash, zsh and fish, and uses its own file name so it does not replace an older Polaris entry:
+The first time you start `polaris`, it adds itself to your app menu (`~/.local/share/applications/polaris-rust.desktop`) with its icon, and the window carries the same app id (`polaris-rust`), so the launcher, the taskbar and the task manager show it as "Polaris" with its icon. No extra command is needed. After a move or update it rewrites the entry to point at the current binary. Set `POLARIS_NO_DESKTOP_ENTRY=1` to turn this off; builds run from a `target/` folder are skipped.
 
-```sh
-mkdir -p ~/.local/share/applications
-printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Polaris (Rust)' 'Comment=Coding agents in one native window' "Exec=$HOME/.cargo/bin/polaris %U" 'Terminal=false' 'Categories=Development;' > ~/.local/share/applications/polaris-rust.desktop
-update-desktop-database ~/.local/share/applications 2>/dev/null
-```
-
-"Polaris (Rust)" now shows up in your launcher. It always starts the newest build, so updating needs no change here. To remove it, delete `~/.local/share/applications/polaris-rust.desktop`.
-
-If typing `polaris` in a terminal starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins. Use `~/.cargo/bin/polaris`, or rely on the menu entry, which uses the full path.
+If typing `polaris` in a terminal starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins. Use `~/.cargo/bin/polaris`, or open it from the menu entry.
 
 **4. Agents**
 

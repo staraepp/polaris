@@ -41,9 +41,17 @@ pub fn run() -> iced::Result {
         .title("Polaris")
         .theme(|app: &App| app.tokens().iced_theme())
         .subscription(App::subscription)
-        .window_size((1280.0, 820.0))
-        .decorations(false)
-        .transparent(true)
+        .window(iced::window::Settings {
+            size: iced::Size::new(1280.0, 820.0),
+            decorations: false,
+            transparent: true,
+            icon: crate::desktop_entry::window_icon(),
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: crate::desktop_entry::APP_ID.to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .style(|_, _| iced::theme::Style { background_color: Color::TRANSPARENT, text_color: Color::WHITE })
         .antialiasing(true)
         .run()

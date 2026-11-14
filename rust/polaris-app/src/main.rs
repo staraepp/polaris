@@ -5,6 +5,7 @@ mod beam;
 mod bot;
 mod bot_shapes;
 mod dashboard;
+mod desktop_entry;
 mod fx;
 mod hubs;
 mod icons;
@@ -34,5 +35,6 @@ fn prefer_x11_for_file_drops() {
 
 fn main() -> iced::Result {
     prefer_x11_for_file_drops();
+    desktop_entry::ensure();
     app::run()
 }
