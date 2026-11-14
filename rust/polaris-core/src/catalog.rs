@@ -39,9 +39,14 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// Models OpenCode can run through the providers Polaris already knows, listed even
-/// when OpenCode is not installed (they are locked then). `opencode models` adds the rest.
-const OPENCODE_KNOWN: &str = "anthropic/claude-opus-5-5\nanthropic/claude-sonnet-5-5\nanthropic/claude-fable-5-2\nanthropic/claude-haiku-5-5\nopenai/gpt-6-astra\nopenai/gpt-6.1-sol\nopenai/gpt-6-luna";
+/// OpenCode's own models (OpenCode Zen), listed even when OpenCode is not installed
+/// (they are locked then). `opencode models` adds whatever else this machine has.
+const OPENCODE_KNOWN: &str = "opencode/big-pickle\nopencode/grok-code";
+
+/// Claude and GPT models run through Claude Code and Codex directly, not through OpenCode.
+fn hidden_provider(prov: &str) -> bool {
+    matches!(prov, "anthropic" | "openai")
+}
 
 fn opencode_list(extra: &str) -> Vec<ModelInfo> {
     let both = format!("{OPENCODE_KNOWN}\n{extra}");
@@ -62,7 +67,7 @@ pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
     output
         .lines()
         .map(str::trim)
-        .filter(|l| l.contains('/') && !l.contains(char::is_whitespace) && seen.insert(l.to_owned()))
+        .filter(|l| l.contains('/') && !l.contains(char::is_whitespace) && !hidden_provider(l.split('/').next().unwrap_or("")) && seen.insert(l.to_owned()))
         .map(|l| {
             let (prov, model) = l.split_once('/').unwrap();
             (l.to_owned(), format!("{model} · {prov}"))
@@ -215,14 +220,13 @@ mod tests {
 
     #[test]
     fn parses_opencode_models() {
-        let out = "anthropic/claude-sonnet-4\nopenai/gpt-5\nanthropic/claude-sonnet-4\nINFO something happened\n";
+        let out = "anthropic/claude-sonnet-4\nopenrouter/foo/bar\nopencode/big-pickle\nopenai/gpt-5\nINFO something happened\n";
         let m = parse_opencode_models(out);
-        assert_eq!(m.len(), 2);
+        assert_eq!(m, vec![("openrouter/foo/bar".to_owned(), "foo/bar · openrouter".to_owned()), ("opencode/big-pickle".to_owned(), "big-pickle · opencode".to_owned())]);
         set_opencode_models(out);
         let ids: Vec<_> = models().iter().filter(|m| m.provider == ProviderKind::OpenCode).map(|m| m.id).collect();
-        assert!(ids.contains(&"openai/gpt-5") && ids.contains(&"anthropic/claude-opus-5-5"));
-        assert_eq!(ids.iter().filter(|i| **i == "anthropic/claude-sonnet-4").count(), 1);
-        assert_eq!(m[0], ("anthropic/claude-sonnet-4".into(), "claude-sonnet-4 · anthropic".into()));
+        assert!(ids.contains(&"opencode/grok-code") && ids.contains(&"openrouter/foo/bar"));
+        assert!(!ids.iter().any(|i| i.starts_with("anthropic/") || i.starts_with("openai/")));
     }
 
     #[test]
