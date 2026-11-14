@@ -189,6 +189,7 @@ fn provider_glyph<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
     match p {
         ProviderKind::Claude => text("✳").size(t.s(13.0)).color(Color::from_rgb8(0xd9, 0x77, 0x57)).into(),
         ProviderKind::Codex => text("◎").size(t.s(13.0)).color(t.muted_foreground).into(),
+        ProviderKind::OpenCode => text("▣").size(t.s(13.0)).color(t.muted_foreground).into(),
     }
 }
 

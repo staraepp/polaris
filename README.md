@@ -1,6 +1,6 @@
 # Polaris
 
-A native Linux home for your coding agents. Polaris runs **Claude Code** and **Codex** side by side with your own subscriptions, in one fast window written in Rust: no Electron, no webview, no Node.
+A native Linux home for your coding agents. Polaris runs **Claude Code**, **Codex** and **OpenCode** side by side with your own subscriptions, in one fast window written in Rust: no Electron, no webview, no Node.
 
 ![Polaris dashboard](docs/screenshots/dashboard.webp)
 
@@ -55,6 +55,7 @@ Install and sign in to at least one agent in a terminal first. Settings → Prov
 
 - Claude Code: install [Claude Code](https://claude.com/claude-code), then `claude auth login`
 - Codex: install the [Codex CLI](https://developers.openai.com/codex/cli), then `codex login`
+- OpenCode: install [OpenCode](https://opencode.ai), then `opencode auth login`
 
 Optional extras (`git`, `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with where data lives and how to uninstall.
 
@@ -83,7 +84,7 @@ Found a vulnerability? Please open a private security advisory on GitHub rather 
 | Path                | What lives there                                                              |
 | ------------------- | ----------------------------------------------------------------------------- |
 | `rust/polaris-app`  | The native UI (Iced 0.14)                                                     |
-| `rust/polaris-core` | No UI: state, providers (Claude, Codex), usage, Discord, import               |
+| `rust/polaris-core` | No UI: state, providers (Claude, Codex, OpenCode), usage, Discord, import               |
 | `apps/`, `packages/` | The original TypeScript/Electron Polaris, kept for reference and for importing |
 | `docs/`             | Screenshots and upstream's user and internals docs                            |
 | `AGENTS.md`         | How to work on this repository (for people and coding agents)                 |

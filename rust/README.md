@@ -62,13 +62,14 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 ## Layout
 
-- `polaris-core`: no UI. `model`/`store` (projects, threads, messages), `provider/{claude,codex}` (drivers → `AgentEvent`), `sandbox` (bubblewrap).
+- `polaris-core`: no UI. `model`/`store` (projects, threads, messages), `provider/{claude,codex,opencode}` (drivers → `AgentEvent`), `sandbox` (bubblewrap).
 - `polaris-app`: Iced 0.14 UI. `theme.rs` holds the design tokens copied from `apps/web/src/index.css` (oklch converted at startup), `app.rs` state and updates, `view.rs` drawing.
 
 ## Providers
 
 - **Claude Code**: `claude -p --output-format stream-json --include-partial-messages`, prompt over stdin, one process per turn, continued with `--resume <session>`.
 - **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; **not yet run against a real Codex** (not installed on the dev machine). Approvals are off (`approvalPolicy: never`).
+- **OpenCode**: `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Written from OpenCode's documented event format; **not yet run against a real OpenCode** (not installed on the dev machine). OpenCode has no per-turn access modes here, so the Access picker does not restrict it (use the project sandbox).
 
 ## Project menu (right-click a project)
 

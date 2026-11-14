@@ -46,6 +46,7 @@ pub fn list(home: &Path, projects: &[PathBuf]) -> Vec<Skill> {
     let mut out = vec![];
     scan(&home.join(".claude/skills"), &mut out);
     scan(&home.join(".codex/skills"), &mut out);
+    scan(&home.join(".config/opencode/skills"), &mut out);
     for p in projects {
         scan(&p.join(".claude/skills"), &mut out);
     }

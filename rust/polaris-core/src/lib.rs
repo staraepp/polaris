@@ -1,7 +1,7 @@
 //! Polaris core: everything except pixels.
 //!
 //! - [`model`] / [`store`]: projects, threads and messages, saved as JSON.
-//! - [`provider`]: drivers that run Claude Code and Codex and turn their
+//! - [`provider`]: drivers that run Claude Code, Codex and OpenCode and turn their
 //!   protocols into [`provider::AgentEvent`]s.
 //! - [`sandbox`]: runs an agent inside a bubblewrap container so it can only
 //!   touch the project folder.

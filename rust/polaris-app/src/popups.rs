@@ -24,6 +24,7 @@ pub fn provider_mark<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
     match p {
         ProviderKind::Claude => text("✳").size(t.s(14.0)).color(Color::from_rgb8(0xd9, 0x77, 0x57)).into(),
         ProviderKind::Codex => text("◎").size(t.s(14.0)).color(t.foreground).into(),
+        ProviderKind::OpenCode => text("▣").size(t.s(14.0)).color(t.foreground).into(),
     }
 }
 
@@ -143,6 +144,7 @@ impl App {
         };
         let rail = column![
             rail_btn(icon("star", t.s(15.0), t.foreground).into(), Rail::Starred),
+            rail_btn(provider_mark(t, ProviderKind::OpenCode), Rail::OpenCode),
             rail_btn(provider_mark(t, ProviderKind::Codex), Rail::Codex),
             rail_btn(provider_mark(t, ProviderKind::Claude), Rail::Claude),
         ]
@@ -178,6 +180,7 @@ impl App {
             let in_rail = match self.rail {
                 Rail::Starred => fav.iter().any(|f| f == m.id),
                 Rail::Codex => m.provider == ProviderKind::Codex,
+                Rail::OpenCode => m.provider == ProviderKind::OpenCode,
                 Rail::Claude => m.provider == ProviderKind::Claude,
             };
             let hit = if q.is_empty() { in_rail } else { m.name.to_lowercase().contains(&q) };
@@ -257,8 +260,8 @@ impl App {
         if let Some(e) = &self.usage_error {
             col = col.push(text(e.clone()).size(t.s(12.0)).color(t.error));
         }
-        if thread.provider == ProviderKind::Codex {
-            col = col.push(text("Codex usage is not shown yet.").size(t.s(11.0)).color(t.muted_foreground));
+        if thread.provider != ProviderKind::Claude {
+            col = col.push(text("Usage is not shown for this provider yet.").size(t.s(11.0)).color(t.muted_foreground));
         }
         col.into()
     }
