@@ -39,6 +39,8 @@ fn args(req: &TurnRequest) -> Vec<std::ffi::OsString> {
 
 fn variant(level: &str) -> Option<&'static str> {
     match level {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
         "high" | "ultrathink" => Some("high"),
         "xhigh" | "max" | "ultracode" => Some("max"),
         _ => None,
@@ -50,6 +52,7 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
         .context("`opencode` was not found on PATH. Install OpenCode first.")?;
     let mut cmd = crate::sandbox::command(&program, &args(req), &req.project_dir, req.sandbox)?;
     let mut child = cmd
+        .env("OPENCODE_CONFIG_CONTENT", req.access.opencode_permission().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -171,7 +174,7 @@ mod tests {
 
     #[test]
     fn variants() {
-        assert_eq!(variant("medium"), None);
+        assert_eq!(variant("medium"), Some("medium"));
         assert_eq!(variant("max"), Some("max"));
     }
 }

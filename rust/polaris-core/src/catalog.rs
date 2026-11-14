@@ -39,13 +39,21 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// Stores the output of `opencode models` (one `provider/model` per line) as OpenCode's models.
-pub fn set_opencode_models(output: &str) {
-    let list = parse_opencode_models(output)
+/// Models OpenCode can run through the providers Polaris already knows, listed even
+/// when OpenCode is not installed (they are locked then). `opencode models` adds the rest.
+const OPENCODE_KNOWN: &str = "anthropic/claude-opus-5-5\nanthropic/claude-sonnet-5-5\nanthropic/claude-fable-5-2\nanthropic/claude-haiku-5-5\nopenai/gpt-6-astra\nopenai/gpt-6.1-sol\nopenai/gpt-6-luna";
+
+fn opencode_list(extra: &str) -> Vec<ModelInfo> {
+    let both = format!("{OPENCODE_KNOWN}\n{extra}");
+    parse_opencode_models(&both)
         .into_iter()
         .map(|(id, name)| ModelInfo { id: intern(&id), name: intern(&name), provider: ProviderKind::OpenCode })
-        .collect();
-    *DISCOVERED.write().unwrap() = list;
+        .collect()
+}
+
+/// Stores the output of `opencode models` (one `provider/model` per line), next to the known models.
+pub fn set_opencode_models(output: &str) {
+    *DISCOVERED.write().unwrap() = opencode_list(output);
 }
 
 /// `(id, display name)` for each `provider/model` line.
@@ -65,7 +73,14 @@ pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
 /// Every model the pickers offer: the built-in ones plus what OpenCode reported.
 pub fn models() -> Vec<ModelInfo> {
     let mut v = MODELS.to_vec();
-    v.extend(DISCOVERED.read().unwrap().iter().copied());
+    let found = DISCOVERED.read().unwrap();
+    if found.is_empty() {
+        drop(found);
+        static KNOWN: std::sync::OnceLock<Vec<ModelInfo>> = std::sync::OnceLock::new();
+        v.extend(KNOWN.get_or_init(|| opencode_list("")).iter().copied());
+    } else {
+        v.extend(found.iter().copied());
+    }
     v
 }
 
@@ -168,6 +183,16 @@ impl Access {
         }
     }
 
+    /// OpenCode's `permission` config for a non-interactive run (an "ask" would have nobody to answer).
+    pub fn opencode_permission(self) -> serde_json::Value {
+        let (edit, bash) = match self {
+            Access::Supervised => ("deny", "deny"),
+            Access::AutoEdits => ("allow", "deny"),
+            Access::Auto | Access::Full => ("allow", "allow"),
+        };
+        serde_json::json!({"permission": {"edit": edit, "bash": bash}})
+    }
+
     /// Codex's thread `sandbox`. Inside bubblewrap, Codex's own sandbox cannot nest, so only read-only stays.
     pub fn codex_sandbox(self, isolated: bool) -> &'static str {
         match (self, isolated) {
@@ -193,6 +218,10 @@ mod tests {
         let out = "anthropic/claude-sonnet-4\nopenai/gpt-5\nanthropic/claude-sonnet-4\nINFO something happened\n";
         let m = parse_opencode_models(out);
         assert_eq!(m.len(), 2);
+        set_opencode_models(out);
+        let ids: Vec<_> = models().iter().filter(|m| m.provider == ProviderKind::OpenCode).map(|m| m.id).collect();
+        assert!(ids.contains(&"openai/gpt-5") && ids.contains(&"anthropic/claude-opus-5-5"));
+        assert_eq!(ids.iter().filter(|i| **i == "anthropic/claude-sonnet-4").count(), 1);
         assert_eq!(m[0], ("anthropic/claude-sonnet-4".into(), "claude-sonnet-4 · anthropic".into()));
     }
 
