@@ -39,9 +39,6 @@ fn intern(s: &str) -> &'static str {
     leaked
 }
 
-/// OpenCode's own models (OpenCode Zen), listed even when OpenCode is not installed
-/// (they are locked then). `opencode models` adds whatever else this machine has.
-const OPENCODE_KNOWN: &str = "opencode/big-pickle\nopencode/grok-code";
 
 /// Claude and GPT models run through Claude Code and Codex directly, not through OpenCode.
 fn hidden_provider(prov: &str) -> bool {
@@ -49,14 +46,13 @@ fn hidden_provider(prov: &str) -> bool {
 }
 
 fn opencode_list(extra: &str) -> Vec<ModelInfo> {
-    let both = format!("{OPENCODE_KNOWN}\n{extra}");
-    parse_opencode_models(&both)
+    parse_opencode_models(extra)
         .into_iter()
         .map(|(id, name)| ModelInfo { id: intern(&id), name: intern(&name), provider: ProviderKind::OpenCode })
         .collect()
 }
 
-/// Stores the output of `opencode models` (one `provider/model` per line), next to the known models.
+/// Stores the output of `opencode models` (one `provider/model` per line), 
 pub fn set_opencode_models(output: &str) {
     *DISCOVERED.write().unwrap() = opencode_list(output);
 }
@@ -225,7 +221,7 @@ mod tests {
         assert_eq!(m, vec![("openrouter/foo/bar".to_owned(), "foo/bar · openrouter".to_owned()), ("opencode/big-pickle".to_owned(), "big-pickle · opencode".to_owned())]);
         set_opencode_models(out);
         let ids: Vec<_> = models().iter().filter(|m| m.provider == ProviderKind::OpenCode).map(|m| m.id).collect();
-        assert!(ids.contains(&"opencode/grok-code") && ids.contains(&"openrouter/foo/bar"));
+        assert!(ids.contains(&"opencode/big-pickle") && ids.contains(&"openrouter/foo/bar"));
         assert!(!ids.iter().any(|i| i.starts_with("anthropic/") || i.starts_with("openai/")));
     }
 

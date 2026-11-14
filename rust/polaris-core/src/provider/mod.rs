@@ -57,7 +57,7 @@ pub fn locate(provider: ProviderKind) -> Option<PathBuf> {
     let mut path = std::env::var("PATH").unwrap_or_default();
     if let Some(home) = std::env::var_os("HOME") {
         let home = PathBuf::from(home);
-        for rel in [".local/bin", ".cargo/bin", ".bun/bin", ".npm-global/bin"] {
+        for rel in [".local/bin", ".opencode/bin", ".cargo/bin", ".bun/bin", ".npm-global/bin"] {
             path.push(':');
             path.push_str(&home.join(rel).to_string_lossy());
         }
