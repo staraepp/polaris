@@ -26,17 +26,9 @@ polaris                                                    # or: polaris /path/t
 
 The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`. To update, pull and run the same `cargo install` line again. To install somewhere else, add `--root ~/.local` (the binary goes to `~/.local/bin`).
 
-**3. Optional: an entry in the app menu**
+**3. App menu and taskbar (automatic)**
 
-This works in bash, zsh and fish. The file has its own name (`polaris-rust.desktop`) so it does not replace an older Polaris entry.
-
-```sh
-mkdir -p ~/.local/share/applications
-printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Polaris (Rust)' 'Comment=Coding agents in one native window' "Exec=$HOME/.cargo/bin/polaris %U" 'Terminal=false' 'Categories=Development;' > ~/.local/share/applications/polaris-rust.desktop
-update-desktop-database ~/.local/share/applications 2>/dev/null
-```
-
-If you installed with `--root`, change the `Exec=` path to match. If typing `polaris` starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins, and the menu entry above is not affected because it uses the full path.
+The first start of `polaris` writes `~/.local/share/applications/polaris-rust.desktop` and the icon `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png`, and the window uses the app id `polaris-rust`, so the launcher, taskbar and task manager show "Polaris" with its icon. It follows the binary when you move or update it (also with `--root`). `POLARIS_NO_DESKTOP_ENTRY=1` turns it off; builds run from a `target/` folder are skipped. If typing `polaris` starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins.
 
 **4. Tools Polaris calls (install the ones you need)**
 
@@ -54,7 +46,7 @@ If you installed with `--root`, change the `Exec=` path to match. If typing `pol
 
 **Where things live:** state is `~/.polaris/rust-state.json` and uploaded fonts are in `~/.polaris/fonts/` (override with `POLARIS_HOME`). On first launch, if `~/.polaris/userdata/statev2.sqlite` from the Electron Polaris exists, its projects and threads are imported; you can run the import again from the home page or Settings → Storage.
 
-**Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris-rust.desktop` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
+**Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris-rust.desktop`, `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
 
 ## Run from a checkout
 
