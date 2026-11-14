@@ -21,10 +21,57 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo { id: "gpt-6-luna", name: "GPT-6 Luna", provider: ProviderKind::Codex },
     ModelInfo { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue", provider: ProviderKind::Codex },
     ModelInfo { id: "gpt-daybreak-red-latest", name: "GPT Daybreak Red", provider: ProviderKind::Codex },
+    // Whatever the user's own OpenCode is configured to use; the rest come from `opencode models`.
     ModelInfo { id: "default", name: "OpenCode default", provider: ProviderKind::OpenCode },
-    ModelInfo { id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5 (OpenCode)", provider: ProviderKind::OpenCode },
-    ModelInfo { id: "openai/gpt-6-astra", name: "GPT-6 Astra (OpenCode)", provider: ProviderKind::OpenCode },
 ];
+
+static DISCOVERED: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static LEAKED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Gives a string the `'static` lifetime `ModelInfo` wants, once per distinct value.
+fn intern(s: &str) -> &'static str {
+    let mut all = LEAKED.lock().unwrap();
+    if let Some(x) = all.iter().find(|x| **x == s) {
+        return x;
+    }
+    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+    all.push(leaked);
+    leaked
+}
+
+/// Stores the output of `opencode models` (one `provider/model` per line) as OpenCode's models.
+pub fn set_opencode_models(output: &str) {
+    let list = parse_opencode_models(output)
+        .into_iter()
+        .map(|(id, name)| ModelInfo { id: intern(&id), name: intern(&name), provider: ProviderKind::OpenCode })
+        .collect();
+    *DISCOVERED.write().unwrap() = list;
+}
+
+/// `(id, display name)` for each `provider/model` line.
+pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.contains('/') && !l.contains(char::is_whitespace) && seen.insert(l.to_owned()))
+        .map(|l| {
+            let (prov, model) = l.split_once('/').unwrap();
+            (l.to_owned(), format!("{model} · {prov}"))
+        })
+        .collect()
+}
+
+/// Every model the pickers offer: the built-in ones plus what OpenCode reported.
+pub fn models() -> Vec<ModelInfo> {
+    let mut v = MODELS.to_vec();
+    v.extend(DISCOVERED.read().unwrap().iter().copied());
+    v
+}
+
+pub fn find_model(id: &str) -> Option<ModelInfo> {
+    models().into_iter().find(|m| m.id == id)
+}
 
 /// The model shown when a thread has none picked.
 pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
@@ -33,7 +80,7 @@ pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
 
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
     match id {
-        Some(id) => MODELS.iter().find(|m| m.id == id).map(|m| m.name.to_owned()).unwrap_or_else(|| id.to_owned()),
+        Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| id.to_owned()),
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
             ProviderKind::Codex => "Codex".into(),
@@ -140,6 +187,14 @@ impl Default for Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_opencode_models() {
+        let out = "anthropic/claude-sonnet-4\nopenai/gpt-5\nanthropic/claude-sonnet-4\nINFO something happened\n";
+        let m = parse_opencode_models(out);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0], ("anthropic/claude-sonnet-4".into(), "claude-sonnet-4 · anthropic".into()));
+    }
 
     #[test]
     fn levels_and_modes() {
