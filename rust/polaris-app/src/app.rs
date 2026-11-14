@@ -815,6 +815,8 @@ impl App {
                             ProviderKind::Claude => Rail::Claude,
                         };
                     }
+                    // Ask OpenCode again which models this PC has, so a new login or install shows up.
+                    return load_providers();
                 }
             }
             Msg::ClosePopup => self.popup = None,
