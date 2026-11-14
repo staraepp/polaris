@@ -69,7 +69,7 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 - **Claude Code**: `claude -p --output-format stream-json --include-partial-messages`, prompt over stdin, one process per turn, continued with `--resume <session>`.
 - **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; **not yet run against a real Codex** (not installed on the dev machine). Approvals are off (`approvalPolicy: never`).
-- **OpenCode**: `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Written from OpenCode's documented event format; **not yet run against a real OpenCode** (not installed on the dev machine). OpenCode has no per-turn access modes here, so the Access picker does not restrict it (use the project sandbox).
+- **OpenCode**: models come from `opencode models` (run when Polaris finds the CLI; no model list is built in except "OpenCode default"). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Written from OpenCode's documented event format; **not yet run against a real OpenCode** (not installed on the dev machine). OpenCode has no per-turn access modes here, so the Access picker does not restrict it (use the project sandbox).
 
 ## Project menu (right-click a project)
 

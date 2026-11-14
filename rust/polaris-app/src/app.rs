@@ -297,6 +297,13 @@ fn local_hour() -> u32 {
         .unwrap_or(12)
 }
 
+impl App {
+    /// False only when we know the provider's CLI is not on this machine (a model list still loading is not locked).
+    pub fn provider_available(&self, p: ProviderKind) -> bool {
+        self.providers.is_empty() || self.providers.iter().any(|(k, f)| *k == p && f.is_some())
+    }
+}
+
 fn load_providers() -> Task<Msg> {
     Task::perform(
         async {
@@ -310,6 +317,12 @@ fn load_providers() -> Task<Msg> {
                     }
                     None => None,
                 };
+                if let (ProviderKind::OpenCode, Some((path, _))) = (p, &found) {
+                    // OpenCode knows which models this machine can use.
+                    if let Ok(o) = tokio::process::Command::new(path).arg("models").stdin(std::process::Stdio::null()).output().await {
+                        catalog::set_opencode_models(&String::from_utf8_lossy(&o.stdout));
+                    }
+                }
                 out.push((p, found));
             }
             out
@@ -809,7 +822,10 @@ impl App {
             Msg::SetRail(r) => self.rail = r,
             Msg::PickModel(id) => {
                 self.popup = None;
-                if let (Some(tid), Some(m)) = (self.active_thread.clone(), catalog::MODELS.iter().find(|m| m.id == id)) {
+                if let (Some(tid), Some(m)) = (self.active_thread.clone(), catalog::find_model(&id)) {
+                    if !self.provider_available(m.provider) {
+                        return Task::none();
+                    }
                     if let Some(t) = self.store.thread_mut(&tid) {
                         if t.provider != m.provider {
                             t.provider = m.provider;
@@ -839,7 +855,7 @@ impl App {
             }
             Msg::QuickModel(n) => {
                 if self.page == Page::Chat {
-                    if let Some(m) = catalog::MODELS.get(n) {
+                    if let Some(m) = catalog::models().get(n).filter(|m| self.provider_available(m.provider)) {
                         return self.update(Msg::PickModel(m.id.to_owned()));
                     }
                 }

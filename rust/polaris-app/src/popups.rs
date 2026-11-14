@@ -130,6 +130,13 @@ impl App {
         let fav = &self.settings().favorites;
         let rail_btn = |ic: El<'a>, r: Rail| -> El<'a> {
             let on = self.rail == r;
+            let locked = match r {
+                Rail::Starred => false,
+                Rail::Codex => !self.provider_available(ProviderKind::Codex),
+                Rail::OpenCode => !self.provider_available(ProviderKind::OpenCode),
+                Rail::Claude => !self.provider_available(ProviderKind::Claude),
+            };
+            let ic: El<'a> = if locked { row![ic, icon("lock", t.s(10.0), t.muted_foreground)].spacing(2).align_y(Alignment::Center).into() } else { ic };
             let b = button(container(ic).center_x(28).center_y(28))
                 .on_press(Msg::SetRail(r))
                 .padding(2)
@@ -176,7 +183,7 @@ impl App {
 
         let mut list = Column::new().spacing(2);
         let mut any = false;
-        for (i, m) in catalog::MODELS.iter().enumerate() {
+        for (i, m) in catalog::models().into_iter().enumerate() {
             let in_rail = match self.rail {
                 Rail::Starred => fav.iter().any(|f| f == m.id),
                 Rail::Codex => m.provider == ProviderKind::Codex,
@@ -188,17 +195,20 @@ impl App {
                 continue;
             }
             any = true;
+            let locked = !self.provider_available(m.provider);
             let selected = thread.model.as_deref() == Some(m.id) || (thread.model.is_none() && catalog::default_model(thread.provider).id == m.id && m.provider == thread.provider);
             let starred = fav.iter().any(|f| f == m.id);
             let main = button(
                 row![
                     column![
-                        text(m.name).size(t.s(13.0)),
-                        row![provider_mark(t, m.provider), text(m.provider.label().split(' ').next().unwrap_or("")).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center),
+                        text(m.name).size(t.s(13.0)).color(if locked { t.muted_foreground } else { t.foreground }),
+                        row![provider_mark(t, m.provider), text(if locked { format!("{} not found on this PC", m.provider.label()) } else { m.provider.label().split(' ').next().unwrap_or("").to_owned() }).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    if i < 9 {
+                    if locked {
+                        container(icon("lock", t.s(13.0), t.muted_foreground))
+                    } else if i < 9 {
                         container(text(format!("Ctrl+{}", i + 1)).size(t.s(11.0)).color(t.muted_foreground)).padding([2, 6]).style(move |_| surface(t.accent, t.border, 6.0))
                     } else {
                         container(space())
@@ -207,7 +217,7 @@ impl App {
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .on_press(Msg::PickModel(m.id.to_owned()))
+            .on_press_maybe((!locked).then(|| Msg::PickModel(m.id.to_owned())))
             .width(Length::Fill)
             .padding([7, 10])
             .flat(selected.then_some(t.accent), t.accent, t.foreground, 8.0);
