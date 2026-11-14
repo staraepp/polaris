@@ -149,6 +149,7 @@ pub struct Popup {
 pub enum Rail {
     Starred,
     Codex,
+    OpenCode,
     Claude,
 }
 
@@ -795,7 +796,11 @@ impl App {
                 self.model_query.clear();
                 if kind == PopupKind::Model {
                     if let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) {
-                        self.rail = if t.provider == ProviderKind::Codex { Rail::Codex } else { Rail::Claude };
+                        self.rail = match t.provider {
+                            ProviderKind::Codex => Rail::Codex,
+                            ProviderKind::OpenCode => Rail::OpenCode,
+                            ProviderKind::Claude => Rail::Claude,
+                        };
                     }
                 }
             }

@@ -2,6 +2,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod opencode;
 
 use crate::model::ProviderKind;
 use std::path::PathBuf;
@@ -42,6 +43,7 @@ pub async fn run_turn(req: TurnRequest, tx: UnboundedSender<AgentEvent>) {
     let result = match req.provider {
         ProviderKind::Claude => claude::run(&req, &tx).await,
         ProviderKind::Codex => codex::run(&req, &tx).await,
+        ProviderKind::OpenCode => opencode::run(&req, &tx).await,
     };
     if let Err(e) = result {
         let _ = tx.send(AgentEvent::Error(format!("{e:#}")));

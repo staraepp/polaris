@@ -4,7 +4,7 @@
 //! an empty `$HOME` (tmpfs), a private `/tmp`, and the project folder
 //! read-write. Everything else on the machine (other repos, `~/.ssh`, browser
 //! profiles, ...) does not exist for it. The network stays on because the agent
-//! has to reach its API. Only the agent's own config (`~/.claude`, `~/.codex`)
+//! has to reach its API. Only the agent's own config (`~/.claude`, `~/.codex`, `~/.config/opencode`)
 //! and a read-only `~/.gitconfig` are mounted so login and commits keep working.
 
 use std::ffi::OsString;
@@ -22,7 +22,7 @@ pub struct SandboxSpec {
 }
 
 /// Home subpaths the agents need to log in and keep their session history.
-const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".config/claude"];
+const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".config/claude", ".config/opencode", ".local/share/opencode", ".local/state/opencode"];
 const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude"];
 
 pub fn bwrap_available() -> bool {

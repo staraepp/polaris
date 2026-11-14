@@ -39,7 +39,7 @@ fn tool_card<'a>(t: Tokens, ic: &'static str, title: &str, desc: &str, msg: Opti
 impl App {
     pub fn tools_page(&self, t: Tokens) -> El<'_> {
         let body = column![
-            tool_card(t, "sparkle", "Skills", "Browse the SKILL.md files Claude Code and Codex can use.", Some(Msg::GoSkills)),
+            tool_card(t, "sparkle", "Skills", "Browse the SKILL.md files Claude Code, Codex and OpenCode can use.", Some(Msg::GoSkills)),
             tool_card(t, "archive", "Import", "Bring in every project and thread from the Electron app.", Some(Msg::ImportElectron)),
             tool_card(t, "gauge", "Usage", "Token and cost history. Not in the Rust build yet.", None),
             tool_card(t, "git-branch", "Pull requests", "Not in the Rust build yet.", None),

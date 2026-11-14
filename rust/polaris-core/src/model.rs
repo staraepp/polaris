@@ -6,15 +6,18 @@ use std::path::PathBuf;
 pub enum ProviderKind {
     Claude,
     Codex,
+    #[serde(rename = "opencode")]
+    OpenCode,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];
+    pub const ALL: [ProviderKind; 3] = [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::OpenCode];
 
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::Claude => "Claude Code",
             ProviderKind::Codex => "Codex",
+            ProviderKind::OpenCode => "OpenCode",
         }
     }
 
@@ -22,7 +25,7 @@ impl ProviderKind {
     pub fn models(self) -> &'static [&'static str] {
         match self {
             ProviderKind::Claude => &["Default", "opus", "sonnet", "haiku"],
-            ProviderKind::Codex => &["Default"],
+            ProviderKind::Codex | ProviderKind::OpenCode => &["Default"],
         }
     }
 
@@ -30,6 +33,7 @@ impl ProviderKind {
         match self {
             ProviderKind::Claude => "claude",
             ProviderKind::Codex => "codex",
+            ProviderKind::OpenCode => "opencode",
         }
     }
 }

@@ -21,6 +21,9 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo { id: "gpt-6-luna", name: "GPT-6 Luna", provider: ProviderKind::Codex },
     ModelInfo { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue", provider: ProviderKind::Codex },
     ModelInfo { id: "gpt-daybreak-red-latest", name: "GPT Daybreak Red", provider: ProviderKind::Codex },
+    ModelInfo { id: "default", name: "OpenCode default", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5 (OpenCode)", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "openai/gpt-6-astra", name: "GPT-6 Astra (OpenCode)", provider: ProviderKind::OpenCode },
 ];
 
 /// The model shown when a thread has none picked.
@@ -34,6 +37,7 @@ pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
             ProviderKind::Codex => "Codex".into(),
+            ProviderKind::OpenCode => "OpenCode".into(),
         },
     }
 }
@@ -70,7 +74,7 @@ pub fn effort_args(provider: ProviderKind, level: &str) -> (Option<&'static str>
         (_, "high") => (Some("high"), None),
         (_, "xhigh") => (Some("xhigh"), None),
         (ProviderKind::Claude, "max") => (Some("max"), None),
-        (ProviderKind::Codex, "max") => (Some("xhigh"), None),
+        (ProviderKind::Codex | ProviderKind::OpenCode, "max") => (Some("xhigh"), None),
         (_, "ultracode") => (Some("xhigh"), Some("ultracode")),
         (_, "ultrathink") => (Some("high"), Some("ultrathink")),
         _ => (Some("medium"), None),
