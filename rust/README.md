@@ -120,9 +120,13 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 Excalidraw boards and rich-text docs, skills studio (editing), usage, pull requests, voice, backgrounds, keyword flames shader, liquid-gooey, calm palette, import of Claude/Codex/OpenCode/T3 Code session files, remote access, the other providers (Cursor, Grok, OpenCode, ...), effort picker, attachments, diff panel, terminal, git/worktrees.
 
+## Composer lists and copying
+
+Shift+Enter on a list line (`- `, `* `, `+ `, `- [ ] `, `1. `) starts the next item with the same indent and marker (numbers count up); on an empty item it removes the marker and ends the list (`composer_lists.rs`). Every reply has a **Copy** button for its Markdown text, and every code block in a reply has its own **Copy** button (a custom `markdown::Viewer` in `view.rs`); the button shows "Copied" for the last thing copied.
+
 ## Composer glow
 
-The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one thing at a time: **rainbow** while there is a draft (typing), **gold** while the agent works hard (reasoning level High or above, or 12+ tool calls in the turn), **silver** while it works lightly, and a slow **red flash** when nothing runs and under 20 % of any usage limit is left. Priority is that order. The light and its colours turn together as one rigid ring at one slow speed (`fx::GLOW_SECS`, 6 s per lap, placed by distance along the border), from one shared clock so switching looks never restarts the lap; the halo is thin concentric rings that may spill 10 px outside the card. Calm mode and the *Composer beam* switch turn all of it off. `POLARIS_SHOT_GLOW=typing|gold|silver|red` forces one for screenshots.
+The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one thing at a time: **rainbow** while there is a draft (typing), **gold** while the agent works hard (reasoning level High or above, or 12+ tool calls in the turn), **silver** while it works lightly, and a slow **red flash** when nothing runs and under 20 % of any usage limit is left. Priority is that order. The light and its colours turn together as one rigid ring at one slow speed (`fx::GLOW_SECS`, 6 s per lap, placed by distance along the border), from one shared clock so switching looks never restarts the lap; the halo is thin concentric rings that may spill 10 px outside the card. A glow that starts fades in over 0.9 s while its comet tail grows out of the head; one that stops fades out over 0.7 s; a change of look cross-fades (the beam canvas stays mounted and keeps these fades in its state). Calm mode and the *Composer beam* switch turn all of it off. `POLARIS_SHOT_GLOW=typing|gold|silver|red` forces one for screenshots.
 
 ## Discord Rich Presence
 

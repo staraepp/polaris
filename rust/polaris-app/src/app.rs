@@ -189,6 +189,8 @@ pub enum Msg {
     SetHidden(String, bool),
     DeleteProject(String),
     CopyPath(String),
+    /// Copy a reply or a code block to the clipboard.
+    CopyText(String),
     OpenFolder(String),
     LinkClicked(markdown::Uri),
     DeleteThread(String),
@@ -268,6 +270,8 @@ pub enum Msg {
     DropHover(bool),
     /// Ctrl+V in the composer: files or an image on the clipboard attach, text pastes.
     Paste,
+    /// Shift+Enter in the composer: a new line that keeps a "- " list going.
+    NewLine,
     Pasted(Result<Vec<polaris_core::attachment::Attachment>, String>),
     PasteText(Option<String>),
     ResetFont,
@@ -426,6 +430,8 @@ pub struct App {
     pub path_open: bool,
     pub git: HashMap<String, GitInfo>,
     pub providers: ProviderInfo,
+    /// The text last copied with a Copy button (that button shows "Copied").
+    pub copied: Option<String>,
     pub bwrap: bool,
     started: HashMap<String, Instant>,
     pub notice: Option<String>,
@@ -492,6 +498,7 @@ impl App {
             popup: None,
             model_query: String::new(),
             rail: Rail::Claude,
+            copied: None,
             expanded: HashSet::new(),
             last_save: Instant::now(),
             limits: HashMap::new(),
@@ -1115,6 +1122,10 @@ impl App {
                 }
                 let r = self.store.delete_project(&id); self.report(r);
             }
+            Msg::CopyText(s) => {
+                self.copied = Some(s.clone());
+                return iced::clipboard::write(s);
+            }
             Msg::CopyPath(id) => {
                 self.menu = None;
                 if let Some(p) = self.project(&id) {
@@ -1177,6 +1188,24 @@ impl App {
                 return Task::perform(pick_files(), Msg::AttachPaths);
             }
             Msg::DropHover(on) => self.drop_hover = on,
+            Msg::NewLine => {
+                use crate::composer_lists::{NewLine, on_new_line};
+                use text_editor::{Action, Edit, Motion};
+                let line_no = self.editor.cursor().position.line;
+                let line = self.editor.line(line_no).map(|l| l.text.into_owned()).unwrap_or_default();
+                match on_new_line(&line) {
+                    NewLine::Plain => self.editor.perform(Action::Edit(Edit::Enter)),
+                    NewLine::Continue(prefix) => {
+                        self.editor.perform(Action::Edit(Edit::Enter));
+                        self.editor.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(prefix))));
+                    }
+                    NewLine::EndList => {
+                        self.editor.perform(Action::Move(Motion::End));
+                        self.editor.perform(Action::Select(Motion::Home));
+                        self.editor.perform(Action::Edit(Edit::Backspace));
+                    }
+                }
+            }
             Msg::Paste => {
                 return Task::perform(
                     async { polaris_core::attachment::from_clipboard().await.map_err(|e| format!("{e:#}")) },
