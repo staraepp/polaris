@@ -1194,14 +1194,18 @@ impl App {
             Message::Assistant { text: s } => {
                 let working = false;
                 let body: El<'a> = match md {
-                    Some(c) => markdown::view(c.items(), {
-                        let mut style = markdown::Style::from(&t.iced_theme());
-                        style.font = crate::uifont::current();
-                        markdown::Settings::with_text_size(t.s(14.0), style)
-                    })
-                    .map(Msg::LinkClicked),
+                    Some(c) => markdown::view_with(
+                        c.items(),
+                        {
+                            let mut style = markdown::Style::from(&t.iced_theme());
+                            style.font = crate::uifont::current();
+                            markdown::Settings::with_text_size(t.s(14.0), style)
+                        },
+                        &CopyViewer { t, copied: self.copied.as_deref() },
+                    ),
                     None => text(s.as_str()).size(t.s(14.0)).into(),
                 };
+                let body: El<'a> = column![body, row![copy_button(t, s, self.copied.as_deref(), "Copy")]].spacing(4).into();
                 column![
                     row![
                         match self.thread(thread_id).and_then(|th| self.project(&th.project_id)) {
@@ -1277,6 +1281,9 @@ impl App {
                 }
                 if matches!(kp.key, Key::Named(Named::Enter)) && !kp.modifiers.shift() && matches!(kp.status, text_editor::Status::Focused { .. }) {
                     return Some(text_editor::Binding::Custom(Msg::Send));
+                }
+                if matches!(kp.key, Key::Named(Named::Enter)) && kp.modifiers.shift() && matches!(kp.status, text_editor::Status::Focused { .. }) {
+                    return Some(text_editor::Binding::Custom(Msg::NewLine));
                 }
                 text_editor::Binding::from_key_press(kp)
             })
@@ -1410,10 +1417,9 @@ impl App {
             None if st.idle_beam && !st.calm => Some(fx::idle_look(t.dark)),
             None => None,
         };
-        if let Some(look) = look {
-            let beam = canvas(Beam { look, radius: 20.0 }).width(Length::Fill).height(Length::Fill);
-            card = stack![card, beam].into();
-        }
+        // Always mounted, so the glow can fade in and out instead of popping.
+        let beam = canvas(Beam { look, radius: 20.0 }).width(Length::Fill).height(Length::Fill);
+        card = stack![card, beam].into();
         // The strip under the composer: checkout and ref, like the Electron app's.
         let branch = project.and_then(|p| self.git.get(&p.id)).and_then(|g| g.branch.clone());
         let small = |ic: &'static str, label: String| -> El<'a> {
@@ -1524,5 +1530,39 @@ mod work_tests {
         let items = vec![tool("Edit"), tool("Grep"), tool("Write")];
         assert_eq!(work_sentence(&items).1, "Edited 2 files and ran 1 search");
         assert_eq!(work_sentence(&[Message::Thinking { text: "x".into() }]).1, "Thought");
+    }
+}
+
+/// A small Copy button; shows "Copied" while `text` is the last thing copied.
+fn copy_button<'a>(t: Tokens, text_to_copy: &str, copied: Option<&str>, label: &'static str) -> El<'a> {
+    let done = copied == Some(text_to_copy);
+    let (ic, word) = if done { ("check", "Copied") } else { ("copy", label) };
+    button(row![icon(ic, t.s(12.0), t.muted_foreground), text(word).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center))
+        .on_press(Msg::CopyText(text_to_copy.to_owned()))
+        .padding([3, 7])
+        .flat(None, t.accent, t.muted_foreground, 6.0)
+        .into()
+}
+
+/// Markdown in replies: links open, and every code block gets its own Copy button.
+struct CopyViewer<'b> {
+    t: Tokens,
+    copied: Option<&'b str>,
+}
+
+impl<'a, 'b: 'a> markdown::Viewer<'a, Msg> for CopyViewer<'b> {
+    fn on_link_click(url: markdown::Uri) -> Msg {
+        Msg::LinkClicked(url)
+    }
+
+    fn code_block(&self, settings: markdown::Settings, language: Option<&'a str>, code: &'a str, lines: &'a [markdown::Text]) -> El<'a> {
+        let t = self.t;
+        let head = row![
+            text(language.unwrap_or("").to_owned()).size(t.s(11.0)).color(t.muted_foreground).font(Font::MONOSPACE),
+            space::horizontal(),
+            copy_button(t, code.trim_end_matches('\n'), self.copied, "Copy"),
+        ]
+        .align_y(Alignment::Center);
+        column![head, markdown::code_block(settings, lines, Self::on_link_click)].spacing(2).into()
     }
 }

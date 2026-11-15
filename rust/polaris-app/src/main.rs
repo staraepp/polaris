@@ -1,3 +1,4 @@
+mod composer_lists;
 mod add_project;
 mod anim;
 mod app;

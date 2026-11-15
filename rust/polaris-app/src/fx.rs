@@ -37,7 +37,7 @@ pub fn tier_for(level: Option<&str>) -> Tier {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     pub palette: Vec<Color>,
     /// Seconds per revolution (or breath).
