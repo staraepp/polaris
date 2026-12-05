@@ -157,7 +157,6 @@ fn ext_for(mime: &str) -> &'static str {
 /// text on the clipboard, it returns nothing and the caller pastes text as usual.
 pub async fn from_clipboard() -> Result<Vec<Attachment>> {
     use std::time::Duration;
-    use tokio::process::Command;
 
     // Polaris may have hidden WAYLAND_DISPLAY from the window library; main saves it.
     let wayland = std::env::var("POLARIS_WAYLAND_DISPLAY").or_else(|_| std::env::var("WAYLAND_DISPLAY")).ok();
@@ -181,7 +180,7 @@ pub async fn from_clipboard() -> Result<Vec<Attachment>> {
                 v
             };
             for (bin, a) in attempts {
-                let mut cmd = Command::new(bin);
+                let mut cmd = crate::platform::acmd(bin);
                 cmd.args(a).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
                 if let Some(w) = &wayland {
                     cmd.env("WAYLAND_DISPLAY", w);

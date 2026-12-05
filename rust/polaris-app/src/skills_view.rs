@@ -80,7 +80,7 @@ impl Reading {
 
 impl App {
     pub fn load_skills(&mut self) {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let home = polaris_core::platform::home();
         let projects: Vec<PathBuf> = self.store.state.projects.iter().map(|p| p.path.clone()).collect();
         self.skills = polaris_core::skills::list(&home, &projects);
         self.skills.extend(templates());
@@ -90,7 +90,7 @@ impl App {
     }
 
     pub fn skills_page(&self, t: Tokens) -> El<'_> {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        let home = polaris_core::platform::home();
         let q = self.skill_filter.to_lowercase();
         let filter = text_input("Filter skills", &self.skill_filter)
             .font(crate::uifont::current())

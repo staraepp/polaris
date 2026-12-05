@@ -47,7 +47,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
         Err(e) => {
             eprintln!("{e:#}");
             // A shortcut has no terminal: say it on screen too, if we can.
-            std::process::Command::new("notify-send").args(["Polaris SnapShots", &format!("{e:#}")]).status().ok();
+            polaris_core::platform::cmd("notify-send").args(["Polaris SnapShots", &format!("{e:#}")]).status().ok();
             1
         }
     })
@@ -62,7 +62,11 @@ fn bind_command(mode: Mode) -> String {
 
 fn bind_help() -> &'static str {
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
-    if desktop.contains("hyprland") {
+    if cfg!(target_os = "macos") {
+        "In the Shortcuts app, make a shortcut with Run Shell Script and give it a key."
+    } else if cfg!(windows) {
+        "Make a Windows shortcut to this command and set its Shortcut key in Properties."
+    } else if desktop.contains("hyprland") {
         "Add it to your Hyprland keybinds as an exec bind."
     } else if desktop.contains("kde") {
         "In System Settings, Keyboard, Shortcuts, add a new command and give it a key."

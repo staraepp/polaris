@@ -78,9 +78,9 @@ pub fn install(src: &Path) -> Result<CustomFont> {
     Ok(CustomFont { file, family })
 }
 
-/// Installed font families, from fontconfig (`fc-list`). Empty when fontconfig is missing.
+/// Installed font families, as the system lists them. Empty when it cannot.
 pub fn system_families() -> Vec<String> {
-    let Ok(out) = std::process::Command::new("fc-list").args([":", "family"]).output() else { return vec![] };
+    let Ok(out) = crate::platform::font_list_command().output() else { return vec![] };
     let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
         // One face lists every alias ("Name,Other Name"): the first is the primary family.

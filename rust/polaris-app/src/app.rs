@@ -5,6 +5,7 @@ use iced::futures::{SinkExt, future};
 use iced::widget::{markdown, text_editor};
 use iced::{Color, Point, Subscription, Task, event, mouse};
 use crate::add_project::{AddProject, AddSource};
+use polaris_core::platform::Pick;
 use polaris_core::catalog::{self, Access};
 use polaris_core::model::*;
 use polaris_core::provider::{self, AgentEvent, TurnRequest};
@@ -45,15 +46,23 @@ pub fn run() -> iced::Result {
             decorations: false,
             transparent: true,
             icon: crate::desktop_entry::window_icon(),
-            platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: crate::desktop_entry::APP_ID.to_string(),
-                ..Default::default()
-            },
+            platform_specific: platform_window(),
             ..Default::default()
         })
         .style(|_, _| iced::theme::Style { background_color: Color::TRANSPARENT, text_color: Color::WHITE })
         .antialiasing(true)
         .run()
+}
+
+/// The id Linux desktops use to pair the window with its menu entry.
+#[cfg(target_os = "linux")]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific { application_id: crate::desktop_entry::APP_ID.to_string(), ..Default::default() }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    Default::default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,12 +363,7 @@ pub enum Fresh {
 }
 
 fn local_hour() -> u32 {
-    std::process::Command::new("date")
-        .arg("+%H")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
-        .unwrap_or(12)
+    ((now_secs() as i64 + polaris_core::platform::local_offset()).rem_euclid(86_400) / 3600) as u32
 }
 
 impl App {
@@ -376,7 +380,7 @@ pub fn load_providers() -> Task<Msg> {
             for p in ProviderKind::ALL {
                 let found = match provider::locate(p) {
                     Some(path) => {
-                        let v = tokio::process::Command::new(&path).arg("--version").output().await;
+                        let v = polaris_core::platform::acmd(&path).arg("--version").output().await;
                         let v = v.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
                         Some((path, v))
                     }
@@ -384,7 +388,7 @@ pub fn load_providers() -> Task<Msg> {
                 };
                 if let (ProviderKind::OpenCode, Some((path, _))) = (p, &found) {
                     // OpenCode knows which models this machine can use.
-                    if let Ok(o) = tokio::process::Command::new(path).arg("models").stdin(std::process::Stdio::null()).output().await {
+                    if let Ok(o) = polaris_core::platform::acmd(path).arg("models").stdin(std::process::Stdio::null()).output().await {
                         catalog::set_opencode_models(&String::from_utf8_lossy(&o.stdout));
                     }
                 }
@@ -398,65 +402,17 @@ pub fn load_providers() -> Task<Msg> {
 
 /// Native file dialog for a font, through whatever the desktop provides.
 async fn pick_font() -> Option<PathBuf> {
-    use tokio::process::Command;
-    let candidates: [(&str, &[&str]); 2] = [
-        ("kdialog", &["--getopenfilename", ".", "*.ttf *.otf|Fonts (*.ttf *.otf)"]),
-        ("zenity", &["--file-selection", "--file-filter=Fonts | *.ttf *.otf *.TTF *.OTF"]),
-    ];
-    for (bin, args) in candidates {
-        if let Ok(out) = Command::new(bin).args(args).output().await {
-            if out.status.success() {
-                let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                return (!p.is_empty()).then(|| PathBuf::from(p));
-            }
-            if out.status.code() == Some(1) {
-                return None;
-            }
-        }
-    }
-    None
+    polaris_core::platform::pick(Pick::File, "Choose a font", &["ttf", "otf"]).await.into_iter().next()
 }
 
-/// Native multi-file dialog through whatever the desktop provides (no extra crate).
+/// Native multi-file dialog.
 async fn pick_files() -> Vec<PathBuf> {
-    use tokio::process::Command;
-    let candidates: [(&str, &[&str]); 2] = [
-        ("kdialog", &["--getopenfilename", ".", "--multiple", "--separate-output"]),
-        ("zenity", &["--file-selection", "--multiple", "--separator=\n"]),
-    ];
-    for (bin, args) in candidates {
-        if let Ok(out) = Command::new(bin).args(args).output().await {
-            if out.status.success() {
-                return String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
-            }
-            if out.status.code() == Some(1) {
-                return vec![];
-            }
-        }
-    }
-    vec![]
+    polaris_core::platform::pick(Pick::Files, "Attach files", &[]).await
 }
 
-/// Native folder dialog through whatever the desktop provides (no extra crate).
+/// Native folder dialog.
 async fn pick_folder() -> Option<PathBuf> {
-    use tokio::process::Command;
-    let candidates: [(&str, &[&str]); 2] = [
-        ("kdialog", &["--getexistingdirectory", "."]),
-        ("zenity", &["--file-selection", "--directory"]),
-    ];
-    for (bin, args) in candidates {
-        if let Ok(out) = Command::new(bin).args(args).output().await {
-            if out.status.success() {
-                let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                return (!p.is_empty()).then(|| PathBuf::from(p));
-            }
-            // Exit 1 is "cancelled"; other codes mean this dialog is broken, try the next.
-            if out.status.code() == Some(1) {
-                return None;
-            }
-        }
-    }
-    None
+    polaris_core::platform::pick(Pick::Folder, "Choose a folder", &[]).await.into_iter().next()
 }
 
 pub struct App {
@@ -1258,7 +1214,7 @@ impl App {
             Msg::OpenPath(p) => {
                 // A path starting with "-" must not be read as an option.
                 let p = if p.to_string_lossy().starts_with('-') { PathBuf::from(".").join(p) } else { p };
-                let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                polaris_core::platform::open_path(&p);
             }
             Msg::OpenSettings => {
                 self.page = Page::Settings(Section::General);
@@ -1318,7 +1274,7 @@ impl App {
             Msg::AddProject => {
                 let raw = self.path_input.trim().to_owned();
                 let path = match raw.strip_prefix("~/") {
-                    Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
+                    Some(rest) => polaris_core::platform::home().join(rest),
                     None => PathBuf::from(&raw),
                 };
                 match self.store.add_project(&path) {
@@ -1403,7 +1359,7 @@ impl App {
                 self.menu = None;
                 match self.project(&id) {
                     Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
-                    Some(p) => drop(std::process::Command::new("xdg-open").arg(&p.path).spawn()),
+                    Some(p) => polaris_core::platform::open_path(&p.path),
                     None => {}
                 }
             }
@@ -1413,7 +1369,7 @@ impl App {
                 let u = uri.as_str();
                 let lower = u.to_ascii_lowercase();
                 if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
-                    let _ = std::process::Command::new("xdg-open").arg(u).spawn();
+                    polaris_core::platform::open_url(u);
                 } else {
                     self.notice = Some("Polaris only opens http, https and mailto links.".into());
                 }
@@ -1552,7 +1508,7 @@ impl App {
                     return Task::none();
                 }
                 if on && !self.bwrap {
-                    self.notice = Some("Isolation needs bubblewrap (bwrap). Install it, then try again.".into());
+                    self.notice = Some(if cfg!(target_os = "linux") { "Isolation needs bubblewrap (bwrap). Install it, then try again." } else { "Isolation is only available on Linux." }.into());
                 } else {
                     let r = self.store.set_sandbox(&project_id, on);
                     self.report(r);
@@ -1563,8 +1519,7 @@ impl App {
             Msg::FreshClose => self.fresh_open = false,
             Msg::FreshStart(mode) => return self.fresh_start(mode),
             Msg::PickAttachments => {
-                let path = std::env::var("PATH").unwrap_or_default();
-                if ["kdialog", "zenity"].iter().all(|b| polaris_core::sandbox::find_in_path(b, &path).is_none()) {
+                if !polaris_core::platform::has_dialog() {
                     self.notice = Some("No file dialog found. Install zenity or kdialog, or drop files onto the window.".into());
                     return Task::none();
                 }

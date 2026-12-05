@@ -16,6 +16,7 @@ pub mod git;
 pub mod history;
 pub mod import;
 pub mod model;
+pub mod platform;
 pub mod provider;
 pub mod pulls;
 pub mod quota;

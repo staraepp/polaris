@@ -37,7 +37,7 @@ pub struct AddProject {
 
 impl AddProject {
     pub fn new() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
+        let home = polaris_core::platform::home().to_string_lossy().into_owned();
         let polaris = format!("{home}/polaris");
         let dest = if std::path::Path::new(&polaris).is_dir() { polaris } else { home };
         Self { source: None, input: String::new(), dest, busy: false, error: None }

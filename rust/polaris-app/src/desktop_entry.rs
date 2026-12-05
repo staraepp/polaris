@@ -74,7 +74,7 @@ pub fn ensure() {
     let entry = data.join(format!("applications/{APP_ID}.desktop"));
     let _ = write_if_changed(&icon, ICON_PNG);
     if write_if_changed(&entry, entry_text(exe).as_bytes()).unwrap_or(false) {
-        let _ = std::process::Command::new("update-desktop-database")
+        let _ = polaris_core::platform::cmd("update-desktop-database")
             .arg(data.join("applications"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

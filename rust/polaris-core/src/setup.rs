@@ -19,12 +19,37 @@ pub enum Action {
     Update,
 }
 
-/// The maker's installer. Each puts the program in the home folder; none needs root.
+/// The maker's installer. Each puts the program in the home folder; none needs
+/// root or administrator rights.
 pub fn install_command(p: ProviderKind) -> &'static str {
-    match p {
-        ProviderKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
-        ProviderKind::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-        ProviderKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
+    if cfg!(windows) {
+        match p {
+            ProviderKind::Claude => "irm https://claude.ai/install.ps1 | iex",
+            ProviderKind::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
+            // OpenCode publishes no Windows script; this needs Node.js.
+            ProviderKind::OpenCode => "npm install -g opencode-ai",
+        }
+    } else {
+        match p {
+            ProviderKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
+            ProviderKind::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            ProviderKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
+        }
+    }
+}
+
+/// The shell that runs [`install_command`], and what it needs.
+fn installer(p: ProviderKind) -> (Command, &'static [&'static str]) {
+    let script = install_command(p);
+    if cfg!(windows) {
+        let mut c = crate::platform::acmd("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]).arg(format!("$ErrorActionPreference = 'Stop'; {script}"));
+        (c, if p == ProviderKind::OpenCode { &["powershell", "npm"] } else { &["powershell"] })
+    } else {
+        let mut c = crate::platform::acmd("bash");
+        // Without pipefail a failed download would count as success.
+        c.arg("-c").arg(format!("set -o pipefail; {script}"));
+        (c, &["bash", "curl"])
     }
 }
 
@@ -92,7 +117,7 @@ pub fn parse_auth(p: ProviderKind, out: &str, ok: bool) -> Auth {
 }
 
 async fn output(program: &Path, args: &[&str]) -> Option<(String, bool)> {
-    let mut c = Command::new(program);
+    let mut c = crate::platform::acmd(program);
     c.args(args).env("PATH", crate::sandbox::path_for(program)).stdin(Stdio::null()).kill_on_drop(true);
     let o = tokio::time::timeout(Duration::from_secs(20), c.output()).await.ok()?.ok()?;
     Some((format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)), o.status.success()))
@@ -158,7 +183,9 @@ async fn forward(from: impl AsyncRead + Unpin, to: UnboundedSender<String>) {
 }
 
 async fn stream(mut c: Command, lines: &UnboundedSender<String>) -> Result<()> {
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).kill_on_drop(true);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(unix)]
+    c.process_group(0);
     let mut child = c.spawn().context("could not start the installer")?;
     let group = child.id();
     let (out, err) = (child.stdout.take(), child.stderr.take());
@@ -187,13 +214,27 @@ async fn stream(mut c: Command, lines: &UnboundedSender<String>) -> Result<()> {
             Ok(())
         }
         Err(_) => {
-            // Our own group only: the installer and whatever it started.
-            if let Some(g) = group {
-                Command::new("kill").args(["-TERM", "--", &format!("-{g}")]).status().await.ok();
+            // Our own installer and whatever it started, nothing else.
+            if let Some(id) = group {
+                stop_tree(id).await;
             }
             bail!("Stopped after ten minutes without finishing.");
         }
     }
+}
+
+async fn stop_tree(id: u32) {
+    let mut c = if cfg!(windows) {
+        let mut c = crate::platform::acmd("taskkill");
+        c.args(["/T", "/F", "/PID", &id.to_string()]);
+        c
+    } else {
+        // `-id` is the process group made for this child.
+        let mut c = crate::platform::acmd("kill");
+        c.args(["-TERM", "--", &format!("-{id}")]);
+        c
+    };
+    c.status().await.ok();
 }
 
 /// Installs or updates, sending each line of output. Succeeds only if the
@@ -201,22 +242,20 @@ async fn stream(mut c: Command, lines: &UnboundedSender<String>) -> Result<()> {
 pub async fn run(p: ProviderKind, action: Action, lines: UnboundedSender<String>) -> Result<()> {
     let command = match action {
         Action::Install => {
+            let (mut c, needs) = installer(p);
             let path = std::env::var("PATH").unwrap_or_default();
-            for need in ["bash", "curl"] {
+            for need in needs {
                 if crate::sandbox::find_in_path(need, &path).is_none() {
                     bail!("The installer needs {need}. Install it, then try again.");
                 }
             }
-            let mut c = Command::new("bash");
-            // Without pipefail a failed download would count as success.
-            c.arg("-c").arg(format!("set -o pipefail; {}", install_command(p)));
             // No terminal to answer questions on.
             c.env("CODEX_NON_INTERACTIVE", "1");
             c
         }
         Action::Update => {
             let program = locate(p).with_context(|| format!("{} is not installed.", p.label()))?;
-            let mut c = Command::new(&program);
+            let mut c = crate::platform::acmd(&program);
             c.arg(update_arg(p)).env("PATH", crate::sandbox::path_for(&program));
             c
         }
@@ -252,25 +291,61 @@ pub fn choose_terminal(preferred: Option<&str>, has: impl Fn(&str) -> bool) -> O
 /// that stays open until the user has read the result.
 pub fn sign_in(p: ProviderKind) -> Result<()> {
     let program = locate(p).with_context(|| format!("{} is not installed.", p.label()))?;
+    if cfg!(target_os = "macos") {
+        return spawn(mac_terminal(&program, login_args(p)));
+    }
+    #[cfg(windows)]
+    return spawn(windows_console(&program, login_args(p)));
+    #[cfg(not(windows))]
+    linux_terminal(p, &program)
+}
+
+fn spawn(mut c: std::process::Command) -> Result<()> {
+    let mut child = c.spawn().context("could not open a terminal")?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Asks Terminal.app to run the command; the text is passed as an argument,
+/// quoted for its shell, never spliced into the script.
+fn mac_terminal(program: &Path, args: &[&str]) -> std::process::Command {
+    let line = std::iter::once(program.to_string_lossy().as_ref()).chain(args.iter().copied()).map(crate::remote::quote).collect::<Vec<_>>().join(" ");
+    let mut c = crate::platform::cmd("osascript");
+    c.args(["-e", "on run argv", "-e", "tell application \"Terminal\"", "-e", "activate", "-e", "do script (item 1 of argv)", "-e", "end tell", "-e", "end run"]).arg(line);
+    c
+}
+
+/// A new PowerShell window that stays open.
+#[cfg(windows)]
+fn windows_console(program: &Path, args: &[&str]) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const NEW_CONSOLE: u32 = 0x0000_0010;
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let line = std::iter::once(program.to_string_lossy().as_ref()).chain(args.iter().copied()).map(quote).collect::<Vec<_>>().join(" ");
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-NoExit", "-Command", &format!("& {line}")]).creation_flags(NEW_CONSOLE);
+    c
+}
+
+#[cfg(not(windows))]
+fn linux_terminal(p: ProviderKind, program: &Path) -> Result<()> {
     let path = std::env::var("PATH").unwrap_or_default();
     let preferred = std::env::var("TERMINAL").ok();
     let (terminal, before) = choose_terminal(preferred.as_deref(), |t| crate::sandbox::find_in_path(t, &path).is_some() || Path::new(t).is_file())
         .context("No terminal found. Copy the command and run it yourself.")?;
-    let mut c = std::process::Command::new(terminal);
+    let mut c = crate::platform::cmd(terminal);
     c.args(before)
         .args(["sh", "-c", "\"$0\" \"$@\"; printf '\\nPress Enter to close.'; read -r _"])
-        .arg(&program)
+        .arg(program)
         .args(login_args(p))
-        .env("PATH", crate::sandbox::path_for(&program));
+        .env("PATH", crate::sandbox::path_for(program));
     // Polaris runs through XWayland; give the terminal the real session back.
     if std::env::var_os("WAYLAND_DISPLAY").is_none()
         && let Some(d) = std::env::var_os("POLARIS_WAYLAND_DISPLAY")
     {
         c.env("WAYLAND_DISPLAY", d);
     }
-    let mut child = c.spawn().context("could not open a terminal")?;
-    std::thread::spawn(move || child.wait());
-    Ok(())
+    spawn(c)
 }
 
 #[cfg(test)]
@@ -290,6 +365,7 @@ mod tests {
         assert_eq!(parse_auth(OpenCode, "", false), Auth::Unknown);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn output_is_cleaned_and_a_failure_is_a_failure() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -297,6 +373,16 @@ mod tests {
         c.arg("-c").arg("set -o pipefail; printf '\\033[32mone\\033[0m\\n10%%\\r100%%\\n'; false | cat");
         assert!(stream(c, &tx).await.is_err());
         assert_eq!((rx.recv().await.unwrap(), rx.recv().await.unwrap()), ("one".to_owned(), "100%".to_owned()));
+    }
+
+    #[test]
+    fn installers_fit_the_system() {
+        for p in ProviderKind::ALL {
+            let (_, needs) = installer(p);
+            assert_eq!(needs.contains(&"powershell"), cfg!(windows));
+        }
+        let c = mac_terminal(Path::new("/Users/a b/claude"), &["auth", "login"]);
+        assert_eq!(c.get_args().last().unwrap(), "'/Users/a b/claude' 'auth' 'login'");
     }
 
     #[test]

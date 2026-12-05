@@ -76,19 +76,8 @@ fn prepare(path: PathBuf, blur: u32) -> Task<Msg> {
     Task::perform(async move { tokio::task::spawn_blocking(work).await.ok().flatten() }, |h| Msg::Look(LookMsg::Ready(h)))
 }
 
-async fn dialog(title: &'static str, kdialog: &'static str, zenity: &'static str) -> Option<PathBuf> {
-    for (bin, args) in [("kdialog", vec!["--title", title, "--getopenfilename", ".", kdialog]), ("zenity", vec!["--file-selection", "--title", title, zenity])] {
-        if let Ok(out) = tokio::process::Command::new(bin).args(args).output().await {
-            if out.status.success() {
-                let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                return (!p.is_empty()).then(|| PathBuf::from(p));
-            }
-            if out.status.code() == Some(1) {
-                return None;
-            }
-        }
-    }
-    None
+async fn dialog(title: &'static str, extensions: &'static [&'static str]) -> Option<PathBuf> {
+    polaris_core::platform::pick(polaris_core::platform::Pick::File, title, extensions).await.into_iter().next()
 }
 
 impl App {
@@ -180,7 +169,7 @@ impl App {
                 self.persist();
             }
             LookMsg::ImportTheme => {
-                return Task::perform(dialog("Import a theme", "*.json|Theme files (*.json)", "--file-filter=Theme files | *.json"), |p| Msg::Look(LookMsg::ThemeFile(p)));
+                return Task::perform(dialog("Import a theme", &["json"]), |p| Msg::Look(LookMsg::ThemeFile(p)));
             }
             LookMsg::ThemeFile(Some(path)) => {
                 let read = std::fs::metadata(&path).map_err(anyhow::Error::from).and_then(|m| {
@@ -197,7 +186,7 @@ impl App {
             }
             LookMsg::ExportTheme => {
                 if let Some(theme) = self.custom_theme() {
-                    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                    let home = polaris_core::platform::home();
                     let dir = [home.join("Downloads"), home].into_iter().find(|d| d.is_dir()).unwrap_or_default();
                     let path = (1..).map(|n| dir.join(if n == 1 { format!("{}.json", theme.id) } else { format!("{}-{n}.json", theme.id) })).find(|p| !p.exists()).unwrap_or_default();
                     self.looks.note = Some(match std::fs::write(&path, serialize_file(theme)) {
@@ -207,7 +196,7 @@ impl App {
                 }
             }
             LookMsg::PickImage => {
-                return Task::perform(dialog("Choose a background", "*.png *.jpg *.jpeg *.webp *.gif|Images", "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.gif"), |p| Msg::Look(LookMsg::ImageFile(p)));
+                return Task::perform(dialog("Choose a background", &["png", "jpg", "jpeg", "webp", "gif"]), |p| Msg::Look(LookMsg::ImageFile(p)));
             }
             LookMsg::ImageFile(Some(path)) => match self.keep_background(&path) {
                 Ok(()) => return self.load_backdrop(),

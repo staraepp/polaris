@@ -1,3 +1,6 @@
+// A window app: no console behind it on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod composer_lists;
 mod connections;
 mod activity;
@@ -48,6 +51,7 @@ fn prefer_x11_for_file_drops() {
 }
 
 fn main() -> iced::Result {
+    polaris_core::platform::repair_path();
     // A desktop shortcut runs this: capture and leave, without a window.
     if let Some(code) = snapshots::command_line(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);

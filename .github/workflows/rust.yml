@@ -1,10 +1,13 @@
-# The native Rust app: typecheck, test and build. Nothing here uses secrets.
+# The native app: check, test, build and package for Linux, macOS and Windows.
+# A tag like `rust-v0.1.0` also collects the packages into a draft release.
 name: Rust
 
 on:
   push:
     branches:
       - main
+    tags:
+      - rust-v*
     paths:
       - rust/**
       - .github/workflows/rust.yml
@@ -23,29 +26,43 @@ concurrency:
 
 jobs:
   build:
-    name: Build (${{ matrix.arch }})
+    name: Build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-          - arch: x86_64
-            runner: ubuntu-24.04
+          # The older Ubuntu keeps the glibc requirement low.
+          - { name: linux-x86_64, os: linux, arch: x86_64, runner: ubuntu-22.04 }
+          - { name: linux-aarch64, os: linux, arch: aarch64, runner: ubuntu-22.04-arm }
+          - { name: macos-universal, os: macos, runner: macos-14 }
+          - { name: windows-x86_64, os: windows, arch: x86_64, runner: windows-latest }
+          - { name: windows-aarch64, os: windows, arch: aarch64, runner: windows-11-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     defaults:
       run:
+        shell: bash
         working-directory: rust
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: System libraries
+        if: matrix.os == 'linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev
 
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+
+      - name: Second Apple target
+        if: matrix.os == 'macos'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Link the Windows runtime into the program
+        if: matrix.os == 'windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
 
       - name: Cache
         uses: actions/cache@v4
@@ -54,7 +71,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: rust-${{ matrix.arch }}-${{ hashFiles('rust/Cargo.lock') }}
+          key: rust-${{ matrix.name }}-${{ hashFiles('rust/Cargo.lock') }}
 
       - name: Typecheck
         run: cargo check --workspace --all-targets --locked
@@ -65,21 +82,69 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-      - name: Build
-        run: cargo build --release -p polaris-app --locked
-
-      - name: Package
+      - name: Build and package (Linux)
+        if: matrix.os == 'linux'
         run: |
-          mkdir -p ../dist
-          cp target/release/polaris ../dist/polaris-rust
+          cargo build --release -p polaris-app --locked
+          packaging/linux.sh ${{ matrix.arch }}
+
+      - name: Build and package (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          cargo build --release -p polaris-app --locked --target aarch64-apple-darwin
+          cargo build --release -p polaris-app --locked --target x86_64-apple-darwin
+          packaging/macos.sh
+
+      - name: Build and package (Windows)
+        if: matrix.os == 'windows'
+        run: |
+          cargo build --release -p polaris-app --locked
+          mkdir -p ../dist/Polaris
+          cp target/release/polaris.exe ../LICENSE ../dist/Polaris/
           cd ../dist
-          tar -czf polaris-rust-${{ matrix.arch }}.tar.gz polaris-rust
-          sha256sum polaris-rust-${{ matrix.arch }}.tar.gz > polaris-rust-${{ matrix.arch }}.tar.gz.sha256
-          rm polaris-rust
+          7z a -tzip Polaris-windows-${{ matrix.arch }}.zip Polaris >/dev/null
+          rm -rf Polaris
+
+      - name: Start the built program
+        run: |
+          # `--snapshot` with SnapShots off prints why and exits: it proves the
+          # program loads on this system without needing a display.
+          bin=target/release/polaris
+          [ "${{ matrix.os }}" = macos ] && bin=target/aarch64-apple-darwin/release/polaris
+          [ "${{ matrix.os }}" = windows ] && bin=target/release/polaris.exe
+          home=$(mktemp -d)
+          status=0
+          POLARIS_HOME="$home" "$bin" --snapshot screen || status=$?
+          test "$status" = 1
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
+          ls -l
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: polaris-rust-${{ matrix.arch }}
+          name: polaris-${{ matrix.name }}
           path: dist/
           if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/rust-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "Polaris Rust ${GITHUB_REF_NAME#rust-v}" --generate-notes

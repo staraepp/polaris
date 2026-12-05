@@ -13,7 +13,6 @@
 
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -54,24 +53,145 @@ fn read_frame(s: &mut impl Read) -> std::io::Result<(u32, Value)> {
     Ok((op, serde_json::from_slice(&body).unwrap_or(Value::Null)))
 }
 
-/// Every place Discord (native, Snap, Flatpak, Vesktop bridges) may keep its socket.
-fn socket_paths() -> Vec<PathBuf> {
-    let base = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
-        .iter()
-        .find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let mut dirs = vec![
-        base.clone(),
-        base.join("snap.discord"),
-        base.join("app/com.discordapp.Discord"),
-        base.join("app/com.discordapp.DiscordCanary"),
-        base.join("app/dev.vencord.Vesktop"),
-    ];
-    if base != Path::new("/tmp") {
-        dirs.push(PathBuf::from("/tmp"));
+/// Discord's local socket on Linux and macOS.
+#[cfg(unix)]
+mod ipc {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    /// Every place Discord (native, Snap, Flatpak, Vesktop bridges) may keep its socket.
+    pub fn socket_paths() -> Vec<PathBuf> {
+        let base = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+            .iter()
+            .find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let mut dirs = vec![
+            base.clone(),
+            base.join("snap.discord"),
+            base.join("app/com.discordapp.Discord"),
+            base.join("app/com.discordapp.DiscordCanary"),
+            base.join("app/dev.vencord.Vesktop"),
+        ];
+        if base != Path::new("/tmp") {
+            dirs.push(PathBuf::from("/tmp"));
+        }
+        dirs.iter().flat_map(|d| (0..10).map(move |i| d.join(format!("discord-ipc-{i}")))).filter(|p| p.exists()).collect()
     }
-    dirs.iter().flat_map(|d| (0..10).map(move |i| d.join(format!("discord-ipc-{i}")))).filter(|p| p.exists()).collect()
+
+    pub struct Pipe(UnixStream);
+
+    impl Pipe {
+        /// Reads and writes give up after five seconds until [`Pipe::ready`].
+        pub fn connect(path: &Path) -> std::io::Result<Pipe> {
+            let s = UnixStream::connect(path)?;
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+            Ok(Pipe(s))
+        }
+        pub fn ready(&mut self) {
+            let _ = self.0.set_read_timeout(None);
+        }
+        pub fn try_clone(&self) -> std::io::Result<Pipe> {
+            self.0.try_clone().map(Pipe)
+        }
+        pub fn close(&self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+}
+
+/// Discord's named pipe on Windows.
+#[cfg(windows)]
+mod ipc {
+    use std::fs::File;
+    use std::io::{Error, ErrorKind, Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(pipe: *mut core::ffi::c_void, buffer: *mut u8, size: u32, read: *mut u32, available: *mut u32, left: *mut u32) -> i32;
+    }
+
+    pub fn socket_paths() -> Vec<PathBuf> {
+        (0..10).map(|i| PathBuf::from(format!(r"\\?\pipe\discord-ipc-{i}"))).collect()
+    }
+
+    /// A pipe handle serializes its operations, so a read must never sit
+    /// waiting while we want to write: reads start only once data is there.
+    pub struct Pipe {
+        file: File,
+        closed: Arc<AtomicBool>,
+        timeout: Option<Duration>,
+    }
+
+    impl Pipe {
+        pub fn connect(path: &Path) -> std::io::Result<Pipe> {
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+            Ok(Pipe { file, closed: Arc::default(), timeout: Some(Duration::from_secs(5)) })
+        }
+        pub fn ready(&mut self) {
+            self.timeout = None;
+        }
+        pub fn try_clone(&self) -> std::io::Result<Pipe> {
+            Ok(Pipe { file: self.file.try_clone()?, closed: self.closed.clone(), timeout: self.timeout })
+        }
+        pub fn close(&self) {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+        fn available(&self) -> std::io::Result<u32> {
+            let mut n = 0;
+            // SAFETY: the handle is open for the life of `self`; only `n` is written.
+            let ok = unsafe { PeekNamedPipe(self.file.as_raw_handle().cast(), std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut n, std::ptr::null_mut()) };
+            if ok == 0 { Err(Error::last_os_error()) } else { Ok(n) }
+        }
+    }
+
+    impl Read for Pipe {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let since = Instant::now();
+            while self.available()? == 0 {
+                if self.closed.load(Ordering::SeqCst) {
+                    return Err(ErrorKind::ConnectionAborted.into());
+                }
+                if self.timeout.is_some_and(|t| since.elapsed() > t) {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            self.file.read(buf)
+        }
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.file.write(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 }
 
 /// `POLARIS_DISCORD_DEBUG=1` prints the IPC conversation to stderr.
@@ -83,16 +203,14 @@ fn dbg_log(msg: &str) {
 
 /// One live connection that has finished the handshake.
 struct Conn {
-    stream: Arc<Mutex<UnixStream>>,
+    stream: Arc<Mutex<ipc::Pipe>>,
     dead: Arc<AtomicBool>,
 }
 
 impl Conn {
     fn open(client_id: &str) -> Option<Conn> {
-        for path in socket_paths() {
-            let Ok(mut s) = UnixStream::connect(&path) else { continue };
-            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+        for path in ipc::socket_paths() {
+            let Ok(mut s) = ipc::Pipe::connect(&path) else { continue };
             if s.write_all(&encode_frame(OP_HANDSHAKE, &json!({"v": 1, "client_id": client_id}))).is_err() {
                 continue;
             }
@@ -104,7 +222,7 @@ impl Conn {
                     continue;
                 }
             }
-            let _ = s.set_read_timeout(None);
+            s.ready();
             let Ok(reader) = s.try_clone() else { continue };
             let stream = Arc::new(Mutex::new(s));
             let dead = Arc::new(AtomicBool::new(false));
@@ -162,7 +280,7 @@ impl Drop for Conn {
         // Clear the card on the way out; Discord also drops it when the socket closes.
         let _ = self.set_activity(0, None);
         if let Ok(s) = self.stream.lock() {
-            let _ = s.shutdown(std::net::Shutdown::Both);
+            s.close();
         }
     }
 }

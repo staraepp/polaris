@@ -8,25 +8,19 @@
 use crate::usage::{Window, get_with_token, parse_iso};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
-use tokio::process::Command;
 
 /// A CLI on `PATH` or in the usual per-user folders.
 fn find(name: &str) -> Option<PathBuf> {
-    let mut path = std::env::var("PATH").unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        for rel in [".local/bin", ".opencode/bin", ".bun/bin", ".npm-global/bin"] {
-            path.push(':');
-            path.push_str(&Path::new(&home).join(rel).to_string_lossy());
-        }
-    }
+    let home = crate::platform::home();
+    let path = crate::platform::join_path(&std::env::var("PATH").unwrap_or_default(), [".local/bin", ".opencode/bin", ".bun/bin", ".npm-global/bin"].map(|rel| home.join(rel)));
     crate::sandbox::find_in_path(name, &path)
 }
 
 async fn json_of(bin: &str, args: &[&str]) -> Result<Value> {
     let program = find(bin).with_context(|| format!("The `{bin}` CLI was not found"))?;
-    let run = Command::new(program).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let run = crate::platform::acmd(program).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
     let out = tokio::time::timeout(Duration::from_secs(45), run).await.with_context(|| format!("`{bin}` did not answer in time"))??;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);

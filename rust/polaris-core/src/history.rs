@@ -295,7 +295,7 @@ pub fn scan_in(claude: &Path, codex: &Path, opencode: &Path) -> Vec<Entry> {
 }
 
 pub fn scan() -> Vec<Entry> {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home = crate::platform::home();
     let dir = |var: &str, rel: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(rel));
     scan_in(&dir("CLAUDE_CONFIG_DIR", ".claude"), &dir("CODEX_HOME", ".codex"), &crate::import::opencode_data_dir())
 }
@@ -341,7 +341,7 @@ pub async fn rates() -> Rates {
     let path = crate::store::home_dir().join("model-prices.json");
     let age = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|m| m.elapsed().ok());
     if age.is_none_or(|a| a.as_secs() > PRICES_TTL) {
-        let got = tokio::process::Command::new("curl")
+        let got = crate::platform::acmd("curl")
             .args(["-q", "-sS", "-f", "-m", "20", "--proto", "=https", PRICES_URL])
             .output()
             .await;

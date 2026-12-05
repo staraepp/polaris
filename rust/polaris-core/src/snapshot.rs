@@ -40,6 +40,10 @@ pub enum Tool {
     Wlroots,
     Spectacle,
     GnomeScreenshot,
+    /// macOS's `screencapture`.
+    Mac,
+    /// .NET through PowerShell: the whole screen only.
+    Windows,
 }
 
 impl Tool {
@@ -49,14 +53,22 @@ impl Tool {
             Tool::Wlroots => "grim and slurp",
             Tool::Spectacle => "Spectacle",
             Tool::GnomeScreenshot => "GNOME Screenshot",
+            Tool::Mac => "screencapture (macOS asks for Screen Recording permission)",
+            Tool::Windows => "PowerShell",
         }
     }
 
     pub fn modes(self) -> &'static [Mode] {
         match self {
             Tool::Wlroots => &[Mode::Region, Mode::Screen],
+            Tool::Windows => &[Mode::Screen],
             _ => &Mode::ALL,
         }
+    }
+
+    /// `mode` if this tool can do it, else its closest.
+    pub fn supported(self, mode: Mode) -> Mode {
+        if self.modes().contains(&mode) { mode } else { self.modes()[0] }
     }
 }
 
@@ -82,6 +94,12 @@ pub fn choose(desktop: &str, hyprland: bool, has: impl Fn(&str) -> bool) -> Opti
 }
 
 pub fn detect() -> Option<Tool> {
+    if cfg!(target_os = "macos") {
+        return Some(Tool::Mac);
+    }
+    if cfg!(windows) {
+        return Some(Tool::Windows);
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
     choose(&desktop, std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(), |p| find_in_path(p, &path).is_some())
@@ -90,7 +108,7 @@ pub fn detect() -> Option<Tool> {
 /// A program that talks to the compositor. The app itself runs through
 /// XWayland and keeps the real Wayland display under another name.
 fn tool(program: &str) -> Command {
-    let mut c = Command::new(program);
+    let mut c = crate::platform::cmd(program);
     if std::env::var_os("WAYLAND_DISPLAY").is_none()
         && let Some(d) = std::env::var_os("POLARIS_WAYLAND_DISPLAY")
     {
@@ -161,6 +179,29 @@ fn shoot(with: Tool, mode: Mode, to: &Path) -> Result<()> {
             c.arg("-f").arg(to);
             run(c)
         }
+        Tool::Mac => {
+            let mut c = tool("screencapture");
+            // `-x`: silent, Polaris plays the sound the user chose.
+            c.arg("-x");
+            match mode {
+                Mode::Window => drop(c.args(["-i", "-W"])),
+                Mode::Region => drop(c.args(["-i", "-s"])),
+                Mode::Screen => {}
+            }
+            c.arg(to);
+            run(c)
+        }
+        Tool::Windows => {
+            let script = "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
+                Add-Type -Name D -Namespace P -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware();'; [P.D]::SetProcessDPIAware() | Out-Null; \
+                $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; \
+                $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); \
+                $i.Save($env:POLARIS_SNAPSHOT_TO, [System.Drawing.Imaging.ImageFormat]::Png)";
+            let mut c = tool("powershell");
+            // The path goes through the environment, never into the script text.
+            c.args(["-NoProfile", "-Command", script]).env("POLARIS_SNAPSHOT_TO", to);
+            run(c)
+        }
     }
 }
 
@@ -171,8 +212,8 @@ pub fn inbox(home: &Path) -> PathBuf {
 /// Takes a capture into the inbox. The file appears under its final name only
 /// once complete, readable by the owner alone.
 pub fn capture(home: &Path, mode: Mode) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let with = detect().context("No screenshot tool found. Install grim and slurp, Spectacle or GNOME Screenshot.")?;
+    let mode = with.supported(mode);
     let dir = inbox(home);
     crate::store::private_dir(home)?;
     crate::store::private_dir(&dir)?;
@@ -183,7 +224,8 @@ pub fn capture(home: &Path, mode: Mode) -> Result<PathBuf> {
         if std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) == 0 {
             bail!("Capture cancelled.");
         }
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&part, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
         std::fs::rename(&part, &done)?;
         Ok(done)
     });
@@ -213,11 +255,15 @@ pub fn waiting(home: &Path, keep: Duration) -> Vec<PathBuf> {
 
 /// The camera click, through whichever player the desktop has.
 pub fn play_sound() {
-    let file = "/usr/share/sounds/freedesktop/stereo/camera-shutter.oga";
+    let (file, players): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("/System/Library/Sounds/Tink.aiff", &["afplay"])
+    } else {
+        ("/usr/share/sounds/freedesktop/stereo/camera-shutter.oga", &["pw-play", "paplay"])
+    };
     if !Path::new(file).exists() {
         return;
     }
-    for player in ["pw-play", "paplay"] {
+    for player in players {
         if tool(player).arg(file).status().is_ok() {
             return;
         }
@@ -237,6 +283,8 @@ mod tests {
         assert_eq!(choose("sway", false, all), Some(Tool::Wlroots));
         assert_eq!(choose("KDE", false, |p| p == "grim" || p == "slurp"), Some(Tool::Wlroots));
         assert_eq!(choose("KDE", false, |_| false), None);
+        assert_eq!(Tool::Windows.supported(Mode::Region), Mode::Screen);
+        assert_eq!(Tool::Mac.supported(Mode::Region), Mode::Region);
     }
 
     #[test]
