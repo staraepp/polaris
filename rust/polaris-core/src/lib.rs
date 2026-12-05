@@ -19,6 +19,7 @@ pub mod model;
 pub mod provider;
 pub mod quota;
 pub mod sandbox;
+pub mod schedule;
 pub mod settle;
 pub mod skills;
 pub mod store;

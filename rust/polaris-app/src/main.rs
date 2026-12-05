@@ -18,6 +18,7 @@ mod settings_view;
 mod shot;
 mod sidebar;
 mod skills_view;
+mod tasks;
 mod theme;
 mod uifont;
 mod usage_view;

@@ -231,6 +231,7 @@ pub enum Msg {
     UsageDays(u32),
     ImportTab(crate::pages::ImportTab),
     SessionsScanned(Vec<polaris_core::import::Folder>),
+    Task(crate::tasks::TaskMsg),
     HistoryLoaded(polaris_core::history::History),
     PickFolder(PathBuf),
     PickAll(bool),
@@ -509,6 +510,8 @@ pub struct App {
     pub quota_pending: u8,
     quota_at: u64,
     /// What the agent CLIs recorded on this computer (`None` until first read).
+    /// The scheduled task being edited.
+    pub draft: Option<crate::tasks::Draft>,
     pub history: Option<polaris_core::history::History>,
     history_loading: bool,
     pub usage_tab: crate::pages::UsageTab,
@@ -545,6 +548,12 @@ impl App {
                 Some(format!("Could not read saved state ({e:#}). Starting empty.")),
             ),
         };
+        // A run that was cut off by quitting did not finish.
+        let mut store = store;
+        for task in store.state.tasks.iter_mut().filter(|t| t.last_status == polaris_core::schedule::RunStatus::Running) {
+            task.last_status = polaris_core::schedule::RunStatus::Failed;
+            task.last_error = Some("Polaris closed during the run.".into());
+        }
         let dark = match std::env::var("POLARIS_THEME").ok().as_deref() {
             Some("light") => false,
             Some("dark") => true,
@@ -568,6 +577,7 @@ impl App {
             drop_hover: false,
             menu: None,
             thread_menu: None,
+            draft: None,
             history: None,
             history_loading: false,
             usage_tab: crate::pages::UsageTab::Limits,
@@ -653,6 +663,24 @@ impl App {
             Ok(page @ ("cost" | "tokens")) => {
                 app.page = Page::Usage;
                 app.usage_tab = if page == "cost" { crate::pages::UsageTab::Cost } else { crate::pages::UsageTab::Tokens };
+            }
+            Ok("tasks") => {
+                if let Some(p) = app.store.state.projects.first() {
+                    let task = |title: &str, schedule| polaris_core::schedule::Task {
+                        id: new_id("task"), title: title.into(), prompt: "Summarize what changed.".into(), enabled: true, schedule,
+                        project_id: p.id.clone(), provider: ProviderKind::Claude, model: None, access: Access::Auto, same_thread: false,
+                        thread_id: None, next_run_at: Some(now_secs() + 5000), last_run_at: None, last_status: Default::default(), last_error: None, run_count: 0,
+                    };
+                    app.store.state.tasks = vec![
+                        task("Morning summary", polaris_core::schedule::Schedule::FixedTime { minutes: 540, weekdays: vec![1, 2, 3, 4, 5] }),
+                        task("Check the build", polaris_core::schedule::Schedule::Interval { every_secs: 7200 }),
+                    ];
+                }
+                app.page = Page::Settings(Section::ScheduledTasks);
+            }
+            Ok("taskform") => {
+                app.page = Page::Settings(Section::ScheduledTasks);
+                let _ = app.task_update(crate::tasks::TaskMsg::New);
             }
             Ok("skills") => {
                 app.page = Page::Skills;
@@ -907,7 +935,7 @@ impl App {
             Msg::GoHome => {
                 self.page = Page::Dashboard;
                 self.hour = local_hour();
-                return self.fetch_quota(false);
+                return Task::batch([self.fetch_quota(false), self.load_history()]);
             }
             Msg::GoWorkspace => self.page = Page::Workspace,
             Msg::GoTools => self.page = Page::Tools,
@@ -1179,6 +1207,7 @@ impl App {
             Msg::CloseSettings => self.page = Page::Dashboard,
             Msg::GoSection(s) => {
                 self.page = Page::Settings(s);
+                self.draft = None;
                 if s == Section::Providers {
                     return load_providers();
                 }
@@ -1384,6 +1413,7 @@ impl App {
                 self.history = Some(history);
                 self.history_loading = false;
             }
+            Msg::Task(msg) => return self.task_update(msg),
             Msg::UsageTab(tab) => self.usage_tab = tab,
             Msg::UsageDays(days) => self.usage_days = days,
             Msg::ImportTab(tab) => self.import_tab = tab,
@@ -1434,6 +1464,7 @@ impl App {
                 if let Some(id) = self.active_thread.clone() {
                     if let Some(h) = self.running.remove(&id) {
                         h.abort();
+                        self.task_stopped(&id, "Stopped.");
                         self.finish_turn(&id);
                     }
                 }
@@ -1561,10 +1592,13 @@ impl App {
                     self.hour = local_hour();
                 }
                 self.sync_presence();
+                // Scheduled tasks are checked every 15 s.
+                let tasks = if self.ticks % 3 == 0 { self.run_due_tasks() } else { Task::none() };
                 // The composer glow and usage button need fresh limits without opening the popup.
                 if self.ticks % 60 == 0 {
-                    return self.fetch_usage();
+                    return Task::batch([tasks, self.fetch_usage(), self.load_history()]);
                 }
+                return tasks;
             }
             Msg::RefreshGit => return self.git_all(),
             Msg::PillAt(kind, r) => {
@@ -1644,12 +1678,23 @@ impl App {
         if (prompt.is_empty() && self.attachments.is_empty()) || self.running.contains_key(&thread_id) {
             return Task::none();
         }
+        if self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).is_none() {
+            return Task::none();
+        }
+        self.editor = text_editor::Content::new();
+        let attachments = std::mem::take(&mut self.attachments);
+        self.start_turn(thread_id, prompt, attachments)
+    }
+
+    /// Sends a prompt in a thread, whether or not it is the one on screen.
+    pub fn start_turn(&mut self, thread_id: String, prompt: String, attachments: Vec<polaris_core::attachment::Attachment>) -> Task<Msg> {
+        if self.running.contains_key(&thread_id) {
+            return Task::none();
+        }
         let Some(thread) = self.thread(&thread_id).cloned() else { return Task::none() };
         let Some(project) = self.project(&thread.project_id).cloned() else { return Task::none() };
 
         self.markdown_for(&thread_id);
-        self.editor = text_editor::Content::new();
-        let attachments = std::mem::take(&mut self.attachments);
         // Compressed context from the chat this one replaced goes ahead of the first prompt, once.
         let seed = self.store.thread_mut(&thread_id).and_then(|t| t.seed.take());
         let sent = match &seed {
@@ -1745,12 +1790,13 @@ impl App {
         }
     }
 
-    fn persist(&mut self) {
+    pub fn persist(&mut self) {
         let r = self.store.save();
         self.report(r);
     }
 
     fn finish_turn(&mut self, thread_id: &str) {
+        self.task_turn_ended(thread_id);
         self.running.remove(thread_id);
         self.live.remove(thread_id);
         self.tool_calls.remove(thread_id);
