@@ -59,7 +59,7 @@ pub fn ensure() {
     if std::env::var_os("POLARIS_NO_DESKTOP_ENTRY").is_some() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(exe) = polaris_core::platform::this_program() else { return };
     // `cargo run` builds live in `target/`; they come and go, so do not point the menu at them.
     if exe.components().any(|c| c.as_os_str() == "target") {
         return;
