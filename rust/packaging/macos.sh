@@ -55,5 +55,10 @@ ditto -c -k --keepParent "$app" "$dist/Polaris-macos-universal.zip"
 mkdir "$work/dmg"
 cp -R "$app" "$work/dmg/"
 ln -s /Applications "$work/dmg/Applications"
-hdiutil create -quiet -volname "Polaris Rust" -srcfolder "$work/dmg" -ov -format UDZO "$dist/Polaris-macos-universal.dmg"
+# On build machines the first try can fail with "Resource busy".
+for try in 1 2 3 4 5; do
+  hdiutil create -volname "Polaris Rust" -srcfolder "$work/dmg" -fs HFS+ -ov -format UDZO "$dist/Polaris-macos-universal.dmg" && break
+  [ "$try" = 5 ] && exit 1
+  sleep 5
+done
 rm -rf "$work"
