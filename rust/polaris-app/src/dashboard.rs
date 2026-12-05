@@ -181,7 +181,7 @@ impl App {
     pub fn dashboard_page(&self, t: Tokens) -> El<'_> {
         let working = self.running.len();
         let greeting = row![
-            crate::view::orbie(t, t.s(40.0), if working > 0 { crate::bot::Mood::Working } else { crate::bot::Mood::Idle }, !self.settings().calm),
+            crate::view::orbie(t, t.s(46.0), if working > 0 { crate::bot::Mood::Working } else { crate::bot::Mood::Idle }, !self.settings().calm),
             column![
                 text(greeting_for(self.hour)).size(t.s(18.0)),
                 text(pulse_sentence(working)).size(t.s(14.0)).color(t.muted_foreground),
