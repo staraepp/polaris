@@ -80,8 +80,8 @@ pub fn dir_name(url: &str) -> String {
 pub fn expand_home(p: &str) -> PathBuf {
     let p = p.trim();
     match p.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
-        None if p == "~" => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()),
+        Some(rest) => crate::platform::home().join(rest),
+        None if p == "~" => crate::platform::home(),
         None => PathBuf::from(p),
     }
 }
@@ -98,7 +98,7 @@ pub async fn clone_repo(host: Host, input: &str, parent: &Path) -> Result<PathBu
     if dest.exists() && std::fs::read_dir(&dest).map(|mut d| d.next().is_some()).unwrap_or(false) {
         bail!("{} already exists and is not empty", dest.display());
     }
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = crate::platform::acmd("git");
     // `--` ends option parsing; the protocol allowlist blocks `ext::` (runs a
     // command) and other transports a pasted URL could use.
     cmd.arg("clone").arg("--").arg(&url).arg(&dest).env("GIT_TERMINAL_PROMPT", "0").env("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file").stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -123,7 +123,7 @@ pub fn create_folder(parent: &Path, name: &str, git_init: bool) -> Result<PathBu
     }
     std::fs::create_dir_all(&dest)?;
     if git_init {
-        let _ = std::process::Command::new("git").arg("init").arg("-q").arg(&dest).status();
+        let _ = crate::platform::cmd("git").arg("init").arg("-q").arg(&dest).status();
     }
     Ok(dest)
 }

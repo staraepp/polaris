@@ -78,6 +78,11 @@ fn home_bins(home: &std::path::Path) -> Vec<PathBuf> {
         .iter()
         .map(|rel| home.join(rel))
         .collect();
+    if cfg!(windows) {
+        dirs.extend(["AppData/Roaming/npm", "AppData/Local/Programs/OpenAI/Codex/bin", "AppData/Local/pnpm", "scoop/shims"].map(|rel| home.join(rel)));
+    } else if cfg!(target_os = "macos") {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
     // Node version managers keep one folder per version: newest first.
     for (root, bin) in [(".nvm/versions/node", "bin"), (".local/share/fnm/node-versions", "installation/bin")] {
         let mut versions: Vec<PathBuf> = std::fs::read_dir(home.join(root)).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -94,15 +99,8 @@ fn version_key(path: &std::path::Path) -> Vec<u32> {
 
 /// Finds the agent binary on `$PATH` (or common install dirs).
 pub fn locate(provider: ProviderKind) -> Option<PathBuf> {
-    let name = provider.binary();
-    let mut path = std::env::var("PATH").unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        for dir in home_bins(&PathBuf::from(home)) {
-            path.push(':');
-            path.push_str(&dir.to_string_lossy());
-        }
-    }
-    crate::sandbox::find_in_path(name, &path)
+    let path = crate::platform::join_path(&std::env::var("PATH").unwrap_or_default(), home_bins(&crate::platform::home()));
+    crate::sandbox::find_in_path(provider.binary(), &path)
 }
 
 pub(crate) fn short(s: &str, max: usize) -> String {

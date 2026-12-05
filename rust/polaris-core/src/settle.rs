@@ -68,12 +68,13 @@ pub fn presets(now: u64, offset: i64) -> Vec<Preset> {
     out
 }
 
-/// Local time minus UTC in seconds, as the system's `date` reports it.
+/// Local time minus UTC in seconds.
 pub fn local_offset() -> i64 {
-    std::process::Command::new("date").arg("+%z").output().ok().and_then(|o| parse_offset(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or(0)
+    crate::platform::local_offset()
 }
 
-fn parse_offset(s: &str) -> Option<i64> {
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn parse_offset(s: &str) -> Option<i64> {
     if s.len() != 5 {
         return None;
     }

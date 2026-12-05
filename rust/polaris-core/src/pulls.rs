@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum State {
@@ -176,7 +175,7 @@ pub fn parse_detail(json: &str, url: &str, diff: String) -> Result<Detail> {
 
 async fn gh(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
     let program = crate::sandbox::find_in_path("gh", &std::env::var("PATH").unwrap_or_default()).context("The GitHub CLI (gh) is not installed.")?;
-    let mut child = Command::new(program)
+    let mut child = crate::platform::acmd(program)
         .args(args)
         .current_dir(dir)
         .env("GH_PROMPT_DISABLED", "1")
@@ -268,7 +267,7 @@ pub async fn act(dir: PathBuf, url: String, action: Action) -> Result<()> {
 /// uncommitted work.
 pub async fn checkout(dir: PathBuf, url: String) -> Result<()> {
     let url = checked(&url)?;
-    let status = Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain", "--untracked-files=no"]).output().await?;
+    let status = crate::platform::acmd("git").arg("-C").arg(&dir).args(["status", "--porcelain", "--untracked-files=no"]).output().await?;
     if !status.status.success() {
         bail!("This project is not a git repository.");
     }

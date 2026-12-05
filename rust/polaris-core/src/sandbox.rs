@@ -65,8 +65,9 @@ pub fn bwrap_available() -> bool {
 }
 
 pub fn find_in_path(name: &str, path_env: &str) -> Option<PathBuf> {
+    let names = crate::platform::program_names(name);
     std::env::split_paths(path_env)
-        .map(|d| d.join(name))
+        .flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>())
         .find(|p| p.is_file())
 }
 
@@ -75,7 +76,9 @@ pub fn find_in_path(name: &str, path_env: &str) -> Option<PathBuf> {
 pub fn path_for(program: &Path) -> String {
     let path = std::env::var("PATH").unwrap_or_default();
     match program.parent().filter(|d| d.is_absolute()) {
-        Some(dir) if !std::env::split_paths(&path).any(|d| d == dir) => format!("{}:{path}", dir.display()),
+        Some(dir) if !std::env::split_paths(&path).any(|d| d == dir) => {
+            std::env::join_paths(std::iter::once(dir.to_owned()).chain(std::env::split_paths(&path))).map_or(path, |p| p.to_string_lossy().into_owned())
+        }
         _ => path,
     }
 }
@@ -177,16 +180,16 @@ pub fn command(
         })?;
         let spec = SandboxSpec {
             project_dir: project_dir.to_owned(),
-            home: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()),
+            home: crate::platform::home(),
             program: program.to_owned(),
             path_env,
             read_only,
         };
         prepare_locked(&spec.home);
-        cmd = Command::new(bwrap);
+        cmd = crate::platform::acmd(bwrap);
         cmd.args(bwrap_args(&spec)).arg("--").arg(program).args(args);
     } else {
-        cmd = Command::new(program);
+        cmd = crate::platform::acmd(program);
         cmd.args(args).current_dir(project_dir);
     }
     cmd.env("PATH", path_for(program));
@@ -194,7 +197,8 @@ pub fn command(
     Ok(cmd)
 }
 
-#[cfg(test)]
+/// bubblewrap, and so these tests, are Linux only.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::model::new_id;

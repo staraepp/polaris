@@ -215,7 +215,7 @@ impl App {
             }
             PrMsg::Browser => {
                 if let Some(url) = self.prs.pick.as_deref().filter(|u| u.starts_with("https://")) {
-                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                    polaris_core::platform::open_url(&url);
                 }
             }
         }

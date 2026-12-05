@@ -1,7 +1,6 @@
 //! Read-only git facts for the right-hand panel.
 
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GitInfo {
@@ -12,7 +11,7 @@ pub struct GitInfo {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().ok()?;
+    let out = crate::platform::cmd("git").arg("-C").arg(dir).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 

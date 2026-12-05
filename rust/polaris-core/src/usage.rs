@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::path::PathBuf;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -30,7 +29,7 @@ pub struct Usage {
 fn credentials_path() -> PathBuf {
     let home = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"));
+        .unwrap_or_else(|| crate::platform::home().join(".claude"));
     home.join(".credentials.json")
 }
 
@@ -70,7 +69,7 @@ pub(crate) async fn get_with_token(token: &str, url: &str, headers: &[&str], own
     for h in headers {
         config.push_str(&format!("header = \"{h}\"\n"));
     }
-    let mut child = Command::new("curl")
+    let mut child = crate::platform::acmd("curl")
         // `-q` first: ignore ~/.curlrc. `--proto =https`: never follow a redirect to another scheme.
         .args(["-q", "-sS", "-m", "15", "--proto", "=https", "--config", "-", "-w", "\n%{http_code}", url])
         .stdin(std::process::Stdio::piped())
@@ -143,8 +142,17 @@ pub(crate) fn parse_iso(s: &str) -> Option<u64> {
 /// Unix seconds to ISO 8601 (UTC), for tests that need a recent timestamp.
 #[cfg(test)]
 pub(crate) fn tests_iso(secs: u64) -> String {
-    let out = std::process::Command::new("date").args(["-u", "-d", &format!("@{secs}"), "+%Y-%m-%dT%H:%M:%S.000Z"]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Days since 1970 to a calendar date (Howard Hinnant's `civil_from_days`).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z", rest / 3600, rest / 60 % 60, rest % 60)
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@ pub fn script(program: &str, args: &[OsString], envs: &[(&str, String)], dir: &s
 
 fn ssh(remote: &Remote) -> Result<Command> {
     check_target(&remote.target)?;
-    let mut c = Command::new("ssh");
+    let mut c = crate::platform::acmd("ssh");
     c.args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ForwardAgent=no"]);
     if let Some(p) = remote.port {
         c.arg("-p").arg(p.to_string());
@@ -127,6 +127,7 @@ pub async fn probe(remote: &Remote, dir: Option<&str>) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
@@ -138,6 +139,7 @@ mod tests {
         assert!(check_dir("~/app").is_ok() && check_dir("app").is_err());
     }
 
+    #[cfg(unix)]
     fn sh(script: &str) -> Command {
         let mut c = Command::new("sh");
         c.arg("-c").arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -145,6 +147,7 @@ mod tests {
     }
 
     /// Runs the real script through the same two layers of shell ssh gives it.
+    #[cfg(unix)]
     #[tokio::test]
     async fn script_passes_arguments_input_and_status_unchanged() {
         let nasty = "it's \"$(touch /tmp/never)\"; `x` \\ \n*";
@@ -156,6 +159,7 @@ mod tests {
         assert_eq!(out.status.code(), Some(7));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn agent_stops_when_the_connection_goes_away() {
         let mark = std::env::temp_dir().join(format!("polaris-remote-{}", std::process::id()));

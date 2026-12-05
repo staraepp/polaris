@@ -160,7 +160,11 @@ impl App {
         for p in ProviderKind::ALL {
             page = page.push(self.provider_card(t, p));
         }
-        let bwrap = if self.bwrap { "Installed." } else { "Not installed: add the bubblewrap package with your system's package manager." };
+        let bwrap = match self.bwrap {
+            true => "Installed.",
+            false if cfg!(target_os = "linux") => "Not installed: add the bubblewrap package with your system's package manager.",
+            false => "Only available on Linux.",
+        };
         page.push(card(
             t,
             Some("Isolation"),

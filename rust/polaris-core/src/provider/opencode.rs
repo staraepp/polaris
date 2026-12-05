@@ -68,7 +68,7 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
     let mut probe = match &req.remote {
         Some(r) => crate::remote::command(r, "opencode", &["--version".into()], &[], &req.project_dir.to_string_lossy())?,
         None => {
-            let mut c = tokio::process::Command::new(&program);
+            let mut c = crate::platform::acmd(&program);
             c.arg("--version");
             c
         }
