@@ -231,6 +231,7 @@ pub enum Msg {
     UsageDays(u32),
     ImportTab(crate::pages::ImportTab),
     SessionsScanned(Vec<polaris_core::import::Folder>),
+    HistoryLoaded(polaris_core::history::History),
     PickFolder(PathBuf),
     PickAll(bool),
     ImportFolders,
@@ -507,6 +508,9 @@ pub struct App {
     pub opencode: Option<Result<polaris_core::quota::OpenCode, String>>,
     pub quota_pending: u8,
     quota_at: u64,
+    /// What the agent CLIs recorded on this computer (`None` until first read).
+    pub history: Option<polaris_core::history::History>,
+    history_loading: bool,
     pub usage_tab: crate::pages::UsageTab,
     pub usage_days: u32,
     pub import_tab: crate::pages::ImportTab,
@@ -564,6 +568,8 @@ impl App {
             drop_hover: false,
             menu: None,
             thread_menu: None,
+            history: None,
+            history_loading: false,
             usage_tab: crate::pages::UsageTab::Limits,
             usage_days: 30,
             import_tab: crate::pages::ImportTab::Sessions,
@@ -644,6 +650,10 @@ impl App {
                 app.thread_menu = app.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| ThreadMenu { thread_id: t.id.clone(), at: Point::new(140.0, 120.0), snoozing: true });
                 app.page = Page::Chat;
             }
+            Ok(page @ ("cost" | "tokens")) => {
+                app.page = Page::Usage;
+                app.usage_tab = if page == "cost" { crate::pages::UsageTab::Cost } else { crate::pages::UsageTab::Tokens };
+            }
             Ok("skills") => {
                 app.page = Page::Skills;
                 app.load_skills();
@@ -677,7 +687,7 @@ impl App {
             app.markdown_for(&id);
         }
         let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
-        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false)]);
+        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history()]);
         app.sync_presence();
         let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
@@ -863,7 +873,7 @@ impl App {
             }
             Msg::GoUsage => {
                 self.page = Page::Usage;
-                return Task::batch([self.fetch_usage(), self.fetch_quota(false)]);
+                return Task::batch([self.fetch_usage(), self.fetch_quota(false), self.load_history()]);
             }
             Msg::AntigravityLoaded(r) => {
                 self.quota_pending = self.quota_pending.saturating_sub(1);
@@ -1370,6 +1380,10 @@ impl App {
                 iced::theme::Mode::Dark => self.system_dark = true,
                 iced::theme::Mode::None => {}
             },
+            Msg::HistoryLoaded(history) => {
+                self.history = Some(history);
+                self.history_loading = false;
+            }
             Msg::UsageTab(tab) => self.usage_tab = tab,
             Msg::UsageDays(days) => self.usage_days = days,
             Msg::ImportTab(tab) => self.import_tab = tab,
@@ -1556,7 +1570,7 @@ impl App {
             Msg::PillAt(kind, r) => {
                 self.pill_at.insert(kind, r);
             }
-            Msg::RefreshUsage => return Task::batch([self.fetch_usage(), self.fetch_quota(true)]),
+            Msg::RefreshUsage => return Task::batch([self.fetch_usage(), self.fetch_quota(true), self.load_history()]),
             Msg::UsageLoaded(r) => {
                 self.usage_loading = false;
                 match r {
@@ -1711,6 +1725,24 @@ impl App {
             return self.send();
         }
         Task::none()
+    }
+
+    /// Re-reads the CLI transcripts and prices them.
+    pub fn load_history(&mut self) -> Task<Msg> {
+        if std::mem::replace(&mut self.history_loading, true) {
+            return Task::none();
+        }
+        let projects = self.store.state.projects.iter().map(|p| (p.id.clone(), p.path.clone())).collect();
+        Task::perform(polaris_core::history::load(projects), Msg::HistoryLoaded)
+    }
+
+    /// What charts and totals count: the CLIs' history, or this app's own log
+    /// while that is still being read (or is empty).
+    pub fn records(&self) -> &[UsageRecord] {
+        match &self.history {
+            Some(h) if !h.records.is_empty() => &h.records,
+            _ => &self.store.state.usage_log,
+        }
     }
 
     fn persist(&mut self) {

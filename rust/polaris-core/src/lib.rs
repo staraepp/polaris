@@ -13,6 +13,7 @@ pub mod discord;
 pub mod font;
 pub mod clone;
 pub mod git;
+pub mod history;
 pub mod import;
 pub mod model;
 pub mod provider;

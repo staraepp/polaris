@@ -294,6 +294,25 @@ pub fn import_folders(store: &mut Store, folders: Vec<Folder>) -> Result<Report>
 }
 
 /// `*.jsonl` files up to `depth` folders below `dir`.
+/// Every model response in OpenCode's databases, for the usage history.
+pub(crate) fn opencode_usage(dir: &Path) -> Vec<crate::history::Entry> {
+    let mut out = vec![];
+    for s in sources_in(dir).into_iter().filter(|s| s.kind == Kind::OpenCode) {
+        let found = with_copy(&s.path, |db| {
+            let mut got = vec![];
+            for table in ["message", "session_message"] {
+                if has_table(db, table) {
+                    let sql = format!("SELECT id, data FROM {table}");
+                    got.extend(rows(db, &sql, |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?);
+                }
+            }
+            Ok(got)
+        });
+        out.extend(found.unwrap_or_default().into_iter().filter_map(|(id, data)| crate::history::opencode_message(&id, "", &data)));
+    }
+    out
+}
+
 fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
     let mut out = vec![];
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
