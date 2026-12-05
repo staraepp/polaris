@@ -8,18 +8,20 @@ Polaris builds from source into one binary, `polaris`, and needs no Node or webv
 
 **1. Build tools and libraries**
 
-| Distro | Packages |
-| --- | --- |
-| Arch / CachyOS | `sudo pacman -S --needed rustup base-devel git curl sqlite fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable` |
-| Debian / Ubuntu | `sudo apt install build-essential git curl sqlite3 fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
-| Fedora | `sudo dnf install gcc git curl sqlite fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs) |
+| Distro          | Packages                                                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Arch / CachyOS  | `sudo pacman -S --needed rustup base-devel git curl fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable`                        |
+| Debian / Ubuntu | `sudo apt install build-essential git curl fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
+| Fedora          | `sudo dnf install gcc git curl fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)                   |
+
+On aarch64 or without building yourself, the _Rust_ workflow on GitHub Actions uploads a `polaris-rust-<arch>` binary for every push to the `Rust` branch.
 
 The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
 
 **2. Build and install**
 
 ```sh
-git clone https://github.com/arcthurr/polaris-rust polaris && cd polaris/rust
+git clone -b Rust https://github.com/staraepp/polaris && cd polaris/rust
 cargo install --path polaris-app --locked                  # writes ~/.cargo/bin/polaris
 polaris                                                    # or: polaris /path/to/repo
 ```
@@ -28,23 +30,23 @@ The first build takes a few minutes. Make sure `~/.cargo/bin` is on your `PATH`.
 
 **3. App menu and taskbar (automatic)**
 
-The first start of `polaris` writes `~/.local/share/applications/polaris-rust.desktop` and the icon `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png`, and the window uses the app id `polaris-rust`, so the launcher, taskbar and task manager show "Polaris" with its icon. It follows the binary when you move or update it (also with `--root`). `POLARIS_NO_DESKTOP_ENTRY=1` turns it off; builds run from a `target/` folder are skipped. If typing `polaris` starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins.
+The first start of `polaris` writes `~/.local/share/applications/polaris-rust.desktop` and the icon `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png`, and the window uses the app id `polaris-rust`, so the launcher, taskbar and task manager show "Polaris Rust" with its icon. It follows the binary when you move or update it (also with `--root`). `POLARIS_NO_DESKTOP_ENTRY=1` turns it off; builds run from a `target/` folder are skipped. If typing `polaris` starts a different app, run `type -a polaris`: another `polaris` earlier in your `PATH` wins.
 
 **4. Tools Polaris calls (install the ones you need)**
 
-| Tool | For |
-| --- | --- |
+| Tool                                                                    | For                                                                                                  |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `claude` ([Claude Code](https://claude.com/claude-code)) and/or `codex` | the agents themselves; sign in to them once in a terminal. Settings → Providers shows what was found |
-| `git` | branch and changes in the project panel, cloning projects |
-| `curl` | reading your Claude usage limits |
-| `sqlite3` | importing projects and threads from the Electron Polaris |
-| `fc-list` (fontconfig) | the installed-font picker in Settings → Appearance |
-| `kdialog` or `zenity` | "Choose folder" and font upload dialogs |
-| `xdg-open` | opening folders and links |
-| `bwrap` (bubblewrap) | isolated runs, which are switched off for now |
-| Discord desktop app | the Rich Presence card; Polaris connects to it by itself when it runs |
+| `git`                                                                   | branch and changes in the project panel, cloning projects                                            |
+| `curl`                                                                  | reading your Claude and OpenCode Go usage limits                                                     |
+| `agy`, `opencode`                                                       | their usage in Tools → Usage                                                                         |
+| `fc-list` (fontconfig)                                                  | the installed-font picker in Settings → Appearance                                                   |
+| `kdialog` or `zenity`                                                   | "Choose folder" and font upload dialogs                                                              |
+| `xdg-open`                                                              | opening folders and links                                                                            |
+| `bwrap` (bubblewrap)                                                    | isolated runs, which are switched off for now                                                        |
+| Discord desktop app                                                     | the Rich Presence card; Polaris connects to it by itself when it runs                                |
 
-**Where things live:** state is `~/.polaris/rust-state.json` and uploaded fonts are in `~/.polaris/fonts/` (override with `POLARIS_HOME`). On first launch, if `~/.polaris/userdata/statev2.sqlite` from the Electron Polaris exists, its projects and threads are imported; you can run the import again from the home page or Settings → Storage.
+**Where things live:** state is `~/.polaris/rust-state.json` and uploaded fonts are in `~/.polaris/fonts/` (override with `POLARIS_HOME`). Importing from other apps is described below.
 
 **Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris-rust.desktop`, `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
 
@@ -69,7 +71,7 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 - **Claude Code**: `claude -p --output-format stream-json --include-partial-messages`, prompt over stdin, one process per turn, continued with `--resume <session>`.
 - **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; **not yet run against a real Codex** (not installed on the dev machine). Approvals are off (`approvalPolicy: never`).
-- **OpenCode**: the OpenCode tab has "OpenCode default" and nothing else built in (locked until the CLI is found) (no `--model`, so OpenCode uses what it has chosen); a pick in Polaris is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and lists the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant`; the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Written from OpenCode's documented event format; **not yet run against a real OpenCode** (not installed on the dev machine). 
+- **OpenCode**: the OpenCode tab has "OpenCode default" and nothing else built in (locked until the CLI is found) (no `--model`, so OpenCode uses what it has chosen); a pick in Polaris is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and lists the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant`; the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Written from OpenCode's documented event format; **not yet run against a real OpenCode** (not installed on the dev machine).
 
 ## Project menu (right-click a project)
 
@@ -85,7 +87,7 @@ Modeled on the Electron app and checked against a screenshot of it (dark): one r
 
 ## Motion
 
-`anim.rs` holds the animation widgets; each keeps its clock in the widget tree and only redraws while it moves. `SmoothScroll`: a wheel notch glides 110 px in 200 ms (fixed length, so it never trails behind), touchpads scroll 1:1, the scrollbar fades and can be dragged. `Hover` fades hover and selected backgrounds (every flat button goes through `.flat(...)` in `view.rs`). `Reveal` raises pages, dialogs, menus and new messages in; `Grow` unfolds "Worked for" groups; `Switch` is the settings toggle; `Shimmer` sweeps "Working". Bots (`bot.rs`) use the 18 outlines of `bot-avatars` (MIT, `bot_shapes.rs`): idle bots look around, blink and jump with a turn now and then, working bots hop, bots of threads quiet for 30 minutes sleep. Only the header and dashboard bots (and working ones) animate.
+`anim.rs` holds the animation widgets; each keeps its clock in the widget tree and only redraws while it moves. `SmoothScroll`: a wheel notch glides 110 px in 200 ms (fixed length, so it never trails behind), touchpads scroll 1:1, the scrollbar fades and can be dragged. `Hover` fades hover and selected backgrounds (every flat button goes through `.flat(...)` in `view.rs`). `Reveal` raises pages, dialogs, menus and new messages in; `Grow` unfolds "Worked for" groups; `Switch` is the settings toggle; `Shimmer` sweeps "Working". Bots (`bot.rs`) are the real `bot-avatars` library the Electron app uses, rendered ahead of time: `python3 -I rust/tools/bake-bots/bake.py` (needs Firefox, curl and Pillow) draws them in a headless browser and writes `polaris-app/assets/bots/`. Each shape is stored in one reference colour and recoloured by a luminance table; Orbie's brand green is stored as rendered. Only live bots animate, and below 22 px they are smooth stills. The timeline's orbs (`orbs.rs`) are a port of `thinking-orbs`, and the dashboard's _Last 30 days_ (`activity.rs`) of `ActivityTile.tsx`.
 
 Iced's quad shader replaces the fill with the border color instead of blending, so translucent borders punched dark rings into rounded corners; `theme::edge` composites them first. Use it for every border.
 
@@ -93,12 +95,12 @@ For screenshots without a screen grabber: `POLARIS_HOME=/tmp/copy POLARIS_SHOT=/
 
 ## Composer pop-ups and usage
 
-Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened, on **Refresh**, at startup and every 5 minutes, so the composer knows the limits without the pop-up open (still read-only, and only the usage endpoint is called). Under 20 % left the composer shows "NN% left" in place of the gauge (amber under 20 %, red under 5 %); Settings → Appearance → *Always show usage left* shows it all the time. Codex usage is not shown yet.
+Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened, on **Refresh**, at startup and every 5 minutes, so the composer knows the limits without the pop-up open (still read-only, and only the usage endpoint is called). Under 20 % left the composer shows "NN% left" in place of the gauge (amber under 20 %, red under 5 %); Settings → Appearance → _Always show usage left_ shows it all the time. The same pop-up, the dashboard and **Tools → Usage** also show Antigravity (`agy usage --json`) and OpenCode (`opencode stats` for the last 30 days, plus the Go plan limits when an OpenCode Go API key is stored); see `polaris-core/src/quota.rs`. Codex usage is not shown yet.
 
 ## Added later
 
-- **Import** (`polaris-core/src/import.rs`): on first launch, and from Settings → Storage / Tools, copies projects and threads (user and assistant text, plus the Claude session id so a thread can continue) from `~/.polaris/userdata/statev2.sqlite`. Read-only: the DB and WAL are copied to a temp folder and queried with the `sqlite3` CLI.
-- **Dashboard** (home): Orbie's greeting; total / week / today spend and tokens; Claude usage limits; models used; models by project; Start, Threads and an Activity heatmap. Spend and models come from `State.usage_log`, one record per model per turn written from Claude's `result` event (Codex turns are counted with no price). Turns from before this was added, and imported threads, have no record. Each row of cards has one fixed height so the edges line up.
+- **Import** (`polaris-core/src/import.rs`): **Tools → Import** finds other Polaris and T3 Code instances (`~/.polaris*`, `~/.t3*`: `statev2.sqlite` or `rust-state.json`) and OpenCode's sessions (`~/.local/share/opencode/opencode*.db`), or looks in a folder you choose. On first launch the Electron Polaris is imported by itself. Sources are only read (databases are copied to a private temp folder), SQLite is built in, and running it again only adds what is new.
+- **Dashboard** (home): Orbie's greeting, Start and Threads, today's spend with each agent's limits, models used, _Last 30 days_, and models by project. Spend and models come from `State.usage_log`, one record per model per turn written from Claude's `result` event (Codex turns are counted with no price), so only turns run in this app count.
 - **Workspace**: plain-text documents, autosaved in the state file. **Tools** hub and **Skills** list (`~/.claude/skills`, `~/.codex/skills`, project skills).
 - **Effects**: effort beam (`fx.rs` ports `composerFx.css`/`beamLooks.ts`; `beam.rs` draws it), idle beam, Orbie and per-project bots (shape from the same FNV-1a hash as `botLook.ts`, 8 silhouettes for 18 shapes), activity orb. Calm mode turns them off.
 
@@ -113,7 +115,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## New chat and custom font
 
-- **New chat** (header button in a thread): opens a fresh thread in the same project with the old context dropped. Choices: *Clean slate*, *Start with /init* (sends a prompt that has the agent study the project and write CLAUDE.md), or *Carry a summary* (`polaris-core/src/context.rs` compresses the thread locally, with no model call: recent requests, the last reply to each, changed files; it is stored as `Thread.seed` and sent once ahead of the first prompt).
+- **New chat** (header button in a thread): opens a fresh thread in the same project with the old context dropped. Choices: _Clean slate_, _Start with /init_ (sends a prompt that has the agent study the project and write CLAUDE.md), or _Carry a summary_ (`polaris-core/src/context.rs` compresses the thread locally, with no model call: recent requests, the last reply to each, changed files; it is stored as `Thread.seed` and sent once ahead of the first prompt).
 - **Font** (Settings → Appearance → Typography): pick any installed family (from `fc-list`) or upload a `.ttf`/`.otf` (copied to `<home>/fonts/custom.*`, family name read by `polaris-core/src/font.rs`). It changes at once, no restart: iced fixes its default font at startup, so every `text` goes through `uifont::text`, which sets the current family (`uifont.rs`); inputs, the composer and markdown set it too. Code, tool output and file changes keep `Font::MONOSPACE`. Use `uifont::text`, not `iced::widget::text`. Only bundle fonts with OFL/Apache licenses; uploaded ones stay on the user's machine.
 
 ## Not ported yet
@@ -126,10 +128,10 @@ Shift+Enter on a list line (`- `, `* `, `+ `, `- [ ] `, `1. `) starts the next i
 
 ## Composer glow
 
-The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one thing at a time: **rainbow** while there is a draft (typing), **gold** while the agent works hard (reasoning level High or above, or 12+ tool calls in the turn), **silver** while it works lightly, and a slow **red flash** when nothing runs and under 20 % of any usage limit is left. Priority is that order. The light and its colours turn together as one rigid ring at one slow speed (`fx::GLOW_SECS`, 6 s per lap, placed by distance along the border), from one shared clock so switching looks never restarts the lap; the halo is thin concentric rings that may spill 10 px outside the card. A glow that starts fades in over 0.9 s while its comet tail grows out of the head; one that stops fades out over 0.7 s; a change of look cross-fades (the beam canvas stays mounted and keeps these fades in its state). Calm mode and the *Composer beam* switch turn all of it off. `POLARIS_SHOT_GLOW=typing|gold|silver|red` forces one for screenshots.
+The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one thing at a time: **rainbow** while there is a draft (typing), **gold** while the agent works hard (reasoning level High or above, or 12+ tool calls in the turn), **silver** while it works lightly, and a slow **red flash** when nothing runs and under 20 % of any usage limit is left. Priority is that order. The light and its colours turn together as one rigid ring at one slow speed (`fx::GLOW_SECS`, 6 s per lap, placed by distance along the border), from one shared clock so switching looks never restarts the lap; the halo is thin concentric rings that may spill 10 px outside the card. A glow that starts fades in over 0.9 s while its comet tail grows out of the head; one that stops fades out over 0.7 s; a change of look cross-fades (the beam canvas stays mounted and keeps these fades in its state). Calm mode and the _Composer beam_ switch turn all of it off. `POLARIS_SHOT_GLOW=typing|gold|silver|red` forces one for screenshots.
 
 ## Discord Rich Presence
 
-Built in (`polaris-core/src/discord.rs`, after [claude-rpc](https://github.com/rar-file/claude-rpc), MIT): no daemon and no hooks, since Polaris already knows what is happening. A background thread talks to Discord's local IPC socket (native, Snap, Flatpak, Vesktop), reconnects whenever Discord starts or restarts, answers pings and re-sends the card every 15 s, so it is there whenever Polaris and Discord are both open. Every line says it is Polaris ("Using Polaris · Working in <project>"). Working shows tool, file and elapsed time; Thinking shows model, messages and tokens; Idle rotates through usage limits, cost today / all-time and lifetime turns, as claude-rpc does. It uses claude-rpc's bundled Discord application and art (`Settings.discord_client_id` overrides the id). A *View on GitHub →* button appears when the project's `origin` is on GitHub. Settings → Integrations has the switches: Rich Presence (on by default) and *Show project and file names* (off hides project, files and the GitHub button). Nothing leaves the machine except through the local Discord client.
+Built in (`polaris-core/src/discord.rs`, after [claude-rpc](https://github.com/rar-file/claude-rpc), MIT): a background thread talks to Discord's local IPC socket, reconnects whenever Discord restarts and re-sends the card every 15 s. The card reads **Working with <model>** / **in Polaris** with Polaris's star awake, and **Idle with <model>** with the star asleep. The art is the two GIFs in `polaris-app/assets/discord/`, which Discord fetches by URL from this repository (pinned to a commit). It uses claude-rpc's Discord application (`Settings.discord_client_id` overrides the id; the name at the top of the card comes from that application). A _View on GitHub →_ button appears when the project's `origin` is on GitHub; Settings → Integrations can turn it, or the whole card, off.
 
-Discord's profile shows one card, so a running claude-rpc daemon (same application, fed by the Claude Code hooks Polaris turns fire) used to hide Polaris's card. While Polaris shows its card it snoozes claude-rpc with claude-rpc's own pause marker (`$TMPDIR/claude-rpc/pause.json`), refreshed every 15 s with a 60 s lease, so claude-rpc returns by itself within a minute after Polaris closes; a longer pause the user set is left alone. `POLARIS_DISCORD_DEBUG=1` prints the IPC conversation to stderr.
+Discord's profile shows one card, so while Polaris shows its own it snoozes a running claude-rpc daemon with claude-rpc's pause marker (`$TMPDIR/claude-rpc/pause.json`, a 60 s lease refreshed every 15 s). `POLARIS_DISCORD_DEBUG=1` prints the IPC conversation to stderr.

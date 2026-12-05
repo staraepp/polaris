@@ -3,8 +3,9 @@
 //! centered chat column, floating composer card, floating project panel.
 
 use crate::app::*;
-use crate::beam::{Beam, Orb};
-use crate::bot::{Bot, Mood};
+use crate::beam::Beam;
+use crate::bot::{Bot, Mood, Tone};
+use crate::orbs::Orb;
 use crate::fx;
 use crate::icons::icon;
 use crate::theme::{Tokens, oklch};
@@ -163,26 +164,33 @@ pub fn avatar<'a>(t: Tokens, name: &str, size: f32) -> El<'a> {
         .into()
 }
 
-/// Orbie's body: the brand green, lifted on light surfaces (`orbie.css`).
-pub fn orbie_color(t: Tokens) -> Color {
-    if t.dark { t.primary } else { crate::theme::mix_pub(t.primary, Color::WHITE, 0.28) }
-}
-
 /// Orbie, the assistant's own bot (a ball in the brand color).
 pub fn orbie<'a>(t: Tokens, size: f32, mood: Mood, live: bool) -> El<'a> {
-    canvas(Bot { shape: crate::bot::ORBIE_SHAPE, mood, body: orbie_color(t), live, seed: 0x0b1e })
-        .width(size)
-        .height(size)
-        .into()
+    Bot { shape: crate::bot::ORBIE_SHAPE, mood, tone: Tone::orbie(t.dark), live, seed: 0x0b1e, size }.into()
 }
 
 /// A project's own bot: shape (`botLook.ts`) and color (`projectIdentity.ts`) from its name.
 pub fn project_bot<'a>(t: Tokens, name: &str, size: f32, mood: Mood, live: bool) -> El<'a> {
-    let body = crate::bot::project_color(name, t.dark);
-    canvas(Bot { shape: crate::beam::shape_for(name) as usize, mood, body, live, seed: crate::bot::seed_of(name) })
-        .width(size)
-        .height(size)
-        .into()
+    tinted_bot(t, name, size, mood, live, None)
+}
+
+/// A project's bot that takes the running turn's effort colour while it works.
+pub fn tinted_bot<'a>(t: Tokens, name: &str, size: f32, mood: Mood, live: bool, tier: Option<Tone>) -> El<'a> {
+    let tone = tier.filter(|_| mood == Mood::Working).unwrap_or_else(|| Tone::project(name, t.dark));
+    Bot { shape: crate::beam::shape_for(name) as usize, mood, tone, live, seed: crate::bot::seed_of(name), size }.into()
+}
+
+/// The bot colour for a thread's effort level (`OrbieAvatar.tsx`): the tier's
+/// first beam colour. High is the rainbow tier, which keeps the project colour.
+fn effort_tone(t: Tokens, effort: Option<&str>) -> Option<Tone> {
+    let slot = match fx::tier_for(Some(effort.unwrap_or(polaris_core::catalog::DEFAULT_LEVEL))) {
+        fx::Tier::Low => 0,
+        fx::Tier::Medium => 1,
+        fx::Tier::XHigh => 2,
+        fx::Tier::Max => 3,
+        _ => return None,
+    };
+    Some(Tone::tier(slot, t.dark))
 }
 
 fn provider_glyph<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
@@ -216,7 +224,7 @@ impl App {
     pub fn view(&self) -> El<'_> {
         let t = self.tokens();
         let side = match self.page {
-            Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills => self.sidebar(t),
+            Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills | Page::Usage | Page::Import => self.sidebar(t),
             Page::Settings(s) => self.settings_sidebar(t, s),
         };
         let main = match self.page {
@@ -224,6 +232,8 @@ impl App {
             Page::Workspace => self.with_bar(t, "Workspace", self.workspace_page(t)),
             Page::Tools => self.with_bar(t, "Tools", self.tools_page(t)),
             Page::Skills => self.with_bar(t, "Skills", self.skills_page(t)),
+            Page::Usage => self.with_bar(t, "Usage", self.usage_page(t)),
+            Page::Import => self.with_bar(t, "Import", self.import_page(t)),
             Page::Chat => self.chat_pane(t),
             Page::Settings(s) => self.with_bar(t, "Settings", self.settings_page(t, s)),
         };
@@ -610,7 +620,10 @@ impl App {
             }
         }
         if let Some(n) = &self.notice {
-            bottom = bottom.push(container(text(n.clone()).size(t.s(11.0)).color(t.error)).padding([4, 14]));
+            // Import progress and results are news, not failures.
+            let news = n.starts_with("Found") || n.starts_with("Importing");
+            let ink = if news { t.muted_foreground } else { t.error };
+            bottom = bottom.push(container(text(n.clone()).size(t.s(11.0)).color(ink)).padding([4, 14]));
         }
         let foot = |name: &'static str, msg: Msg| -> El<'_> {
             button(icon(name, t.s(15.0), t.muted_foreground)).on_press(msg).padding(7).flat(None, t.accent, t.muted_foreground, 8.0)
@@ -778,7 +791,7 @@ impl App {
         let mood = mood_for(running, thread.updated_at);
         let left: El<'_> = row![
             // The header bot is the live one, as in the Electron app.
-            project_bot(t, pname, t.s(26.0), mood, !calm),
+            tinted_bot(t, pname, t.s(26.0), mood, !calm, effort_tone(t, thread.effort.as_deref())),
             project_bot(t, pname, t.s(16.0), mood, false),
             text(pname).size(t.s(13.0)).color(t.muted_foreground),
             text("/").size(t.s(13.0)).color(t.muted_foreground),
@@ -831,7 +844,7 @@ impl App {
                 .unwrap_or(t.primary_text);
             msgs = msgs.push(crate::anim::reveal(
                 row![
-                    canvas(Orb { color: ink, thinking }).width(t.s(20.0)).height(t.s(20.0)),
+                    canvas(Orb { color: ink, thinking, dark: t.dark }).width(t.s(20.0)).height(t.s(20.0)),
                     crate::anim::shimmer(text(if thinking { "Thinking" } else { "Working" }).size(t.s(13.0)).color(t.muted_foreground), t.background),
                 ]
                 .spacing(8)

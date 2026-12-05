@@ -16,6 +16,7 @@ pub mod git;
 pub mod import;
 pub mod model;
 pub mod provider;
+pub mod quota;
 pub mod sandbox;
 pub mod skills;
 pub mod store;

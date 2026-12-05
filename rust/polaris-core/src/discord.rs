@@ -184,7 +184,8 @@ pub struct Card {
 
 impl Card {
     fn activity_json(&self) -> Value {
-        let mut a = json!({"name": "Polaris", "type": 0, "instance": false});
+        // `status_display_type` 2: the member list shows the "Working with …" line.
+        let mut a = json!({"name": "Polaris", "type": 0, "instance": false, "status_display_type": 2});
         let put = |a: &mut Value, k: &str, v: &str| {
             if !v.is_empty() {
                 a[k] = json!(clip(v, 128));
@@ -421,35 +422,21 @@ pub enum Status {
     Working,
 }
 
-/// Everything the card can draw from, gathered by the app.
+/// Everything the card draws from, gathered by the app.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub status: Option<Status>,
-    pub project: Option<String>,
     pub model: String,
-    pub tool: Option<String>,
-    /// File name (not the full path) the tool touches, when it names one.
-    pub file: Option<String>,
-    pub tool_secs: Option<u64>,
-    /// Tokens used since Polaris was opened.
-    pub tokens: u64,
-    /// Messages in the active thread.
-    pub messages: usize,
+    /// Unix seconds the elapsed timer counts from.
     pub started: u64,
-    pub now: u64,
-    pub session_used: Option<f32>,
-    pub weekly_used: Option<f32>,
-    pub cost_today: f64,
-    pub cost_total: f64,
-    pub turns_total: usize,
-    pub threads: usize,
     pub github: Option<String>,
     pub show_project: bool,
 }
 
-const WORKING_IMG: &str = "https://cdn.qualit.ly/clawd-working-building.gif";
-const THINKING_IMG: &str = "https://cdn.qualit.ly/clawd-working-typing.gif";
-const IDLE_IMG: &str = "https://cdn.qualit.ly/clawd-sleeping.gif";
+/// Polaris's star, awake and asleep (`polaris-app/assets/discord`). Discord
+/// fetches card art by URL, so these are pinned to the commit that added them.
+const WORKING_IMG: &str = "https://raw.githubusercontent.com/staraepp/polaris/11e1ca54b68883f6c9baf95f6595de724eb4d799/rust/polaris-app/assets/discord/working.gif";
+const IDLE_IMG: &str = "https://raw.githubusercontent.com/staraepp/polaris/11e1ca54b68883f6c9baf95f6595de724eb4d799/rust/polaris-app/assets/discord/idle.gif";
 
 pub fn fmt_tokens(n: u64) -> String {
     match n {
@@ -463,85 +450,26 @@ pub fn fmt_cost(c: f64) -> String {
     if c < 10.0 { format!("${c:.2}") } else { format!("${c:.0}") }
 }
 
-fn fmt_elapsed(secs: u64) -> String {
-    match secs {
-        0..=59 => format!("{secs}s"),
-        60..=3599 => format!("{}m", secs / 60),
-        _ => format!("{}h {}m", secs / 3600, secs % 3600 / 60),
-    }
-}
-
-/// The card for a snapshot. Idle rotates through the lifetime frames, as claude-rpc's does.
+/// The card for a snapshot: "Working with <model>", "in Polaris", and the star,
+/// awake while a turn runs and asleep otherwise. Nothing about the project is on
+/// it except the optional GitHub button.
 pub fn render(s: &Snapshot) -> Card {
-    let status = s.status.unwrap_or(Status::Idle);
-    let project = s.project.as_deref().filter(|_| s.show_project);
-    let in_project = |verb: &str| match project {
-        Some(p) => format!("Using Polaris · {verb} in {p}"),
-        None => format!("Using Polaris · {verb}"),
-    };
-    let tokens = (s.tokens > 0).then(|| format!("{} tokens", fmt_tokens(s.tokens)));
-    let join = |parts: Vec<Option<String>>| parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let (details, state, big, small, small_text) = match status {
-        Status::Working => (
-            in_project("Working"),
-            join(vec![
-                s.tool.clone(),
-                s.file.clone().filter(|_| s.show_project),
-                s.tool_secs.map(fmt_elapsed),
-                tokens,
-            ]),
-            WORKING_IMG,
-            "working",
-            "Working",
-        ),
-        Status::Thinking => (
-            in_project("Thinking"),
-            join(vec![Some(s.model.clone()), (s.messages > 0).then(|| format!("{} messages", s.messages)), tokens]),
-            THINKING_IMG,
-            "thinking",
-            "Thinking",
-        ),
-        Status::Idle => {
-            let mut frames: Vec<(String, String)> = vec![(
-                in_project("Idle"),
-                join(vec![Some(s.model.clone()), (s.cost_today > 0.0).then(|| format!("{} today", fmt_cost(s.cost_today)))]),
-            )];
-            if let Some(w) = s.weekly_used {
-                frames.push((
-                    "Using Polaris · Usage".into(),
-                    join(vec![Some(format!("{w:.0}% weekly")), s.session_used.map(|v| format!("{v:.0}% of 5 h session"))]),
-                ));
-            }
-            if s.cost_total > 0.0 {
-                frames.push((format!("Using Polaris · {} today", fmt_cost(s.cost_today)), format!("{} all-time", fmt_cost(s.cost_total))));
-            }
-            if s.turns_total > 0 {
-                frames.push((
-                    "Using Polaris · Lifetime".into(),
-                    format!("{} turns · {} threads", s.turns_total, s.threads),
-                ));
-            }
-            let (d, st) = frames[(s.now / 20) as usize % frames.len()].clone();
-            (d, st, IDLE_IMG, "idle", "Idle")
-        }
+    let (verb, image) = match s.status.unwrap_or(Status::Idle) {
+        Status::Working | Status::Thinking => ("Working", WORKING_IMG),
+        Status::Idle => ("Idle", IDLE_IMG),
     };
     let mut buttons = vec![];
     if let (Some(url), true) = (&s.github, s.show_project) {
         buttons.push(("View on GitHub →".to_owned(), url.clone()));
     }
     Card {
-        details,
-        state,
-        large_image: big.into(),
-        large_text: join(vec![
-            Some("Using Polaris".into()),
-            Some(s.model.clone()),
-            Some(fmt_elapsed(s.now.saturating_sub(s.started))).filter(|_| s.started > 0),
-        ]),
-        small_image: small.into(),
-        small_text: small_text.into(),
+        details: format!("{verb} with {}", s.model),
+        state: "in Polaris".into(),
+        large_image: image.into(),
+        large_text: "Polaris".into(),
         start: (s.started > 0).then_some(s.started),
         buttons,
+        ..Card::default()
     }
 }
 
@@ -584,34 +512,16 @@ mod tests {
     }
 
     #[test]
-    fn working_card_names_polaris_and_hides_project_on_request() {
-        let mut s = Snapshot {
-            status: Some(Status::Working),
-            project: Some("secret".into()),
-            model: "Claude Opus 5.5".into(),
-            tool: Some("Edit".into()),
-            file: Some("main.rs".into()),
-            started: 100,
-            now: 160,
-            show_project: true,
-            ..Default::default()
-        };
+    fn card_says_what_it_works_with() {
+        let mut s = Snapshot { status: Some(Status::Working), model: "Claude Opus 5.5".into(), started: 100, github: Some("https://github.com/a/b".into()), show_project: true };
         let c = render(&s);
-        assert_eq!(c.details, "Using Polaris · Working in secret");
-        assert!(c.state.contains("Edit") && c.state.contains("main.rs"));
-        assert!(c.large_text.starts_with("Using Polaris"));
+        assert_eq!((c.details.as_str(), c.state.as_str()), ("Working with Claude Opus 5.5", "in Polaris"));
+        assert!(c.large_image.ends_with("/working.gif") && c.buttons.len() == 1);
+        s.status = Some(Status::Idle);
         s.show_project = false;
         let c = render(&s);
-        assert!(!c.details.contains("secret") && !c.state.contains("main.rs"));
-    }
-
-    #[test]
-    fn idle_card_rotates_and_skips_empty_frames() {
-        let mut s = Snapshot { project: Some("p".into()), model: "M".into(), show_project: true, now: 0, ..Default::default() };
-        assert_eq!(render(&s).details, "Using Polaris · Idle in p");
-        s.weekly_used = Some(40.0);
-        s.now = 20;
-        assert_eq!(render(&s).details, "Using Polaris · Usage");
+        assert_eq!(c.details, "Idle with Claude Opus 5.5");
+        assert!(c.large_image.ends_with("/idle.gif") && c.buttons.is_empty());
     }
 
     #[test]

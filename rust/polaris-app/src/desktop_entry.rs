@@ -33,7 +33,7 @@ pub fn entry_text(exe: &str) -> String {
         }
     }
     format!(
-        "[Desktop Entry]\nType=Application\nName=Polaris\nComment=Coding agents in one native window\n\
+        "[Desktop Entry]\nType=Application\nName=Polaris Rust\nComment=Coding agents in one native window\n\
          Exec=\"{exec}\" %U\nIcon={APP_ID}\nTerminal=false\nCategories=Development;\n\
          StartupWMClass={APP_ID}\nStartupNotify=true\n"
     )

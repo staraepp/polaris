@@ -10,20 +10,6 @@ use std::time::Instant;
 
 /// Animations drive themselves: each canvas asks for its own next frame, so the
 /// rest of the UI is not rebuilt 60 times a second.
-pub struct Clock(Instant);
-
-impl Default for Clock {
-    fn default() -> Self {
-        Clock(Instant::now())
-    }
-}
-
-impl Clock {
-    fn secs(&self) -> f32 {
-        self.0.elapsed().as_secs_f32()
-    }
-}
-
 fn redraw_on_frame(event: &iced::Event) -> Option<canvas::Action<Msg>> {
     matches!(event, iced::Event::Window(iced::window::Event::RedrawRequested(_))).then(canvas::Action::request_redraw)
 }
@@ -238,47 +224,6 @@ fn draw_look(frame: &mut Frame, look: &Look, radius: f32, bounds: Rectangle, lev
                 prev = next;
             }
         }
-    }
-}
-
-/// The timeline's working / thinking marker: dots on tilted orbits.
-pub struct Orb {
-    pub color: Color,
-    /// Thinking: bands scramble and click back; shown here as dots that snap into a ring.
-    pub thinking: bool,
-}
-
-impl canvas::Program<Msg> for Orb {
-    type State = Clock;
-
-    fn update(&self, _: &mut Clock, event: &iced::Event, _: Rectangle, _: mouse::Cursor) -> Option<canvas::Action<Msg>> {
-        redraw_on_frame(event)
-    }
-
-    fn draw(&self, clock: &Clock, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        let t_now = clock.secs();
-        let mut frame = Frame::new(renderer, bounds.size());
-        let s = bounds.width.min(bounds.height);
-        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let r = s * 0.42;
-        const N: usize = 18;
-        for i in 0..N {
-            let f = i as f32 / N as f32;
-            let (x, y, depth) = if self.thinking {
-                // Rings that rotate against each other and settle every few seconds.
-                let settle = ((t_now * 0.8).sin() * 0.5 + 0.5).powi(3);
-                let ang = f * TAU + t_now * (1.0 + (i % 3) as f32 * 0.5) * (1.0 - settle);
-                let rr = r * (0.45 + 0.55 * ((i % 3) as f32 / 2.0));
-                (c.x + rr * ang.cos(), c.y + rr * ang.sin(), 0.7)
-            } else {
-                let tilt = (i % 3) as f32 * PI / 3.0;
-                let ang = f * TAU * 3.0 + t_now * 2.4;
-                let (px, py) = (r * ang.cos(), r * 0.45 * ang.sin());
-                (c.x + px * tilt.cos() - py * tilt.sin(), c.y + px * tilt.sin() + py * tilt.cos(), 0.5 + 0.5 * ang.sin())
-            };
-            frame.fill(&Path::circle(Point::new(x, y), s * 0.055), Color { a: 0.35 + 0.65 * depth, ..self.color });
-        }
-        vec![frame.into_geometry()]
     }
 }
 

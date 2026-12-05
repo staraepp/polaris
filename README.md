@@ -24,18 +24,18 @@ Polaris builds from source into one binary, `polaris`. Checked on Arch (CachyOS)
 
 **1. Build tools and libraries**
 
-| Distro          | Packages                                                                                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Arch / CachyOS  | `sudo pacman -S --needed rustup base-devel git curl sqlite fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable`                         |
-| Debian / Ubuntu | `sudo apt install build-essential git curl sqlite3 fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
-| Fedora          | `sudo dnf install gcc git curl sqlite fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)                    |
+| Distro          | Packages                                                                                                                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Arch / CachyOS  | `sudo pacman -S --needed rustup base-devel git curl fontconfig vulkan-icd-loader libxkbcommon wayland` then `rustup default stable`                        |
+| Debian / Ubuntu | `sudo apt install build-essential git curl fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
+| Fedora          | `sudo dnf install gcc git curl fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)                   |
 
 The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
 
 **2. Build and install**
 
 ```sh
-git clone https://github.com/arcthurr/polaris-rust polaris
+git clone -b Rust https://github.com/staraepp/polaris
 cd polaris/rust
 cargo install --path polaris-app --locked   # writes ~/.cargo/bin/polaris
 polaris                                     # or: polaris /path/to/repo

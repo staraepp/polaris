@@ -211,13 +211,13 @@ impl App {
                 setting_row(
                     t,
                     "Rich Presence",
-                    "Shows on your Discord profile that you are using Polaris: status, model, tool, tokens, usage and cost. Needs the Discord desktop app; it connects by itself whenever Discord is running, and pauses claude-rpc's card while Polaris is open.",
+                    "Shows \"Working with <model>, in Polaris\" and the Polaris star on your Discord profile. Needs the Discord desktop app; it connects by itself whenever Discord is running, and pauses claude-rpc's card while Polaris is open.",
                     sw(t, st.discord, |_| Msg::Toggle(Flag::Discord)),
                 ),
                 setting_row(
                     t,
-                    "Show project and file names",
-                    "Off keeps repo, project and file names, and the GitHub button, off the card.",
+                    "Show the GitHub button",
+                    "Links the project's GitHub repository on the card when it has one.",
                     sw(t, st.discord_show_project, |_| Msg::Toggle(Flag::DiscordProject)),
                 ),
             ]
@@ -311,9 +311,9 @@ impl App {
             ),
             setting_row(
                 t,
-                "Import all projects from Polaris (Electron)",
-                "Finds every project in ~/.polaris/userdata and copies it with its threads. Read-only; running it again only adds what is new.",
-                small_button(t, "Import", Msg::ImportElectron, false),
+                "Import",
+                "Bring in projects and threads from other Polaris instances, T3 Code and OpenCode.",
+                small_button(t, "Open", Msg::GoImport, false),
             )]
         )]
     }

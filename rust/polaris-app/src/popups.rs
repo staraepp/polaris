@@ -59,7 +59,7 @@ impl App {
             PopupKind::Access => (self.access_popup(t, thread), 340.0),
             PopupKind::Effort => (self.effort_popup(t, thread), 270.0),
             PopupKind::Model => (self.model_popup(t, thread), 430.0),
-            PopupKind::Usage => (self.usage_popup(t, thread), 320.0),
+            PopupKind::Usage => (self.usage_popup(t), 340.0),
         };
         let bg = popup_bg(t);
         let boxed = crate::anim::reveal(container(content).width(w).padding(6).style(popup_surface(t)), bg, 14.0);
@@ -233,47 +233,11 @@ impl App {
         row![container(rail).padding([8, 2]), column![search, container(smooth(t, list, key_of(&self.rail), false)).height(250)].spacing(8).width(Length::Fill)].spacing(8).into()
     }
 
-    /// Claude subscription usage: bars for the session and weekly limits and a refresh button.
-    fn usage_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
-        let refresh = button(
-            row![
-                icon("refresh-cw", t.s(13.0), t.muted_foreground),
-                text(if self.usage_loading { "Refreshing…" } else { "Refresh" }).size(t.s(12.0)).color(t.muted_foreground),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .on_press_maybe((!self.usage_loading).then_some(Msg::RefreshUsage))
-        .padding([4, 10])
-        .flat(Some(t.accent), t.border, t.muted_foreground, 8.0);
-        let title = match self.usage.as_ref().and_then(|u| u.plan.as_deref()) {
-            Some(plan) => format!("Claude usage · {}", plan.to_uppercase()),
-            None => "Claude usage".to_owned(),
-        };
-        let mut col = Column::new().spacing(12).padding([8, 10]);
-        col = col.push(row![text(title).size(t.s(13.0)), space::horizontal(), refresh].align_y(Alignment::Center));
-        match (&self.usage, &self.usage_error) {
-            (Some(u), _) => {
-                for w in &u.windows {
-                    col = col.push(usage_bar(t, w));
-                }
-                let age = now_secs().saturating_sub(u.fetched_at);
-                col = col.push(
-                    text(if age < 5 { "Updated just now".to_owned() } else { format!("Updated {} ago", ago_long(age)) })
-                        .size(t.s(11.0))
-                        .color(t.muted_foreground),
-                );
-            }
-            (None, None) => col = col.push(text("Reading usage…").size(t.s(12.0)).color(t.muted_foreground)),
-            (None, Some(_)) => {}
-        }
-        if let Some(e) = &self.usage_error {
-            col = col.push(text(e.clone()).size(t.s(12.0)).color(t.error));
-        }
-        if thread.provider != ProviderKind::Claude {
-            col = col.push(text("Usage is not shown for this provider yet.").size(t.s(11.0)).color(t.muted_foreground));
-        }
-        col.into()
+    /// Every agent's usage and a refresh button.
+    fn usage_popup<'a>(&'a self, t: Tokens) -> El<'a> {
+        let top = row![text("Usage").size(t.s(13.0)), space::horizontal(), self.refresh_button(t)].align_y(Alignment::Center);
+        let body = container(smooth(t, self.usage_sections(t), 17, false)).height(Length::Fixed((self.window.height - 220.0).clamp(180.0, 440.0)));
+        column![top, body, text(self.updated_line()).size(t.s(11.0)).color(t.muted_foreground)].spacing(12).padding([8, 10]).into()
     }
 }
 
@@ -298,7 +262,7 @@ pub fn usage_color(t: Tokens, used: f32) -> Color {
     }
 }
 
-fn usage_bar<'a>(t: Tokens, w: &polaris_core::usage::Window) -> El<'a> {
+pub fn usage_bar<'a>(t: Tokens, w: &polaris_core::usage::Window) -> El<'a> {
     let left = (100.0 - w.used).max(0.0);
     let color = usage_color(t, w.used);
     let filled = (w.used.round() as u16).min(100);

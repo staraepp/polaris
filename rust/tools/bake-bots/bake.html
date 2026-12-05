@@ -1,0 +1,71 @@
+<!doctype html><meta charset=utf-8>
+<script type="importmap">{"imports":{"react":"./react.js","react/jsx-runtime":"./jsx.js"}}</script>
+<script type="module">
+import * as L from "./lib.js";
+const job = await (await fetch("/job.json")).json();
+const post = (p, body) => fetch(p, {method:"POST", body});
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+function config(type, color, shading) {
+  const U = L.botAvatarPresets[type];
+  const br = U.brightness ?? 1, sat = U.saturation ?? 1.5, qn = clamp(sat,1.5,2.5)-1.5;
+  const body = L.__vivid(br===1&&sat===1 ? color : L.shade(color,(clamp(br,0,2)-1)*0.35,(clamp(sat,0,1.5)-1)*0.5), qn);
+  const lg = L.__light[shading==="fabric"?"fabric":"other"];
+  return { path: new Path2D(L.botAvatarShapes[type]), face: U.face, faceX:U.faceX, faceY:U.faceY, faceScale:U.faceScale,
+    color: body, ink: L.autoInk(body), shading, shadow: lg.shadow, highlight: lg.highlight, depth:.65, roundness:1,
+    fur:{length:1,density:1.6,fuzz:.9,clumps:.4,curl:.7,gravity:.9}, vivid:qn, light: lg.light, rim: lg.rim, spread: lg.spread,
+    typeKey:type, still:false, furOnIdle:true, whirl:{strength:0,size:1,width:1,length:1,tilt:1},
+    parts: L.botAvatarParts[type] ? L.botAvatarParts[type].split(/(?=M)/).filter(s=>s.trim()).map(s=>new Path2D(s)) : undefined,
+    wear:{hat:"none",glasses:"none",headphones:false,bowTie:false,color:"#27272b",fabric:shading==="fabric"}, theme:"dark", dpr:1 };
+}
+const SIZE = job.size, DPR = job.dpr;
+const cv = document.createElement("canvas");
+cv.width = cv.height = Math.round(SIZE*L.BOT_AVATAR_OVERSCAN*DPR);
+const cx = cv.getContext("2d");
+async function draw(cfg, pose) {
+  for (let i=0;i<4000;i++) {
+    L.__ready(); cfg.dpr=DPR; cx.setTransform(DPR,0,0,DPR,0,0);
+    L.drawBotAvatarFrame(cx, SIZE, pose, cfg);
+    if (!L.__ready()) return;
+    await sleep(5);
+  }
+  throw new Error("textures never ready");
+}
+const png = async () => new Uint8Array(await (await new Promise(r=>cv.toBlob(r,"image/png"))).arrayBuffer());
+const FPS = 30;
+const snap = p => JSON.parse(JSON.stringify(p));
+const KEYS = [["yaw",1],["pitch",1.5],["roll",2],["x",.06],["y",.08],["sx",5],["sy",5],["eyeOpen",.6],["blinkL",.5],["blinkR",.5],["lookX",.05],["lookY",.05],["laugh",.5]];
+const wrap = a => Math.atan2(Math.sin(a),Math.cos(a));
+const dist = (a,b) => KEYS.reduce((s,[k,w])=>{let d=(a[k]||0)-(b[k]||0); if(k==="yaw"||k==="pitch"||k==="roll") d=wrap(d); return s+(d*w)**2},0);
+/* A seamless clip: simulate for a long while and cut where the pose comes back
+   to where it was (position and velocity), so nothing is blended. */
+function loop(state, seed, fps, minS, maxS) {
+  const sim = new L.BotAvatarSim(seed, state);
+  sim.setTurn(1); sim.setJump({...L.botAvatarJumpDefaults});
+  sim.setPointer(0,0,0);
+  const poses = [];
+  for (let i=0;i<fps*8;i++) sim.update(1/fps);
+  for (let i=0;i<fps*150;i++) { sim.update(1/fps); poses.push(snap(sim.pose)); }
+  let best = [1e9,0,0];
+  for (let a=1;a<poses.length-fps*maxS-1;a++)
+    for (let n=Math.round(fps*minS);n<=Math.round(fps*maxS);n++) {
+      const d = dist(poses[a],poses[a+n]) + dist(poses[a-1],poses[a+n-1]);
+      if (d<best[0]) best=[d,a,n];
+    }
+  return {frames: poses.slice(best[1], best[1]+best[2]), score: best[0]};
+}
+try {
+  const clips = {};
+  for (const c of job.clips) {
+    const key = [c.state,c.seed,c.fps,c.min,c.max].join();
+    if (c.still) clips[key] = {frames:[L.restPose(c.state)], score:0};
+    else clips[key] ??= loop(c.state, c.seed, c.fps, c.min, c.max);
+    const {frames, score} = clips[key];
+    const cfg = config(c.type, c.color, c.shading);
+    const t0 = performance.now();
+    for (let i=0;i<frames.length;i++) { await draw(cfg, frames[i]); await post(`/frame/${c.name}/${String(i).padStart(4,"0")}`, await png()); }
+    await post("/log", `${c.name}: ${frames.length} frames, seam ${score.toFixed(4)}, ${Math.round(performance.now()-t0)} ms`);
+  }
+  await post("/done","ok");
+} catch (e) { await post("/log", "ERROR "+e+" "+e.stack); await post("/done","err"); }
+</script>

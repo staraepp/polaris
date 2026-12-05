@@ -44,19 +44,35 @@ pub async fn fetch() -> Result<Usage> {
             bail!("The Claude sign-in has expired. Run Claude Code once to refresh it.");
         }
     }
+    let plan = oauth["subscriptionType"].as_str().map(str::to_owned);
+    let (code, body) = get_with_token(
+        token,
+        "https://api.anthropic.com/api/oauth/usage",
+        &["anthropic-beta: oauth-2025-04-20"],
+        "Claude Code",
+    )
+    .await?;
+    if code != "200" {
+        bail!("Anthropic answered {code} for the usage request");
+    }
+    parse(&body, plan)
+}
+
+/// A read-only HTTPS GET with a bearer token, through `curl`: returns the
+/// status code and body.
+pub(crate) async fn get_with_token(token: &str, url: &str, headers: &[&str], owner: &str) -> Result<(String, String)> {
     // The token goes into a curl config file on stdin: a quote, backslash or
     // line break in it would end the header and add options of its own.
     if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '\\') {
-        bail!("Claude Code's sign-in token looks malformed. Sign in again.");
+        bail!("{owner}'s sign-in token looks malformed. Sign in again.");
     }
-    let plan = oauth["subscriptionType"].as_str().map(str::to_owned);
-
-    let config = format!(
-        "header = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\nheader = \"Accept: application/json\"\n"
-    );
+    let mut config = format!("header = \"Authorization: Bearer {token}\"\nheader = \"Accept: application/json\"\n");
+    for h in headers {
+        config.push_str(&format!("header = \"{h}\"\n"));
+    }
     let mut child = Command::new("curl")
         // `-q` first: ignore ~/.curlrc. `--proto =https`: never follow a redirect to another scheme.
-        .args(["-q", "-sS", "-m", "15", "--proto", "=https", "--config", "-", "-w", "\n%{http_code}", "https://api.anthropic.com/api/oauth/usage"])
+        .args(["-q", "-sS", "-m", "15", "--proto", "=https", "--config", "-", "-w", "\n%{http_code}", url])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -65,14 +81,11 @@ pub async fn fetch() -> Result<Usage> {
     child.stdin.take().context("curl stdin")?.write_all(config.as_bytes()).await?;
     let out = child.wait_with_output().await?;
     if !out.status.success() {
-        bail!("Could not reach Anthropic ({})", String::from_utf8_lossy(&out.stderr).trim());
+        bail!("Could not reach {url} ({})", String::from_utf8_lossy(&out.stderr).trim());
     }
     let body = String::from_utf8_lossy(&out.stdout);
     let (json, code) = body.rsplit_once('\n').unwrap_or((&body, ""));
-    if code.trim() != "200" {
-        bail!("Anthropic answered {} for the usage request", code.trim());
-    }
-    parse(json, plan)
+    Ok((code.trim().to_owned(), json.to_owned()))
 }
 
 pub fn parse(json: &str, plan: Option<String>) -> Result<Usage> {
@@ -100,7 +113,7 @@ pub fn parse(json: &str, plan: Option<String>) -> Result<Usage> {
 }
 
 /// `2026-11-12T21:20:00.489985+00:00` to unix seconds.
-fn parse_iso(s: &str) -> Option<u64> {
+pub(crate) fn parse_iso(s: &str) -> Option<u64> {
     let (date, rest) = s.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
