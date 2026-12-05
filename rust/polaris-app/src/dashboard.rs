@@ -201,9 +201,11 @@ impl App {
 
     /// Onboarding checked from real state, never ticked by hand. Gone once
     /// everything is done, or hidden.
-    fn first_steps(&self) -> Option<[(&'static str, &'static str, bool, Msg); 4]> {
+    fn first_steps(&self) -> Option<[(&'static str, &'static str, bool, Msg); 5]> {
         let st = self.settings();
+        let agent = self.providers.is_empty() || self.providers.iter().any(|(_, found)| found.is_some());
         let steps = [
+            ("Set up an agent", "Install Claude Code, Codex or OpenCode and sign in.", agent, Msg::GoSection(Section::Providers)),
             ("Add a project", "Point Polaris at a folder you work in.", !self.store.state.projects.is_empty(), Msg::OpenAdd),
             ("Start a thread", "Ask an agent for something small first.", self.store.state.threads.iter().any(|th| !th.messages.is_empty()), Msg::GoHome),
             ("Open the command palette", "Every page and thread, on Ctrl+K.", st.palette_opened, Msg::Palette(crate::palette::PaletteMsg::Toggle)),
@@ -212,7 +214,7 @@ impl App {
         (!st.first_steps_hidden && steps.iter().any(|s| !s.2)).then_some(steps)
     }
 
-    fn first_steps_tile<'a>(&self, t: Tokens, steps: [(&'static str, &'static str, bool, Msg); 4]) -> El<'a> {
+    fn first_steps_tile<'a>(&self, t: Tokens, steps: [(&'static str, &'static str, bool, Msg); 5]) -> El<'a> {
         let done = steps.iter().filter(|s| s.2).count();
         let mut col = Column::new().spacing(2);
         for (title, words, ok, msg) in steps {
@@ -224,7 +226,7 @@ impl App {
             col = col.push(button(line).on_press_maybe((!ok).then_some(msg)).width(Length::Fill).padding([6, 8]).flat(None, t.accent, ink, 10.0));
         }
         let head = row![
-            text(format!("First steps · {done} of 4")).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill),
+            text(format!("First steps · {done} of 5")).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill),
             button(text("Hide").size(t.s(11.0)).color(t.muted_foreground)).on_press(Msg::HideFirstSteps).padding([2, 8]).flat(None, t.accent, t.muted_foreground, 6.0),
         ]
         .align_y(Alignment::Center);

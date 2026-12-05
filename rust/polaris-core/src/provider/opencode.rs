@@ -12,7 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 pub const DEFAULT_MODEL: &str = "default";
 
 /// `opencode --version` → whether it is 2.0 or newer, whose `run` differs.
-fn is_v2(version: &str) -> bool {
+pub(crate) fn is_v2(version: &str) -> bool {
     let major = version.split_whitespace().last().unwrap_or_default().trim_start_matches('v').split('.').next().unwrap_or_default();
     major.parse::<u32>().is_ok_and(|m| m >= 2)
 }
