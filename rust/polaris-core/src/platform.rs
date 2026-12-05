@@ -32,6 +32,16 @@ pub fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// The file that starts this app: the AppImage itself when running from one,
+/// since the program inside it only exists while it runs.
+pub fn this_program() -> Option<PathBuf> {
+    program_file(std::env::var_os("APPIMAGE").map(PathBuf::from), std::env::current_exe().ok())
+}
+
+fn program_file(appimage: Option<PathBuf>, running: Option<PathBuf>) -> Option<PathBuf> {
+    appimage.filter(|p| p.is_file()).or(running)
+}
+
 /// The file names a program may have.
 pub fn program_names(name: &str) -> Vec<String> {
     if cfg!(windows) && Path::new(name).extension().is_none() {
@@ -239,6 +249,14 @@ mod tests {
         let linux = dialogs("linux", Pick::Folder, "Choose", &[]);
         assert_eq!((linux[0].0, linux[1].0), ("kdialog", "zenity"));
         assert!(linux[1].1.contains(&"--directory".to_owned()));
+    }
+
+    #[test]
+    fn an_appimage_starts_itself() {
+        let image = std::env::current_exe().unwrap();
+        let inside = PathBuf::from("/tmp/.mount_x/usr/bin/polaris");
+        assert_eq!(program_file(Some(image.clone()), Some(inside.clone())), Some(image));
+        assert_eq!(program_file(Some("/no/such/file".into()), Some(inside.clone())), Some(inside));
     }
 
     #[test]

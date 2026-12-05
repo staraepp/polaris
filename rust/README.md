@@ -55,7 +55,7 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 
 ## macOS and Windows
 
-`polaris-core/src/platform.rs` holds what differs: home folder, finding programs (`.exe`, `.cmd`), opening links, file dialogs (`osascript`, PowerShell), font list and time zone. Discord uses a named pipe on Windows. Agent setup uses each maker's PowerShell installer on Windows (OpenCode: `npm`). SnapShots use `screencapture` on macOS and PowerShell on Windows (whole screen). Isolation (bubblewrap), the app-menu entry and clipboard attachments are Linux only. Packaging is in `packaging/`; CI builds Linux (x86_64, ARM64), a universal macOS app and Windows (x64, ARM64), and a `rust-v*` tag collects them into a draft release. Sections below describe Linux unless they say otherwise.
+`polaris-core/src/platform.rs` holds what differs: home folder, finding programs (`.exe`, `.cmd`), opening links, file dialogs (`osascript`, PowerShell), font list and time zone. Discord uses a named pipe on Windows. Agent setup uses each maker's PowerShell installer on Windows (OpenCode: `npm`). SnapShots use `screencapture` on macOS and PowerShell on Windows (whole screen). Isolation (bubblewrap), the app-menu entry and clipboard attachments are Linux only. Packaging is in `packaging/` (the Linux AppImage is built with `appimagetool`, downloaded at a pinned version and checked by SHA-256); CI builds Linux (x86_64, ARM64), a universal macOS app and Windows (x64, ARM64), and a `rust-v*` tag collects them into a draft release. Sections below describe Linux unless they say otherwise.
 
 ## Run from a checkout
 

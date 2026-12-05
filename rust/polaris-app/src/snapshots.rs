@@ -55,7 +55,7 @@ pub fn command_line(args: &[String]) -> Option<i32> {
 
 /// The command to bind to a key.
 fn bind_command(mode: Mode) -> String {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "polaris-rust".into());
+    let exe = polaris_core::platform::this_program().map(|p| p.display().to_string()).unwrap_or_else(|| "polaris-rust".into());
     let exe = if exe.contains(' ') { format!("\"{exe}\"") } else { exe };
     format!("{exe} --snapshot {}", mode.name())
 }

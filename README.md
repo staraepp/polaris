@@ -36,13 +36,13 @@ More in the app: a composer glow that follows how hard the agent is thinking, a 
 
 Every build of `main` is on the _Rust_ workflow under [Actions](https://github.com/staraepp/polaris/actions/workflows/rust.yml) (sign in to GitHub to download):
 
-| System                       | File                                       |
-| ---------------------------- | ------------------------------------------ |
-| Linux, x86_64 and ARM64      | `.deb` for Debian and Ubuntu, or `.tar.gz` |
-| macOS 11 or later, universal | `.dmg` or `.zip` (Intel and Apple silicon) |
-| Windows, x64 and ARM64       | `.zip` with `polaris.exe`                  |
+| System                       | File                                          |
+| ---------------------------- | --------------------------------------------- |
+| Linux, x86_64 and ARM64      | `.AppImage` (any distro), `.deb` or `.tar.gz` |
+| macOS 11 or later, universal | `.dmg` or `.zip` (Intel and Apple silicon)    |
+| Windows, x64 and ARM64       | `.zip` with `polaris.exe`                     |
 
-The Linux builds need glibc 2.35 or later. Nothing is signed by Apple or Microsoft:
+The Linux builds need glibc 2.35 or later. Make the AppImage executable (`chmod +x`) and run it. Nothing is signed by Apple or Microsoft:
 
 - **macOS:** drag **Polaris Rust** to Applications, then right-click it and choose **Open**. If macOS says it is damaged, run `xattr -dr com.apple.quarantine "/Applications/Polaris Rust.app"`.
 - **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
