@@ -5,7 +5,7 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
 use polaris_core::model::Doc;
-use iced::widget::{Column, button, column, container, row, space, text_editor, text_input};
+use iced::widget::{Column, button, column, container, row, text_editor, text_input};
 use crate::uifont::{Wrapping, text};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 
@@ -39,36 +39,13 @@ fn tool_card<'a>(t: Tokens, ic: &'static str, title: &str, desc: &str, msg: Opti
 impl App {
     pub fn tools_page(&self, t: Tokens) -> El<'_> {
         let body = column![
-            tool_card(t, "sparkle", "Skills", "Browse the SKILL.md files Claude Code, Codex and OpenCode can use.", Some(Msg::GoSkills)),
+            tool_card(t, "book-open", "Skills", "Browse the SKILL.md files Claude Code, Codex and OpenCode can use.", Some(Msg::GoSkills)),
             tool_card(t, "archive", "Import", "Projects and threads from other Polaris instances, T3 Code and OpenCode.", Some(Msg::GoImport)),
             tool_card(t, "gauge", "Usage", "Claude, Antigravity and OpenCode limits and use.", Some(Msg::GoUsage)),
             tool_card(t, "git-branch", "Pull requests", "Not in the Rust build yet.", None),
         ]
         .spacing(10);
         page(t, "Tools", "Things that help around your threads.", body.into())
-    }
-
-    pub fn skills_page(&self, t: Tokens) -> El<'_> {
-        let mut list = Column::new().spacing(8);
-        if self.skills.is_empty() {
-            list = list.push(text("No skills found in ~/.claude/skills, ~/.codex/skills or your projects.").size(t.s(13.0)).color(t.muted_foreground));
-        }
-        for s in &self.skills {
-            list = list.push(
-                container(
-                    column![
-                        row![text(&s.name).size(t.s(14.0)), space::horizontal(), text(s.path.parent().map(|p| p.display().to_string()).unwrap_or_default()).size(t.s(11.0)).color(t.muted_foreground)],
-                        text(&s.description).size(t.s(12.0)).color(t.muted_foreground),
-                    ]
-                    .spacing(4),
-                )
-                .padding(14)
-                .width(Length::Fill)
-                .style(move |_| surface(t.card, t.border, 12.0)),
-            );
-        }
-        let back = button(text("← Tools").size(t.s(12.0))).on_press(Msg::GoTools).padding([4, 10]).flat(None, t.accent, t.muted_foreground, 8.0);
-        page(t, "Skills", "Skill folders found on this machine.", column![back, list].spacing(14).into())
     }
 
     pub fn workspace_page(&self, t: Tokens) -> El<'_> {

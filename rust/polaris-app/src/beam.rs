@@ -239,36 +239,3 @@ pub fn shape_for(project: &str) -> u8 {
     (h % 18) as u8
 }
 
-/// The faint blueprint drawn over the sidebar header's glow (the Electron
-/// app's sidebar artwork): a target ring, a dashed rule and a few crosses.
-#[derive(Default)]
-pub struct HeaderArt {
-    pub ink: Color,
-}
-
-impl canvas::Program<Msg> for HeaderArt {
-    type State = canvas::Cache;
-
-    fn draw(&self, cache: &canvas::Cache, renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
-        vec![cache.draw(renderer, bounds.size(), |f| {
-            let w = bounds.width;
-            let line = |a: f32| Stroke::default().with_width(1.0).with_color(Color { a, ..self.ink });
-            let c = Point::new(w * 0.62, 34.0);
-            f.stroke(&Path::circle(c, 15.0), line(0.13));
-            f.stroke(&Path::circle(c, 5.0), line(0.1));
-            f.stroke(&Path::line(Point::new(c.x - 24.0, c.y), Point::new(c.x + 24.0, c.y)), line(0.1));
-            f.stroke(&Path::line(Point::new(c.x, c.y - 24.0), Point::new(c.x, c.y + 24.0)), line(0.1));
-            // A dashed vertical rule near the right edge.
-            let x = w * 0.87;
-            let mut y = 6.0;
-            while y < bounds.height - 6.0 {
-                f.stroke(&Path::line(Point::new(x, y), Point::new(x, (y + 4.0).min(bounds.height))), line(0.14));
-                y += 8.0;
-            }
-            for (px, py) in [(w * 0.28, 40.0), (w * 0.47, 18.0), (w * 0.8, 50.0), (w * 0.12, 54.0)] {
-                f.stroke(&Path::line(Point::new(px - 3.0, py), Point::new(px + 3.0, py)), line(0.16));
-                f.stroke(&Path::line(Point::new(px, py - 3.0), Point::new(px, py + 3.0)), line(0.16));
-            }
-        })]
-    }
-}

@@ -63,19 +63,7 @@ mod tests {
 
     #[test]
     fn compacts() {
-        let mut t = Thread {
-            id: "t".into(),
-            project_id: "p".into(),
-            provider: ProviderKind::Claude,
-            title: "Fix bug".into(),
-            session_id: None,
-            model: None,
-            effort: None,
-            access: Default::default(),
-            messages: vec![],
-            updated_at: 0,
-            seed: None,
-        };
+        let mut t = Thread::new("t".into(), "p".into(), ProviderKind::Claude, "Fix bug".into(), 0);
         t.messages.push(Message::User { text: "fix\nthe bug".into(), attachments: vec![] });
         t.messages.push(Message::Assistant { text: "first".into() });
         t.messages.push(Message::Assistant { text: "done".into() });

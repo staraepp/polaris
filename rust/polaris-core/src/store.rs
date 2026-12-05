@@ -117,19 +117,7 @@ impl Store {
 
     pub fn add_thread(&mut self, project_id: &str, provider: ProviderKind) -> Result<String> {
         let id = new_id("thread");
-        self.state.threads.push(Thread {
-            id: id.clone(),
-            project_id: project_id.to_owned(),
-            provider,
-            title: "New thread".into(),
-            session_id: None,
-            model: None,
-            effort: None,
-            access: Default::default(),
-            messages: vec![],
-            updated_at: now_secs(),
-            seed: None,
-        });
+        self.state.threads.push(Thread::new(id.clone(), project_id.to_owned(), provider, "New thread".into(), now_secs()));
         self.save()?;
         Ok(id)
     }

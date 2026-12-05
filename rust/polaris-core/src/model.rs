@@ -128,6 +128,25 @@ pub struct Thread {
     /// Compressed context from an earlier chat, sent once ahead of the first prompt.
     #[serde(default)]
     pub seed: Option<String>,
+    /// Settled (or un-settled) by hand; `None` settles after quiet days.
+    #[serde(default)]
+    pub settled: Option<bool>,
+    #[serde(default)]
+    pub snoozed_until: Option<u64>,
+    #[serde(default)]
+    pub snoozed_at: Option<u64>,
+}
+
+impl Thread {
+    /// An empty thread.
+    pub fn new(id: String, project_id: String, provider: ProviderKind, title: String, updated_at: u64) -> Thread {
+        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None }
+    }
+
+    /// New activity from the user brings the thread back to the inbox.
+    pub fn revive(&mut self) {
+        (self.settled, self.snoozed_until, self.snoozed_at) = (None, None, None);
+    }
 }
 
 /// App-wide settings (Settings page).
@@ -174,6 +193,18 @@ pub struct Settings {
     /// Put the project name on the Discord card.
     #[serde(default = "yes")]
     pub discord_show_project: bool,
+    /// Color theme id ("polaris" or one of the built-ins).
+    #[serde(default = "polaris_theme")]
+    pub theme: String,
+    /// Follow the desktop's light or dark scheme instead of `dark`.
+    #[serde(default)]
+    pub follow_system: bool,
+    /// Quiet days after which a thread settles by itself; 0 never.
+    #[serde(default = "three")]
+    pub auto_settle_days: u32,
+    /// The blueprint artwork at the top of the sidebar.
+    #[serde(default = "yes")]
+    pub sidebar_artwork: bool,
     /// Discord application id for the card; empty uses the built-in one.
     #[serde(default)]
     pub discord_client_id: String,
@@ -203,6 +234,12 @@ pub struct CustomFont {
     pub family: String,
 }
 
+fn polaris_theme() -> String {
+    "polaris".into()
+}
+fn three() -> u32 {
+    3
+}
 fn one() -> f32 {
     1.0
 }

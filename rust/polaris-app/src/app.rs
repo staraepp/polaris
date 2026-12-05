@@ -119,8 +119,24 @@ pub enum Page {
     Settings(Section),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreadMenu {
+    pub thread_id: String,
+    pub at: Point,
+    /// The snooze choices are open.
+    pub snoozing: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Flag {
+    SidebarArtwork,
     ConfirmDelete,
     OpenLastThread,
     RightPanel,
@@ -195,6 +211,31 @@ pub enum Msg {
     OpenFolder(String),
     LinkClicked(markdown::Uri),
     DeleteThread(String),
+    Hover(String),
+    Unhover(String),
+    OpenThreadMenu(String),
+    ThreadSnoozeList,
+    CloseThreadMenu,
+    Settle(String, bool),
+    Snooze(String, u64),
+    Wake(String),
+    ProjectMenuFromThread(String),
+    ToggleSettled,
+    ToggleSnoozed,
+    SetTheme(String),
+    SetScheme(Scheme),
+    SystemTheme(iced::theme::Mode),
+    SetAutoSettle(u32),
+    UsageTab(crate::pages::UsageTab),
+    UsageDays(u32),
+    ImportTab(crate::pages::ImportTab),
+    SessionsScanned(Vec<polaris_core::import::Folder>),
+    PickFolder(PathBuf),
+    PickAll(bool),
+    ImportFolders,
+    SkillOpen(polaris_core::skills::Skill),
+    SkillFilter(String),
+    SkillSource(bool),
     OpenPopup(PopupKind),
     ClosePopup,
     ModelQuery(String),
@@ -209,7 +250,6 @@ pub enum Msg {
     OpenSettings,
     CloseSettings,
     GoSection(Section),
-    SetDark(bool),
     Scale(f32),
     Toggle(Flag),
     GitLoaded(String, Option<GitInfo>),
@@ -417,6 +457,15 @@ pub struct App {
     pub attachments: Vec<polaris_core::attachment::Attachment>,
     pub drop_hover: bool,
     pub menu: Option<ProjectMenu>,
+    pub thread_menu: Option<ThreadMenu>,
+    /// The sidebar row under the pointer (it grows a Settle button).
+    pub hover_thread: Option<String>,
+    pub show_settled: bool,
+    pub show_snoozed: bool,
+    /// Whether the desktop is in dark mode, for "follow the system".
+    pub system_dark: bool,
+    /// Local time minus UTC, seconds (snooze times).
+    pub utc_offset: i64,
     pub cursor: Point,
     pub window: iced::Size,
     pub page: Page,
@@ -459,6 +508,15 @@ pub struct App {
     pub opencode: Option<Result<polaris_core::quota::OpenCode, String>>,
     pub quota_pending: u8,
     quota_at: u64,
+    pub usage_tab: crate::pages::UsageTab,
+    pub usage_days: u32,
+    pub import_tab: crate::pages::ImportTab,
+    /// Folders with CLI sessions (`None` while scanning), and the ticked ones.
+    pub folders: Option<Vec<polaris_core::import::Folder>>,
+    pub picked: HashSet<PathBuf>,
+    pub reading: Option<crate::skills_view::Reading>,
+    pub skill_filter: String,
+    pub skill_source: bool,
     /// What the Import page found on this machine.
     pub sources: Vec<polaris_core::import::Source>,
     pub importing: bool,
@@ -506,6 +564,20 @@ impl App {
             attachments: vec![],
             drop_hover: false,
             menu: None,
+            thread_menu: None,
+            usage_tab: crate::pages::UsageTab::Limits,
+            usage_days: 30,
+            import_tab: crate::pages::ImportTab::Sessions,
+            folders: None,
+            picked: HashSet::new(),
+            reading: None,
+            skill_filter: String::new(),
+            skill_source: false,
+            hover_thread: None,
+            show_settled: false,
+            show_snoozed: false,
+            system_dark: true,
+            utc_offset: polaris_core::settle::local_offset(),
             cursor: Point::ORIGIN,
             window: iced::Size::new(1280.0, 820.0),
             page: Page::Dashboard,
@@ -562,9 +634,26 @@ impl App {
         match std::env::var("POLARIS_SHOT_PAGE").as_deref() {
             Ok("chat") => app.page = Page::Chat,
             Ok("usage") => app.page = Page::Usage,
+            Ok("appearance") => app.page = Page::Settings(Section::Appearance),
+            Ok("general") => app.page = Page::Settings(Section::General),
+            Ok("tools") => app.page = Page::Tools,
+            Ok("menu") => {
+                // The oldest thread settled, the newest with its snooze menu open.
+                if let Some(old) = app.store.state.threads.iter_mut().min_by_key(|t| t.updated_at) {
+                    old.settled = Some(true);
+                }
+                app.show_settled = true;
+                app.thread_menu = app.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| ThreadMenu { thread_id: t.id.clone(), at: Point::new(140.0, 120.0), snoozing: true });
+                app.page = Page::Chat;
+            }
+            Ok("skills") => {
+                app.page = Page::Skills;
+                app.load_skills();
+            }
             Ok("import") => {
                 app.page = Page::Import;
                 app.sources = polaris_core::import::discover();
+                app.folders = Some(polaris_core::import::scan_sessions());
             }
             _ => {}
         }
@@ -592,7 +681,7 @@ impl App {
         let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
         let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false)]);
         app.sync_presence();
-        let boot = Task::batch([all_git, load_providers(), usage].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
+        let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
     }
 
@@ -663,7 +752,9 @@ impl App {
     }
 
     pub fn tokens(&self) -> Tokens {
-        let mut t = if self.dark { Tokens::dark() } else { Tokens::light() };
+        let settings = &self.store.state.settings;
+        let dark = if settings.follow_system { self.system_dark } else { self.dark };
+        let mut t = Tokens::themed(&settings.theme, dark);
         t.scale = self.store.state.settings.text_scale;
         t
     }
@@ -712,6 +803,7 @@ impl App {
             }),
             iced::time::every(std::time::Duration::from_secs(5)).map(|_| Msg::Tick),
             iced::window::resize_events().map(|(_, size)| Msg::WindowResized(size)),
+            iced::system::theme_changes().map(Msg::SystemTheme),
         ])
     }
 
@@ -748,6 +840,7 @@ impl App {
                 self.page = Page::Import;
                 self.notice = None;
                 self.sources = polaris_core::import::discover();
+                return scan_sessions();
             }
             Msg::Import(sources) => {
                 if !self.importing {
@@ -811,9 +904,7 @@ impl App {
             Msg::GoWorkspace => self.page = Page::Workspace,
             Msg::GoTools => self.page = Page::Tools,
             Msg::GoSkills => {
-                let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-                let projects: Vec<PathBuf> = self.store.state.projects.iter().map(|p| p.path.clone()).collect();
-                self.skills = polaris_core::skills::list(&home, &projects);
+                self.load_skills();
                 self.page = Page::Skills;
             }
             Msg::NewDoc => match self.store.add_doc() {
@@ -1087,11 +1178,6 @@ impl App {
                     return Task::perform(async { tokio::task::spawn_blocking(polaris_core::font::system_families).await.unwrap_or_default() }, Msg::FamiliesLoaded);
                 }
             }
-            Msg::SetDark(d) => {
-                self.dark = d;
-                self.store.state.settings.dark = d;
-                self.persist();
-            }
             Msg::Scale(delta) => {
                 let s = &mut self.store.state.settings;
                 s.text_scale = ((s.text_scale + delta) * 100.0).round().clamp(80.0, 140.0) / 100.0;
@@ -1107,6 +1193,7 @@ impl App {
                     Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
                     Flag::IdleBeam => s.idle_beam = !s.idle_beam,
                     Flag::UsageAlways => s.usage_always_show = !s.usage_always_show,
+                    Flag::SidebarArtwork => s.sidebar_artwork = !s.sidebar_artwork,
                     Flag::Discord => s.discord = !s.discord,
                     Flag::DiscordProject => s.discord_show_project = !s.discord_show_project,
                 }
@@ -1231,7 +1318,95 @@ impl App {
                 }
             }
             Msg::WindowResized(size) => self.window = size,
+            Msg::Hover(id) => self.hover_thread = Some(id),
+            Msg::Unhover(id) => {
+                if self.hover_thread.as_deref() == Some(id.as_str()) {
+                    self.hover_thread = None;
+                }
+            }
+            Msg::OpenThreadMenu(thread_id) => {
+                self.menu = None;
+                self.utc_offset = polaris_core::settle::local_offset();
+                self.thread_menu = Some(ThreadMenu { thread_id, at: self.cursor, snoozing: false });
+            }
+            Msg::ThreadSnoozeList => {
+                if let Some(m) = &mut self.thread_menu {
+                    m.snoozing = !m.snoozing;
+                }
+            }
+            Msg::CloseThreadMenu => self.thread_menu = None,
+            Msg::Settle(id, settled) => self.file_thread(&id, |t| {
+                t.revive();
+                t.settled = Some(settled);
+            }),
+            Msg::Snooze(id, until) => self.file_thread(&id, |t| {
+                t.revive();
+                (t.snoozed_at, t.snoozed_until) = (Some(now_secs().max(t.updated_at)), Some(until));
+            }),
+            Msg::Wake(id) => self.file_thread(&id, |t| (t.snoozed_at, t.snoozed_until) = (None, None)),
+            Msg::ProjectMenuFromThread(project_id) => {
+                let at = self.thread_menu.take().map(|m| m.at).unwrap_or(self.cursor);
+                self.menu = Some(ProjectMenu { project_id, at, mode: Menu::Main });
+            }
+            Msg::ToggleSettled => self.show_settled = !self.show_settled,
+            Msg::ToggleSnoozed => self.show_snoozed = !self.show_snoozed,
+            Msg::SetTheme(id) => {
+                self.store.state.settings.theme = id;
+                let r = self.store.save();
+                self.report(r);
+            }
+            Msg::SetScheme(scheme) => {
+                let s = &mut self.store.state.settings;
+                s.follow_system = scheme == Scheme::System;
+                if !s.follow_system {
+                    s.dark = scheme == Scheme::Dark;
+                    self.dark = s.dark;
+                }
+                let r = self.store.save();
+                self.report(r);
+                return iced::system::theme().map(Msg::SystemTheme);
+            }
+            Msg::SystemTheme(mode) => match mode {
+                iced::theme::Mode::Light => self.system_dark = false,
+                iced::theme::Mode::Dark => self.system_dark = true,
+                iced::theme::Mode::None => {}
+            },
+            Msg::UsageTab(tab) => self.usage_tab = tab,
+            Msg::UsageDays(days) => self.usage_days = days,
+            Msg::ImportTab(tab) => self.import_tab = tab,
+            Msg::SessionsScanned(found) => {
+                self.picked.retain(|p| found.iter().any(|f| &f.path == p));
+                self.folders = Some(found);
+            }
+            Msg::PickFolder(path) => {
+                if !self.picked.remove(&path) {
+                    self.picked.insert(path);
+                }
+            }
+            Msg::PickAll(all) => {
+                self.picked = if all { self.folders.iter().flatten().map(|f| f.path.clone()).collect() } else { HashSet::new() };
+            }
+            Msg::ImportFolders => {
+                let chosen: Vec<_> = self.folders.iter().flatten().filter(|f| self.picked.contains(&f.path)).cloned().collect();
+                match polaris_core::import::import_folders(&mut self.store, chosen) {
+                    Ok(report) => {
+                        self.notice = Some(report.to_string());
+                        self.picked.clear();
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(format!("Import failed: {e:#}")),
+                }
+            }
+            Msg::SkillOpen(skill) => self.reading = Some(crate::skills_view::Reading::open(skill)),
+            Msg::SkillFilter(q) => self.skill_filter = q,
+            Msg::SkillSource(source) => self.skill_source = source,
+            Msg::SetAutoSettle(days) => {
+                self.store.state.settings.auto_settle_days = days;
+                let r = self.store.save();
+                self.report(r);
+            }
             Msg::DeleteThread(id) => {
+                self.thread_menu = None;
                 if let Some(h) = self.running.remove(&id) {
                     h.abort();
                 }
@@ -1425,6 +1600,22 @@ impl App {
         Task::none()
     }
 
+    /// Changes where a thread sits in the sidebar, and saves.
+    fn file_thread(&mut self, id: &str, change: impl FnOnce(&mut Thread)) {
+        self.thread_menu = None;
+        self.hover_thread = None;
+        if let Some(t) = self.store.thread_mut(id) {
+            change(t);
+        }
+        let r = self.store.save();
+        self.report(r);
+    }
+
+    /// Where a thread belongs right now.
+    pub fn place(&self, t: &Thread, now: u64) -> polaris_core::settle::Place {
+        polaris_core::settle::place(t, now, self.settings().auto_settle_days, self.running.contains_key(&t.id))
+    }
+
     fn report(&mut self, r: anyhow::Result<()>) {
         if let Err(e) = r {
             self.notice = Some(format!("{e:#}"));
@@ -1453,6 +1644,7 @@ impl App {
             if t.messages.is_empty() {
                 t.title = if prompt.is_empty() { attachments.first().map(|a| a.name.clone()).unwrap_or_default() } else { provider_title(&prompt) };
             }
+            t.revive();
             t.messages.push(Message::User { text: prompt.clone(), attachments: attachments.clone() });
             t.updated_at = now_secs();
         }
@@ -1669,6 +1861,11 @@ impl App {
         };
         self.presence.set(Some(polaris_core::discord::render(&snap)));
     }
+}
+
+/// Reads the agent CLIs' transcripts off the UI thread.
+fn scan_sessions() -> Task<Msg> {
+    Task::perform(async { tokio::task::spawn_blocking(polaris_core::import::scan_sessions).await.unwrap_or_default() }, Msg::SessionsScanned)
 }
 
 /// First line of the prompt, shortened, as the thread title.

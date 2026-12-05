@@ -222,6 +222,209 @@ fn read(s: &Source) -> Result<Vec<Incoming>> {
     }
 }
 
+// ------------------------------------------------- Claude Code, Codex & OpenCode
+
+/// One project folder the agent CLIs have conversations about.
+#[derive(Clone, Debug)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub name: String,
+    pub updated_at: u64,
+    pub threads: Vec<Thread>,
+}
+
+impl Folder {
+    /// The agents with conversations here, in picker order.
+    pub fn agents(&self) -> Vec<ProviderKind> {
+        ProviderKind::ALL.iter().copied().filter(|p| self.threads.iter().any(|t| t.provider == *p)).collect()
+    }
+}
+
+/// Every folder with sessions kept by Claude Code, Codex or OpenCode on this
+/// computer, newest first. Only reads.
+pub fn scan_sessions() -> Vec<Folder> {
+    let home = user_home();
+    let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".claude"));
+    let codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
+    let mut found: Vec<(PathBuf, Thread)> = vec![];
+    for file in jsonl_files(&claude.join("projects"), 1) {
+        found.extend(std::fs::read_to_string(&file).ok().and_then(|text| claude_session(&text)));
+    }
+    for file in jsonl_files(&codex.join("sessions"), 4) {
+        found.extend(std::fs::read_to_string(&file).ok().and_then(|text| codex_session(&text)));
+    }
+    for s in sources_in(&opencode_data_dir()) {
+        for project in read(&s).unwrap_or_default() {
+            found.extend(project.threads.into_iter().map(|t| (project.path.clone(), t)));
+        }
+    }
+    group(found)
+}
+
+fn group(found: Vec<(PathBuf, Thread)>) -> Vec<Folder> {
+    let mut out: Vec<Folder> = vec![];
+    for (path, t) in found {
+        if !path.is_dir() {
+            continue;
+        }
+        match out.iter_mut().find(|f| f.path == path) {
+            Some(f) => {
+                f.updated_at = f.updated_at.max(t.updated_at);
+                f.threads.push(t);
+            }
+            None => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                out.push(Folder { name, updated_at: t.updated_at, path, threads: vec![t] });
+            }
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.updated_at));
+    out
+}
+
+/// Brings the chosen folders in, each as a project with its conversations.
+pub fn import_folders(store: &mut Store, folders: Vec<Folder>) -> Result<Report> {
+    if folders.is_empty() {
+        bail!("Choose at least one folder");
+    }
+    let mut report = Report::default();
+    merge(store, folders.into_iter().map(|f| Incoming { name: f.name, path: f.path, threads: f.threads }).collect(), &mut report)?;
+    store.save()?;
+    Ok(report)
+}
+
+/// `*.jsonl` files up to `depth` folders below `dir`.
+fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = e.path();
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() && depth > 0 {
+            out.extend(jsonl_files(&path, depth - 1));
+        } else if kind.is_file() && path.extension().is_some_and(|x| x == "jsonl") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// The text blocks of a message's `content` (a string, or a list of blocks).
+fn blocks(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(list) => list
+            .iter()
+            .filter(|b| matches!(b["type"].as_str(), Some("text" | "input_text" | "output_text")))
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn title_of(messages: &[Message]) -> String {
+    let first = messages.iter().find_map(|m| match m {
+        Message::User { text, .. } => text.lines().map(str::trim).find(|l| !l.is_empty()),
+        _ => None,
+    });
+    first.map(|l| l.chars().take(60).collect()).unwrap_or_else(|| "Imported session".into())
+}
+
+/// Text the CLIs write for themselves, not something a person typed.
+fn machine_text(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with('<') || t.starts_with("Caveat:") || t.starts_with("# AGENTS.md")
+}
+
+fn push(messages: &mut Vec<Message>, role: &str, text: String) {
+    if role == "user" && machine_text(&text) {
+        return;
+    }
+    messages.extend(message(role, text));
+}
+
+fn finish(provider: ProviderKind, session: String, cwd: String, title: Option<String>, messages: Vec<Message>, at: u64) -> Option<(PathBuf, Thread)> {
+    if session.is_empty() || cwd.is_empty() || !messages.iter().any(|m| matches!(m, Message::User { .. })) {
+        return None;
+    }
+    let title = title.unwrap_or_else(|| title_of(&messages));
+    let mut t = thread(new_id("thread"), provider, title, Some(session), messages, at);
+    t.settled = Some(true);
+    Some((PathBuf::from(cwd), t))
+}
+
+/// A Claude Code transcript (`~/.claude/projects/<folder>/<session>.jsonl`).
+fn claude_session(text: &str) -> Option<(PathBuf, Thread)> {
+    let (mut session, mut cwd, mut title, mut messages, mut at) = (String::new(), String::new(), None, vec![], 0);
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let Some(s) = v["aiTitle"].as_str().or_else(|| v["summary"].as_str()) {
+            title = Some(s.to_owned());
+        }
+        let role = v["type"].as_str().unwrap_or_default();
+        if !matches!(role, "user" | "assistant") || v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        if session.is_empty() {
+            session = v["sessionId"].as_str().unwrap_or_default().to_owned();
+        }
+        if cwd.is_empty() {
+            cwd = v["cwd"].as_str().unwrap_or_default().to_owned();
+        }
+        at = v["timestamp"].as_str().map(iso_secs).unwrap_or(at).max(at);
+        push(&mut messages, role, blocks(&v["message"]["content"]));
+    }
+    finish(ProviderKind::Claude, session, cwd, title, messages, at)
+}
+
+/// A Codex rollout (`~/.codex/sessions/<y>/<m>/<d>/rollout-*.jsonl`).
+fn codex_session(text: &str) -> Option<(PathBuf, Thread)> {
+    let (mut session, mut cwd, mut messages, mut at) = (String::new(), String::new(), vec![], 0);
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let p = &v["payload"];
+        at = v["timestamp"].as_str().map(iso_secs).unwrap_or(at).max(at);
+        match v["type"].as_str() {
+            Some("session_meta") if session.is_empty() => {
+                // Sub-agent rollouts are part of their parent's conversation.
+                if p["source"]["subagent"] != Value::Null {
+                    return None;
+                }
+                session = p["id"].as_str().unwrap_or_default().to_owned();
+                cwd = p["cwd"].as_str().unwrap_or_default().to_owned();
+            }
+            Some("response_item") if p["type"] == "message" => push(&mut messages, p["role"].as_str().unwrap_or_default(), blocks(&p["content"])),
+            _ => {}
+        }
+    }
+    finish(ProviderKind::Codex, session, cwd, None, messages, at)
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn reads_claude_and_codex_transcripts() {
+        let claude = concat!(
+            r#"{"type":"user","sessionId":"s1","cwd":"/w","timestamp":"2026-11-09T20:00:00Z","message":{"content":"<command-name>x</command-name>"}}"#, "\n",
+            r#"{"type":"user","sessionId":"s1","cwd":"/w","timestamp":"2026-11-09T20:00:01Z","message":{"content":"Fix the bug\nplease"}}"#, "\n",
+            r#"{"type":"assistant","timestamp":"2026-11-09T20:00:05Z","message":{"content":[{"type":"thinking","thinking":"no"},{"type":"text","text":"Done"}]}}"#, "\n",
+            r#"{"type":"user","isSidechain":true,"message":{"content":"inner"}}"#,
+        );
+        let (path, t) = claude_session(claude).unwrap();
+        assert_eq!((path, t.title.as_str(), t.messages.len(), t.settled), (PathBuf::from("/w"), "Fix the bug", 2, Some(true)));
+        let codex = concat!(
+            r#"{"type":"session_meta","payload":{"id":"c1","cwd":"/w"}}"#, "\n",
+            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]}}"#, "\n",
+            r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add tests"}]}}"#,
+        );
+        let (_, t) = codex_session(codex).unwrap();
+        assert_eq!((t.session_id.as_deref(), t.messages.len()), (Some("c1"), 1));
+        assert!(codex_session("").is_none());
+    }
+}
+
 /// Runs `f` on a private copy of the database and its WAL.
 fn with_copy<R>(source: &Path, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
     if !source.is_file() {
@@ -255,7 +458,7 @@ fn has_table(db: &Connection, name: &str) -> bool {
 }
 
 fn thread(id: String, provider: ProviderKind, title: String, session_id: Option<String>, messages: Vec<Message>, updated_at: u64) -> Thread {
-    Thread { id, project_id: String::new(), provider, title, session_id, model: None, effort: None, access: Default::default(), messages, updated_at, seed: None }
+    Thread { id, project_id: String::new(), provider, title, session_id, model: None, effort: None, access: Default::default(), messages, updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None }
 }
 
 fn message(role: &str, text: String) -> Option<Message> {

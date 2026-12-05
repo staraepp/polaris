@@ -21,11 +21,7 @@ pub fn pill<'a>(t: Tokens, lead: El<'a>, label: String, kind: PopupKind, active:
 }
 
 pub fn provider_mark<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
-    match p {
-        ProviderKind::Claude => text("✳").size(t.s(14.0)).color(Color::from_rgb8(0xd9, 0x77, 0x57)).into(),
-        ProviderKind::Codex => text("◎").size(t.s(14.0)).color(t.foreground).into(),
-        ProviderKind::OpenCode => text("▣").size(t.s(14.0)).color(t.foreground).into(),
-    }
+    crate::icons::provider_logo(crate::pages::logo_id(p), t.s(15.0), t)
 }
 
 fn access_icon(a: Access) -> &'static str {

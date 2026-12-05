@@ -194,7 +194,7 @@ impl App {
         let now = now_secs();
         let stats = Stats::compute(&self.store.state.usage_log, now);
 
-        let activity = crate::activity::days(&self.store.state.usage_log, now);
+        let activity = crate::activity::days(&self.store.state.usage_log, now, crate::activity::DAYS);
         let today = activity.last().copied().unwrap_or_default();
 
         // Row 2: limits and models.

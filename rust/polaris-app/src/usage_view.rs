@@ -1,14 +1,13 @@
-//! Usage for every agent (the composer pop-up, the dashboard tile and
-//! Tools → Usage) and the Import page.
+//! Usage for every agent in the composer pop-up and the dashboard tile.
 
 use crate::app::*;
 use crate::icons::icon;
-use crate::popups::{ago_long, usage_bar, usage_color};
+use crate::popups::{ago_long, usage_bar};
 use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
-use iced::widget::{Column, button, column, container, row, space};
-use iced::{Alignment, Color, Length, Padding};
+use iced::widget::{Column, button, column, container, row};
+use iced::{Alignment, Color, Length};
 use polaris_core::discord::{fmt_cost, fmt_tokens};
 use polaris_core::model::now_secs;
 use polaris_core::usage::Window;
@@ -148,71 +147,4 @@ impl App {
             None => String::new(),
         }
     }
-
-    pub fn usage_page(&self, t: Tokens) -> El<'_> {
-        let card = container(self.usage_sections(t)).padding(18).width(Length::Fill).style(move |_| surface(t.card, t.border, 14.0));
-        let worst = self.usage.iter().flat_map(|u| &u.windows).map(|w| w.used).fold(0.0f32, f32::max);
-        let top = row![
-            back(t),
-            space::horizontal(),
-            text(self.updated_line()).size(t.s(11.0)).color(if worst > 80.0 { usage_color(t, worst) } else { t.muted_foreground }),
-            self.refresh_button(t)
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-        crate::hubs::page(t, "Usage", "How much of each agent's limits is left, and what OpenCode has used.", column![top, card].spacing(14).into())
-    }
-
-    pub fn import_page(&self, t: Tokens) -> El<'_> {
-        let mut list = Column::new().spacing(8);
-        for s in &self.sources {
-            list = list.push(
-                container(
-                    row![
-                        column![
-                            text(s.label.clone()).size(t.s(13.0)),
-                            text(s.path.display().to_string()).size(t.s(11.0)).color(t.muted_foreground),
-                        ]
-                        .spacing(3)
-                        .width(Length::Fill),
-                        small(t, "Import", (!self.importing).then(|| Msg::Import(vec![s.clone()]))),
-                    ]
-                    .spacing(12)
-                    .align_y(Alignment::Center),
-                )
-                .padding(Padding { top: 12.0, right: 14.0, bottom: 12.0, left: 14.0 })
-                .width(Length::Fill)
-                .style(move |_| surface(t.card, t.border, 12.0)),
-            );
-        }
-        if self.sources.is_empty() {
-            list = list.push(text("No other Polaris, T3 Code or OpenCode data was found. Choose a folder to look elsewhere.").size(t.s(13.0)).color(t.muted_foreground));
-        }
-        let actions = row![
-            back(t),
-            space::horizontal(),
-            small(t, "Choose folder…", (!self.importing).then_some(Msg::ImportPick)),
-            small(t, "Import all", (!self.importing && !self.sources.is_empty()).then(|| Msg::Import(self.sources.clone()))),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let notice: El<'_> = match &self.notice {
-            Some(n) => text(n.clone()).size(t.s(12.0)).color(t.muted_foreground).into(),
-            None => space().into(),
-        };
-        crate::hubs::page(
-            t,
-            "Import",
-            "Projects and threads from other Polaris instances, T3 Code and OpenCode. Sources are only read; importing again only adds what is new.",
-            column![actions, notice, list].spacing(12).into(),
-        )
-    }
-}
-
-fn back<'a>(t: Tokens) -> El<'a> {
-    button(text("← Tools").size(t.s(12.0))).on_press(Msg::GoTools).padding([4, 10]).flat(None, t.accent, t.muted_foreground, 8.0).into()
-}
-
-fn small<'a>(t: Tokens, label: &str, msg: Option<Msg>) -> El<'a> {
-    button(text(label.to_owned()).size(t.s(12.0))).on_press_maybe(msg).padding([6, 12]).flat(Some(t.accent), t.border, t.foreground, 8.0).into()
 }
