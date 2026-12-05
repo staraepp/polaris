@@ -1,4 +1,5 @@
 mod composer_lists;
+mod connections;
 mod activity;
 mod add_project;
 mod anim;

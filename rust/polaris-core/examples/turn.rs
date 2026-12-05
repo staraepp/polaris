@@ -18,6 +18,8 @@ async fn main() {
         sandbox: a[2] == "1",
         prompt: a[3].clone(),
         attachments: vec![],
+        // POLARIS_REMOTE=user@host runs the turn there; <dir> is then a folder on it.
+        remote: std::env::var("POLARIS_REMOTE").ok().map(|target| polaris_core::remote::Remote { target, port: None }),
         session_id: None,
         model: None,
         effort: None,

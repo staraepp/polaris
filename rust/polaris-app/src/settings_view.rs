@@ -81,16 +81,7 @@ impl App {
             Section::Integrations => self.s_integrations(t),
             Section::ScheduledTasks => self.s_tasks(t),
             Section::SnapShots => self.s_snapshots(t),
-            Section::Connections => column![card(
-                t,
-                None,
-                vec![setting_row(
-                    t,
-                    "Not in the Rust build yet",
-                    "This page exists in the Electron app. It has not been ported.",
-                    space().into()
-                )]
-            )],
+            Section::Connections => self.s_connections(t),
         };
         let page = container(body.spacing(26)).padding(Padding { top: 22.0, right: 24.0, bottom: 40.0, left: 24.0 });
         smooth(t, container(container(page).max_width(896)).center_x(Length::Fill), key_of(&s.label()), false)
@@ -292,7 +283,7 @@ impl App {
             ]
             .spacing(10)
             .align_y(Alignment::Center);
-            rows.push(setting_row(t, &p.name, &p.path.to_string_lossy(), ctl.into()));
+            rows.push(setting_row(t, &p.name, &self.location(p), ctl.into()));
         }
         if rows.is_empty() {
             rows.push(setting_row(t, "No projects", "Add one from the sidebar.", space().into()));
@@ -308,7 +299,7 @@ impl App {
                 small_button(t, "Remove", Msg::DeleteProject(p.id.clone()), true),
             ]
             .spacing(8);
-            rows.push(setting_row(t, &p.name, &p.path.to_string_lossy(), ctl.into()));
+            rows.push(setting_row(t, &p.name, &self.location(p), ctl.into()));
         }
         if rows.is_empty() {
             rows.push(setting_row(t, "Nothing hidden", "Projects you hide from the sidebar show up here.", space().into()));

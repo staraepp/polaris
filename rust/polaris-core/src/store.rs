@@ -77,7 +77,33 @@ impl Store {
             path,
             hidden: false,
             isolated: self.state.settings.isolate_new_projects,
+            remote: None,
             created_at: now_secs(),
+        });
+        self.save()?;
+        Ok(id)
+    }
+
+    pub fn add_remote_project(&mut self, host_id: &str, dir: &str) -> Result<String> {
+        crate::remote::check_dir(dir)?;
+        let dir = if dir.len() > 1 { dir.trim_end_matches('/') } else { dir };
+        let at = RemoteDir { host_id: host_id.to_owned(), dir: dir.to_owned() };
+        if let Some(existing) = self.state.projects.iter_mut().find(|p| p.remote.as_ref() == Some(&at)) {
+            existing.hidden = false;
+            let id = existing.id.clone();
+            self.save()?;
+            return Ok(id);
+        }
+        let name = dir.rsplit('/').next().filter(|n| !n.is_empty() && *n != "~").unwrap_or("remote").to_owned();
+        let id = new_id("project");
+        self.state.projects.push(Project {
+            id: id.clone(),
+            name,
+            path: Path::new("/nonexistent/polaris-remote").join(&id),
+            hidden: false,
+            isolated: false,
+            created_at: now_secs(),
+            remote: Some(at),
         });
         self.save()?;
         Ok(id)

@@ -19,6 +19,7 @@ pub mod model;
 pub mod provider;
 pub mod pulls;
 pub mod quota;
+pub mod remote;
 pub mod sandbox;
 pub mod schedule;
 pub mod settle;

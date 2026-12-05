@@ -235,6 +235,7 @@ pub enum Msg {
     Task(crate::tasks::TaskMsg),
     Pr(crate::pulls_view::PrMsg),
     Look(crate::looks::LookMsg),
+    Conn(crate::connections::ConnMsg),
     Snap(crate::snapshots::SnapMsg),
     GoPulls,
     Palette(crate::palette::PaletteMsg),
@@ -523,6 +524,7 @@ pub struct App {
     pub draft: Option<crate::tasks::Draft>,
     pub prs: crate::pulls_view::Pulls,
     pub looks: crate::looks::Looks,
+    pub conn: crate::connections::Connections,
     pub palette: Option<crate::palette::Palette>,
     pub history: Option<polaris_core::history::History>,
     history_loading: bool,
@@ -592,6 +594,7 @@ impl App {
             draft: None,
             prs: Default::default(),
             looks: Default::default(),
+            conn: Default::default(),
             palette: None,
             history: None,
             history_loading: false,
@@ -711,6 +714,7 @@ impl App {
                 app.store.state.settings.snapshots = true;
                 app.page = Page::Settings(Section::SnapShots);
             }
+            Ok("connections") => app.page = Page::Settings(Section::Connections),
             Ok("skills") => {
                 app.page = Page::Skills;
                 app.load_skills();
@@ -1381,13 +1385,15 @@ impl App {
             Msg::CopyPath(id) => {
                 self.menu = None;
                 if let Some(p) = self.project(&id) {
-                    return iced::clipboard::write(p.path.to_string_lossy().into_owned());
+                    return iced::clipboard::write(self.location(p));
                 }
             }
             Msg::OpenFolder(id) => {
                 self.menu = None;
-                if let Some(p) = self.project(&id) {
-                    let _ = std::process::Command::new("xdg-open").arg(&p.path).spawn();
+                match self.project(&id) {
+                    Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
+                    Some(p) => drop(std::process::Command::new("xdg-open").arg(&p.path).spawn()),
+                    None => {}
                 }
             }
             Msg::LinkClicked(uri) => {
@@ -1462,6 +1468,7 @@ impl App {
             Msg::Task(msg) => return self.task_update(msg),
             Msg::Pr(msg) => return self.pr_update(msg),
             Msg::Look(msg) => return self.look_update(msg),
+            Msg::Conn(msg) => return self.conn_update(msg),
             Msg::Snap(msg) => return self.snap_update(msg),
             Msg::GoPulls => return self.open_pulls_page(),
             Msg::Palette(msg) => return self.palette_update(msg),
@@ -1527,6 +1534,11 @@ impl App {
             }
             Msg::Send => return self.send(),
             Msg::Isolate(project_id, on) => {
+                if on && self.project(&project_id).is_some_and(|p| p.remote.is_some()) {
+                    self.menu = None;
+                    self.notice = Some("Isolation only covers agents running on this computer.".into());
+                    return Task::none();
+                }
                 if on && !self.bwrap {
                     self.notice = Some("Isolation needs bubblewrap (bwrap). Install it, then try again.".into());
                 } else {
@@ -1734,7 +1746,9 @@ impl App {
         if (prompt.is_empty() && self.attachments.is_empty()) || self.running.contains_key(&thread_id) {
             return Task::none();
         }
-        if self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).is_none() {
+        let Some(project) = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)) else { return Task::none() };
+        if project.remote.is_some() && !self.attachments.is_empty() {
+            self.notice = Some("Attachments cannot be sent to a project on another machine yet. Remove them to send.".into());
             return Task::none();
         }
         self.editor = text_editor::Content::new();
@@ -1749,6 +1763,13 @@ impl App {
         }
         let Some(thread) = self.thread(&thread_id).cloned() else { return Task::none() };
         let Some(project) = self.project(&thread.project_id).cloned() else { return Task::none() };
+        let remote = match self.remote_of(&project) {
+            Ok(r) => r,
+            Err(e) => {
+                self.notice = Some(e);
+                return Task::none();
+            }
+        };
 
         self.markdown_for(&thread_id);
         // Compressed context from the chat this one replaced goes ahead of the first prompt, once.
@@ -1770,14 +1791,15 @@ impl App {
 
         let req = TurnRequest {
             provider: thread.provider,
-            project_dir: project.path.clone(),
+            project_dir: remote.as_ref().map_or_else(|| project.path.clone(), |(_, dir)| dir.into()),
             prompt: sent,
             attachments,
             session_id: thread.session_id.clone(),
             model: thread.model.clone(),
             effort: thread.effort.clone(),
             access: thread.access,
-            sandbox: project.isolated,
+            sandbox: project.isolated && remote.is_none(),
+            remote: remote.map(|(r, _)| r),
         };
         self.tool_calls.insert(thread_id.clone(), 0);
         self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, since: now_secs(), model: thread.model.clone() });
