@@ -65,7 +65,7 @@ pub fn user_message(text: &str, attachments: &[crate::attachment::Attachment]) -
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
     let program = super::locate(req.provider)
         .context("`claude` was not found on PATH. Install Claude Code first.")?;
-    let mut cmd = crate::sandbox::command(&program, &args(req), &req.project_dir, req.sandbox)?;
+    let mut cmd = crate::sandbox::command(&program, &args(req), &req.project_dir, req.sandbox, req.access == crate::catalog::Access::Supervised)?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

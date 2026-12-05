@@ -197,8 +197,9 @@ impl Access {
     /// Codex's thread `sandbox`. Inside bubblewrap, Codex's own sandbox cannot nest, so only read-only stays.
     pub fn codex_sandbox(self, isolated: bool) -> &'static str {
         match (self, isolated) {
+            // Isolated, the outer sandbox does the confining (read-only when supervised).
+            (_, true) | (Access::Full, _) => "danger-full-access",
             (Access::Supervised, _) => "read-only",
-            (Access::Full, _) | (_, true) => "danger-full-access",
             _ => "workspace-write",
         }
     }
@@ -231,7 +232,8 @@ mod tests {
         assert_eq!(effort_args(ProviderKind::Codex, "max").0, Some("xhigh"));
         assert_eq!(Access::Full.claude_mode(), "bypassPermissions");
         assert_eq!(Access::AutoEdits.codex_sandbox(true), "danger-full-access");
-        assert_eq!(Access::Supervised.codex_sandbox(true), "read-only");
+        assert_eq!(Access::Supervised.codex_sandbox(true), "danger-full-access", "the outer sandbox mounts the project read-only");
+        assert_eq!(Access::Supervised.codex_sandbox(false), "read-only");
         assert_eq!(default_model(ProviderKind::Codex).id, "gpt-6-astra");
     }
 }
