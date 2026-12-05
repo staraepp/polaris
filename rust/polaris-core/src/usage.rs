@@ -140,6 +140,13 @@ pub(crate) fn parse_iso(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss - offset).ok()
 }
 
+/// Unix seconds to ISO 8601 (UTC), for tests that need a recent timestamp.
+#[cfg(test)]
+pub(crate) fn tests_iso(secs: u64) -> String {
+    let out = std::process::Command::new("date").args(["-u", "-d", &format!("@{secs}"), "+%Y-%m-%dT%H:%M:%S.000Z"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

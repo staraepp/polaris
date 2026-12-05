@@ -147,7 +147,11 @@ impl App {
         if self.usage_tab != UsageTab::Limits {
             head = head.push(ranges);
         }
-        let head = head.push(space::horizontal()).push(text(self.updated_line()).size(t.s(11.0)).color(t.muted_foreground)).push(self.refresh_button(t));
+        let mut head = head.push(space::horizontal());
+        if self.usage_tab == UsageTab::Limits {
+            head = head.push(text(self.updated_line()).size(t.s(11.0)).color(t.muted_foreground));
+        }
+        let head = head.push(self.refresh_button(t));
         let body = match self.usage_tab {
             UsageTab::Limits => self.usage_limits(t),
             tab => self.usage_history(t, tab == UsageTab::Cost),
@@ -198,11 +202,11 @@ impl App {
         let now = now_secs();
         let days = self.usage_days;
         let since = (now / 86_400 + 1).saturating_sub(days as u64) * 86_400;
-        let log: Vec<&UsageRecord> = self.store.state.usage_log.iter().filter(|r| r.at >= since).collect();
+        let log: Vec<&UsageRecord> = self.records().iter().filter(|r| r.at >= since).collect();
         let total_cost: f64 = log.iter().map(|r| r.cost_usd).sum();
         let total_tokens: u64 = log.iter().map(|r| r.input_tokens + r.output_tokens).sum();
-        let stats = row![stat(t, "Spent", fmt_cost(total_cost)), stat(t, "Tokens", fmt_tokens(total_tokens)), stat(t, "Turns", log.len().to_string())].spacing(8);
-        let series = crate::activity::days(&self.store.state.usage_log, now, days.max(7) as usize);
+        let stats = row![stat(t, "Spent", fmt_cost(total_cost)), stat(t, "Tokens", fmt_tokens(total_tokens)), stat(t, "Replies", log.len().to_string())].spacing(8);
+        let series = crate::activity::days(self.records(), now, days.max(7) as usize);
         let series = if cost { series } else { series.into_iter().map(|d| (0.0, d.1)).collect() };
         let chart = iced::widget::canvas(crate::activity::Activity { days: series, today: now / 86_400, t }).width(Length::Fill).height(crate::activity::Activity::HEIGHT);
         let chart = container(chart).padding(16).width(Length::Fill).style(move |_| surface(Color::TRANSPARENT, t.border, 10.0));
@@ -224,8 +228,8 @@ impl App {
             table = table.push(
                 row![
                     provider_logo(logo_id(p), t.s(14.0), t),
-                    text(polaris_core::catalog::model_name(p, Some(model))).size(t.s(13.0)).width(Length::Fill),
-                    text(format!("{turns} turns")).size(t.s(12.0)).color(t.muted_foreground).width(t.s(90.0)),
+                    text(polaris_core::catalog::model_name(p, Some(model))).size(t.s(13.0)).width(Length::Fill).wrapping(Wrapping::None),
+                    text(format!("{turns} replies")).size(t.s(12.0)).color(t.muted_foreground).width(t.s(100.0)),
                     text(fmt_tokens(tokens)).size(t.s(12.0)).color(t.muted_foreground).width(t.s(80.0)),
                     container(text(fmt_cost(spent)).size(t.s(13.0))).align_right(t.s(70.0)),
                 ]
@@ -234,8 +238,19 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        let table: El<'_> = if log.is_empty() { note(t, "No turns in this range yet. Cost and tokens are recorded for turns run in this app.") } else { container(table).width(Length::Fill).style(move |_| surface(Color::TRANSPARENT, t.border, 10.0)).into() };
-        column![stats, chart, table].spacing(12).into()
+        let table: El<'_> = if log.is_empty() { note(t, "Nothing recorded in this range.") } else { container(table).width(Length::Fill).style(move |_| surface(Color::TRANSPARENT, t.border, 10.0)).into() };
+        let source = match &self.history {
+            None => "Reading your CLI transcripts…".to_owned(),
+            Some(h) if h.records.is_empty() => "Only turns run in this app: no CLI transcripts were found.".to_owned(),
+            Some(h) => {
+                let mut s = "From the Claude Code, Codex and OpenCode transcripts on this computer. Costs are estimates at API prices.".to_owned();
+                if !h.unpriced.is_empty() {
+                    s.push_str(&format!(" No price for: {}.", ellipsize(&h.unpriced.join(", "), 90)));
+                }
+                s
+            }
+        };
+        column![stats, chart, table, text(source).size(t.s(12.0)).color(t.muted_foreground)].spacing(12).into()
     }
 
     pub fn import_page(&self, t: Tokens) -> El<'_> {

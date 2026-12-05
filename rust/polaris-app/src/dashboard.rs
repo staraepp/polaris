@@ -151,7 +151,7 @@ impl App {
             let Some(p) = self.project(pid) else { continue };
             let mut chips = row![].spacing(5).align_y(Alignment::Center);
             for (id, n) in models.iter().take(3) {
-                let provider = self.store.state.usage_log.iter().find(|r| &r.model == id).map(|r| r.provider).unwrap_or(ProviderKind::Claude);
+                let provider = self.records().iter().find(|r| &r.model == id).map(|r| r.provider).unwrap_or(ProviderKind::Claude);
                 chips = chips.push(
                     container(text(format!("{} ×{n}", model_label(provider, id))).size(t.s(11.0)).color(t.muted_foreground))
                         .padding([2, 8])
@@ -192,9 +192,9 @@ impl App {
         .align_y(Alignment::Center);
 
         let now = now_secs();
-        let stats = Stats::compute(&self.store.state.usage_log, now);
+        let stats = Stats::compute(self.records(), now);
 
-        let activity = crate::activity::days(&self.store.state.usage_log, now, crate::activity::DAYS);
+        let activity = crate::activity::days(self.records(), now, crate::activity::DAYS);
         let today = activity.last().copied().unwrap_or_default();
 
         // Row 2: limits and models.
