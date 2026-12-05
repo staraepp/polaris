@@ -35,6 +35,26 @@ pub struct TurnRequest {
     pub effort: Option<String>,
     pub access: crate::catalog::Access,
     pub sandbox: bool,
+    /// Run on this machine over ssh; `project_dir` is then a folder there.
+    pub remote: Option<crate::remote::Remote>,
+}
+
+/// The agent program: found on this computer, or by name on the remote one.
+fn program(req: &TurnRequest) -> Option<PathBuf> {
+    match req.remote {
+        Some(_) => Some(req.provider.binary().into()),
+        None => locate(req.provider),
+    }
+}
+
+/// The one place a turn's process is built: over ssh, isolated, or plain.
+fn spawn_command(req: &TurnRequest, program: &std::path::Path, args: &[std::ffi::OsString], envs: &[(&str, String)]) -> anyhow::Result<tokio::process::Command> {
+    if let Some(remote) = &req.remote {
+        return crate::remote::command(remote, &program.to_string_lossy(), args, envs, &req.project_dir.to_string_lossy());
+    }
+    let mut cmd = crate::sandbox::command(program, args, &req.project_dir, req.sandbox, req.access == crate::catalog::Access::Supervised)?;
+    cmd.envs(envs.iter().map(|(k, v)| (k, v)));
+    Ok(cmd)
 }
 
 /// Runs one turn to completion, sending events as they arrive.

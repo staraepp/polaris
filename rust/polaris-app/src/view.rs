@@ -1098,6 +1098,7 @@ impl App {
             false,
         );
         let isolated = project.is_some_and(|p| p.isolated);
+        let elsewhere = project.filter(|p| p.remote.is_some()).map(|p| self.location(p));
         let ink = if isolated { t.primary_text } else { t.muted_foreground };
         let mut isolation = button(
             row![icon("shield", t.s(14.0), ink), text(if isolated { "Isolated" } else { "Not isolated" }).size(t.s(13.0)).color(ink)].spacing(6).align_y(Alignment::Center),
@@ -1107,6 +1108,15 @@ impl App {
             isolation = isolation.on_press(Msg::Isolate(p.id.clone(), !isolated));
         }
         let isolation: El<'a> = isolation.flat(None, t.accent, ink, 10.0);
+        // A remote project shows where it runs in that place.
+        let isolation: El<'a> = match elsewhere {
+            Some(at) => row![icon("link", t.s(14.0), t.primary_text), text(crate::view::ellipsize(&at, 34)).size(t.s(12.0)).color(t.primary_text).wrapping(Wrapping::None)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .padding([0, 8])
+                .into(),
+            None => isolation,
+        };
 
         let ready = !self.editor.text().trim().is_empty() || !self.attachments.is_empty();
         let send: El<'a> = if running {

@@ -34,19 +34,22 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 
 **4. Tools Polaris calls (install the ones you need)**
 
-| Tool                                                                    | For                                                                                                  |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `claude` ([Claude Code](https://claude.com/claude-code)) and/or `codex` | the agents themselves; sign in to them once in a terminal. Settings → Providers shows what was found |
-| `git`                                                                   | branch and changes in the project panel, cloning projects                                            |
-| `curl`                                                                  | reading your Claude and OpenCode Go usage limits                                                     |
-| `agy`, `opencode`                                                       | their usage in Tools → Usage                                                                         |
-| `fc-list` (fontconfig)                                                  | the installed-font picker in Settings → Appearance                                                   |
-| `kdialog` or `zenity`                                                   | "Choose folder" and font upload dialogs                                                              |
-| `xdg-open`                                                              | opening folders and links                                                                            |
-| `bwrap` (bubblewrap)                                                    | isolated runs, which are switched off for now                                                        |
-| Discord desktop app                                                     | the Rich Presence card; Polaris connects to it by itself when it runs                                |
+| Tool                                                                          | For                                                                                                  |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `claude` ([Claude Code](https://claude.com/claude-code)), `codex`, `opencode` | the agents themselves; sign in to them once in a terminal. Settings → Providers shows what was found |
+| `git`                                                                         | branch and changes in the project panel, cloning projects                                            |
+| `curl`                                                                        | usage limits and the model price list                                                                |
+| `agy`, `opencode`                                                             | their usage in Tools → Usage                                                                         |
+| `fc-list` (fontconfig)                                                        | the installed-font picker in Settings → Appearance                                                   |
+| `kdialog` or `zenity`                                                         | "Choose folder", font, theme and background dialogs                                                  |
+| `xdg-open`                                                                    | opening folders and links                                                                            |
+| `bwrap` (bubblewrap)                                                          | isolated projects                                                                                    |
+| `gh` (GitHub CLI), signed in                                                  | pull requests                                                                                        |
+| `grim` and `slurp`, `spectacle` or `gnome-screenshot`                         | SnapShots                                                                                            |
+| `ssh`                                                                         | projects on other machines                                                                           |
+| Discord desktop app                                                           | the Rich Presence card; Polaris connects to it by itself when it runs                                |
 
-**Where things live:** state is `~/.polaris/rust-state.json` and uploaded fonts are in `~/.polaris/fonts/` (override with `POLARIS_HOME`). Importing from other apps is described below.
+**Where things live:** state is `~/.polaris/rust-state.json`; uploaded fonts, the background picture, waiting SnapShots and the cached price list are next to it (override with `POLARIS_HOME`). Importing from other apps is described below.
 
 **Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris-rust.desktop`, `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
 
@@ -64,26 +67,42 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 ## Layout
 
-- `polaris-core`: no UI. `model`/`store` (projects, threads, messages), `provider/{claude,codex,opencode}` (drivers → `AgentEvent`), `sandbox` (bubblewrap).
+- `polaris-core`: no UI. `model`/`store` (projects, threads, messages), `provider/{claude,codex,opencode}` (drivers → `AgentEvent`), `sandbox` (bubblewrap), `remote` (ssh), `history` (usage), `pulls`, `schedule`, `snapshot`, `themes`.
 - `polaris-app`: Iced 0.14 UI. `theme.rs` holds the design tokens copied from `apps/web/src/index.css` (oklch converted at startup), `app.rs` state and updates, `view.rs` drawing.
 
 ## Providers
 
 - **Claude Code**: `claude -p --output-format stream-json --include-partial-messages`, prompt over stdin, one process per turn, continued with `--resume <session>`.
-- **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; **not yet run against a real Codex** (not installed on the dev machine). Approvals are off (`approvalPolicy: never`).
-- **OpenCode**: the OpenCode tab has "OpenCode default" and nothing else built in (locked until the CLI is found) (no `--model`, so OpenCode uses what it has chosen); a pick in Polaris is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and lists the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant`; the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Written from OpenCode's documented event format; **not yet run against a real OpenCode** (not installed on the dev machine).
+- **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; started against a real Codex inside isolation, but **a complete turn is not yet confirmed** (the test account was out of usage). Approvals are off (`approvalPolicy: never`).
+- **OpenCode**: the OpenCode tab has "OpenCode default" and nothing else built in (locked until the CLI is found) (no `--model`, so OpenCode uses what it has chosen); a pick in Polaris is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and lists the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant` (1.x) or `model#variant` (2.x, which also gets `--standalone`); the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Checked with real turns on OpenCode 2.4.5.
 
 ## Project menu (right-click a project)
 
-New thread, Rename, Isolation (coming soon), Copy path, Open folder, Hide/Show, Delete. Hidden projects keep their threads and sit under "Hidden" in the sidebar. Delete removes the project and its threads from Polaris only; it never touches files on disk.
+New thread, Rename, Isolate (or turn isolation off), Copy path, Open folder, Hide/Show, Delete. Hidden projects keep their threads and sit under "Hidden" in the sidebar. Delete removes the project and its threads from Polaris only; it never touches files on disk.
 
-## Isolation (coming soon)
+## Isolation
 
-Isolated runs are switched off for now: the composer's "Isolated" button is always gray and opens a "Coming soon" dialog, and every turn runs without the sandbox, with the access picked in the composer. The bubblewrap code (`polaris-core/src/sandbox.rs`) is kept for when it returns.
+Off unless you turn it on: per project (the composer's button, the project menu or Settings) or for new projects (Settings → General). An isolated turn runs in bubblewrap (`polaris-core/src/sandbox.rs`): a read-only system, an empty home, a private `/tmp` and the project folder (read-only too under Supervised access). Limits: the network stays on; the agents' own data (`~/.claude`, `~/.claude.json`, `~/.codex`, OpenCode's) stays writable so login and history work, except the files that make a CLI run something (settings, hooks, plugins, skills, commands, agents), which are read-only. Polaris creates missing ones of those as empty files so they can be locked. Inside the sandbox Codex runs without its own sandbox, which cannot nest.
+
+## Pull requests
+
+**Tools → Pull requests** lists GitHub pull requests of your projects through your `gh` sign-in (`polaris-core/src/pulls.rs`): details, diff, comment, approve, merge, close, reopen, check out (refused with uncommitted changes). Actions that change GitHub ask first. _Review in a thread_ fills the composer and does not send. GitHub only.
+
+## Scheduled tasks
+
+Settings → Scheduled Tasks: a prompt run in a project every so often or at set times (`polaris-core/src/schedule.rs`). Tasks run only while Polaris is open; a run missed by more than 10 minutes is skipped.
+
+## SnapShots
+
+Off by default (Settings → SnapShots). The composer's camera button captures a region. For a global shortcut, bind `polaris --snapshot window|region|screen` (`polaris-rust` for the installed build) (the page shows the exact command) in your desktop's keyboard settings; Polaris never binds keys itself. That command captures with `grim`/`slurp` (Hyprland, wlroots; the active window needs Hyprland), Spectacle or GNOME Screenshot, leaves the picture in `<home>/snapshots/`, and the running app attaches it to the open thread. Captures not picked up within 10 minutes are deleted. The Electron app's accessibility text, flash and animation are not ported.
+
+## Connections (SSH)
+
+Settings → Connections adds SSH hosts and projects on them (`polaris-core/src/remote.rs`). Turns run as `ssh -T -o BatchMode=yes … sh -c …`: keys only, host trust as you set it up, agent forwarding off. The remote machine needs a POSIX `sh` and the agent CLI, signed in there. A watcher in the remote script stops the agent when the connection closes. Remote projects have no git panel, file changes, attachments or isolation. Tested with real Claude and OpenCode turns through a local stand-in for `ssh`, **not yet against a second machine**. Pairing, network access and T3 Connect are not part of this app.
 
 ## Look
 
-Modeled on the Electron app and checked against a screenshot of it (dark): one rounded window with the sidebar (#0c0c0c) and the page (#121212) split by a hairline, a green glow with faint blueprint art over the sidebar header, borderless thread cards (selected = soft fill), the header bot, a centered "What should we build in …?" with the composer for new threads, the composer card (#171717, model · effort · access separated by hairlines, a gray "Isolated" button) with the checkout / ref strip under it, the floating project panel (split chevrons, branch, Commit, Changes) and the footer icons (Settings, Home, Workspace, Tools, refresh). `icons.rs` has Lucide icons as inline SVGs (ISC, `assets/lucide-NOTICE.md`). Ported settings: Project, General, Appearance (color scheme, themes, text size), Keybindings, Providers, Source Control, Storage, Archive; the other pages say they are not ported.
+Modeled on the Electron app and checked against a screenshot of it (dark): one rounded window with the sidebar (#0c0c0c) and the page (#121212) split by a hairline, a green glow with faint blueprint art over the sidebar header, borderless thread cards (selected = soft fill), the header bot, a centered "What should we build in …?" with the composer for new threads, the composer card (#171717, model · effort · access separated by hairlines, a gray "Isolated" button) with the checkout / ref strip under it, the floating project panel (split chevrons, branch, Commit, Changes) and the footer icons (Settings, Home, Workspace, Tools, refresh). `icons.rs` has Lucide icons as inline SVGs (ISC, `assets/lucide-NOTICE.md`). Settings has the Electron app's sections; what a section leaves out is said above or below.
 
 ## Motion
 
@@ -102,9 +121,9 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 - **Import** (`polaris-core/src/import.rs`): **Tools → Import** finds other Polaris and T3 Code instances (`~/.polaris*`, `~/.t3*`: `statev2.sqlite` or `rust-state.json`) and OpenCode's sessions (`~/.local/share/opencode/opencode*.db`), or looks in a folder you choose. On first launch the Electron Polaris is imported by itself. Sources are only read (databases are copied to a private temp folder), SQLite is built in, and running it again only adds what is new.
 - **Sidebar** (`polaris-app/src/sidebar.rs`): the header artwork (captured from the Electron app for every theme, `assets/header/`), the inbox of threads with **Settle** on hover, and **Snoozed** and **Settled** sections. Right-click a thread to settle, snooze (the Electron app's presets) or delete it. Quiet threads settle by themselves after 3 days (Settings → General). The rules are in `polaris-core/src/settle.rs`; sending a message brings a thread back.
 - **Usage, Import, Skills** (`pages.rs`, `skills_view.rs`): Usage has Cost, Tokens and Limits views. Import's first tab brings in Claude Code, Codex and OpenCode sessions folder by folder (`~/.claude/projects`, `~/.codex/sessions`, OpenCode's database; read only, and they arrive settled); the second reads other Polaris and T3 Code instances. Skills reads repository, personal and built-in skills and ships Polaris's templates (`assets/skills/`).
-- **Look**: icons are Lucide (`icons.rs`, generated from the `lucide-react` version the Electron app uses), agent logos and the six themes come from the Electron source (`assets/providers/`, `palettes.rs`), and the mark is the green star (`assets/logo.svg`). Settings → Appearance picks System, Light or Dark and a theme.
-- Not ported yet: pull requests, scheduled tasks, SnapShots, Connections, custom themes and backgrounds.
-- **Dashboard** (home): Orbie's greeting, Start and Threads, today's spend with each agent's limits, models used, _Last 30 days_, and models by project. Spend and models come from `State.usage_log`, one record per model per turn written from Claude's `result` event (Codex turns are counted with no price), so only turns run in this app count.
+- **Look**: icons are Lucide (`icons.rs`, generated from the `lucide-react` version the Electron app uses), agent logos and the six themes come from the Electron source (`assets/providers/`, `palettes.rs`), and the mark is the green star (`assets/logo.svg`). Settings → Appearance picks System, Light or Dark and a theme. _Your themes_ copies a theme into an editable one and imports or exports the Electron app's theme files (`themes.rs`; transparency is dropped). _Background_ puts your own still picture behind the window with dim and blur (`looks.rs`; no video, no automatic contrast floor beyond the 30 % minimum).
+- **Command palette** (`palette.rs`): Ctrl+K reaches every page and thread.
+- **Dashboard** (home): Orbie's greeting, Start and Threads, today's spend with each agent's limits, models used, _Last 30 days_, and models by project. Spend and models come from the agent CLIs' own history on this computer (`history.rs`: Claude Code and Codex transcripts and OpenCode's database, read only), priced with LiteLLM's public list (fetched with `curl`, cached a day); models not on it are named and left unpriced. Until that has loaded, only turns run in this app are shown. Also First steps and pull request tiles.
 - **Workspace**: plain-text documents, autosaved in the state file. **Tools** hub and **Skills** list (`~/.claude/skills`, `~/.codex/skills`, project skills).
 - **Effects**: effort beam (`fx.rs` ports `composerFx.css`/`beamLooks.ts`; `beam.rs` draws it), idle beam, Orbie and per-project bots (shape from the same FNV-1a hash as `botLook.ts`, 8 silhouettes for 18 shapes), activity orb. Calm mode turns them off.
 
@@ -124,7 +143,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Not ported yet
 
-Excalidraw boards and rich-text docs, skills studio (editing), usage, pull requests, voice, backgrounds, keyword flames shader, liquid-gooey, calm palette, import of Claude/Codex/OpenCode/T3 Code session files, remote access, the other providers (Cursor, Grok, OpenCode, ...), effort picker, attachments, diff panel, terminal, git/worktrees.
+Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, calm palette, pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), Codex usage limits, terminal, worktrees.
 
 ## Composer lists and copying
 

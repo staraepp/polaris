@@ -63,13 +63,20 @@ fn variant(level: &str) -> Option<&'static str> {
 }
 
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
-    let program = super::locate(req.provider)
+    let program = super::program(req)
         .context("`opencode` was not found on PATH. Install OpenCode first.")?;
-    let version = tokio::process::Command::new(&program).arg("--version").stdin(Stdio::null()).output().await;
+    let mut probe = match &req.remote {
+        Some(r) => crate::remote::command(r, "opencode", &["--version".into()], &[], &req.project_dir.to_string_lossy())?,
+        None => {
+            let mut c = tokio::process::Command::new(&program);
+            c.arg("--version");
+            c
+        }
+    };
+    let version = probe.stdin(Stdio::null()).output().await;
     let v2 = version.is_ok_and(|o| is_v2(&String::from_utf8_lossy(&o.stdout)));
-    let mut cmd = crate::sandbox::command(&program, &args(req, v2), &req.project_dir, req.sandbox, req.access == crate::catalog::Access::Supervised)?;
+    let mut cmd = super::spawn_command(req, &program, &args(req, v2), &[("OPENCODE_CONFIG_CONTENT", req.access.opencode_permission().to_string())])?;
     let mut child = cmd
-        .env("OPENCODE_CONFIG_CONTENT", req.access.opencode_permission().to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -58,6 +58,10 @@ pub struct Project {
     pub isolated: bool,
     #[serde(default)]
     pub created_at: u64,
+    /// Set when the folder is on another machine. `path` then points nowhere,
+    /// so nothing that works on local files can touch the wrong folder.
+    #[serde(default)]
+    pub remote: Option<RemoteDir>,
 }
 
 fn yes() -> bool {
@@ -303,6 +307,29 @@ pub struct State {
     pub tasks: Vec<crate::schedule::Task>,
     #[serde(default)]
     pub themes: Vec<crate::themes::CustomTheme>,
+    #[serde(default)]
+    pub hosts: Vec<SshHost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SshHost {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+impl SshHost {
+    pub fn remote(&self) -> crate::remote::Remote {
+        crate::remote::Remote { target: self.target.clone(), port: self.port }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteDir {
+    pub host_id: String,
+    pub dir: String,
 }
 
 pub fn now_secs() -> u64 {
