@@ -29,25 +29,6 @@ pub fn pulse_sentence(working: usize) -> String {
     }
 }
 
-/// Days since the unix epoch of `ts`, local time approximated by the local hour offset.
-fn day_of(ts: u64) -> u64 {
-    ts / 86400
-}
-
-/// How many threads were last touched on each of the last `weeks * 7` days (oldest first).
-pub fn activity(threads: &[Thread], today: u64, weeks: usize) -> Vec<u32> {
-    let n = weeks * 7;
-    let mut days = vec![0u32; n];
-    for t in threads {
-        let d = day_of(t.updated_at);
-        if d <= today && today - d < n as u64 {
-            days[n - 1 - (today - d) as usize] += 1;
-        }
-    }
-    days
-}
-
-
 /// Spend and model use, summed from the usage log.
 #[derive(Debug, Default, PartialEq)]
 pub struct Stats {
@@ -101,9 +82,8 @@ impl Stats {
 }
 
 const GAP: f32 = 14.0;
-const ROW_STATS: f32 = 86.0;
-const ROW_MID: f32 = 206.0;
 const ROW_LOW: f32 = 250.0;
+const ROW_ACTIVITY: f32 = 180.0;
 
 /// A titled card. `height` fixes it so every card in a row ends on the same line.
 fn tile<'a>(t: Tokens, title: &str, body: El<'a>, height: f32) -> El<'a> {
@@ -116,25 +96,8 @@ fn tile<'a>(t: Tokens, title: &str, body: El<'a>, height: f32) -> El<'a> {
         .into()
 }
 
-/// A number with a label under it.
-fn stat<'a>(t: Tokens, label: &str, value: String, note: String, accent: Color) -> El<'a> {
-    container(
-        column![
-            text(label.to_owned()).size(t.s(12.0)).color(t.muted_foreground),
-            text(value).size(t.s(22.0)).color(accent),
-            text(note).size(t.s(11.0)).color(t.muted_foreground),
-        ]
-        .spacing(3),
-    )
-    .padding(Padding { top: 13.0, right: 16.0, bottom: 12.0, left: 16.0 })
-    .width(Length::FillPortion(1))
-    .height(Length::Fixed(ROW_STATS))
-    .style(move |_| surface(t.card, t.border, 16.0))
-    .into()
-}
-
 /// A thin bar `frac` (0..=1) full.
-fn bar<'a>(t: Tokens, frac: f32, color: Color, height: f32) -> El<'a> {
+pub fn bar<'a>(t: Tokens, frac: f32, color: Color, height: f32) -> El<'a> {
     let filled = ((frac.clamp(0.0, 1.0)) * 100.0).round() as u16;
     container(row![
         container(space()).width(Length::FillPortion(filled.max(1))).height(height).style(move |_| surface(color, Color::TRANSPARENT, height / 2.0)),
@@ -150,38 +113,19 @@ fn model_label(provider: ProviderKind, id: &str) -> String {
 }
 
 impl App {
-    fn usage_tile(&self, t: Tokens) -> El<'_> {
-        let mut col = Column::new().spacing(14);
-        match (&self.usage, &self.usage_error) {
-            (Some(u), _) => {
-                for w in &u.windows {
-                    let left = (100.0 - w.used).max(0.0);
-                    let color = crate::popups::usage_color(t, w.used);
-                    let reset = match w.resets_at {
-                        Some(at) if at > now_secs() => format!("resets in {}", crate::popups::ago_long(at - now_secs())),
-                        _ => String::new(),
-                    };
-                    col = col.push(
-                        column![
-                            row![text(w.label.clone()).size(t.s(12.0)), space::horizontal(), text(format!("{left:.0}% left")).size(t.s(12.0)).color(color)],
-                            bar(t, w.used / 100.0, color, 6.0),
-                            text(format!("{:.0}% used{}{}", w.used, if reset.is_empty() { "" } else { " · " }, reset)).size(t.s(11.0)).color(t.muted_foreground),
-                        ]
-                        .spacing(5),
-                    );
-                }
-            }
-            (None, Some(e)) => col = col.push(text(e.clone()).size(t.s(12.0)).color(t.muted_foreground)),
-            (None, None) => col = col.push(text("Reading usage…").size(t.s(12.0)).color(t.muted_foreground)),
-        }
-        let title = match self.usage.as_ref().and_then(|u| u.plan.as_deref()) {
-            Some(p) => format!("Usage limits · Claude {}", p.to_uppercase()),
-            None => "Usage limits".to_owned(),
-        };
-        tile(t, &title, smooth(t, col, 11, false), ROW_MID)
+    /// "Today": spend and tokens, then each agent's limits (`UsageTile.tsx`).
+    fn usage_tile(&self, t: Tokens, today: (f64, u64), height: f32) -> El<'_> {
+        let head = row![
+            text(polaris_core::discord::fmt_cost(today.0)).size(t.s(28.0)),
+            text(format!("{} tokens today", polaris_core::discord::fmt_tokens(today.1))).size(t.s(12.0)).color(t.muted_foreground),
+        ]
+        .spacing(12)
+        .align_y(Alignment::End);
+        let body = column![head, smooth(t, self.limit_grid(t), 11, false)].spacing(10);
+        tile(t, "Today", body.into(), height)
     }
 
-    fn models_tile(&self, t: Tokens, stats: &Stats) -> El<'_> {
+    fn models_tile(&self, t: Tokens, stats: &Stats, height: f32) -> El<'_> {
         let mut col = Column::new().spacing(11);
         let max = stats.models.first().map(|m| m.2).unwrap_or(1).max(1);
         for (id, provider, turns, cost) in &stats.models {
@@ -198,7 +142,7 @@ impl App {
         if stats.models.is_empty() {
             col = col.push(text("Nothing recorded yet. Models show up after your next turn.").size(t.s(12.0)).color(t.muted_foreground));
         }
-        tile(t, "Models used", smooth(t, col, 12, false), ROW_MID)
+        tile(t, "Models used", smooth(t, col, 12, false), height)
     }
 
     fn projects_tile(&self, t: Tokens, stats: &Stats) -> El<'_> {
@@ -237,7 +181,7 @@ impl App {
     pub fn dashboard_page(&self, t: Tokens) -> El<'_> {
         let working = self.running.len();
         let greeting = row![
-            crate::view::orbie(t, t.s(56.0), if working > 0 { crate::bot::Mood::Working } else { crate::bot::Mood::Idle }, !self.settings().calm),
+            crate::view::orbie(t, t.s(40.0), if working > 0 { crate::bot::Mood::Working } else { crate::bot::Mood::Idle }, !self.settings().calm),
             column![
                 text(greeting_for(self.hour)).size(t.s(18.0)),
                 text(pulse_sentence(working)).size(t.s(14.0)).color(t.muted_foreground),
@@ -250,18 +194,12 @@ impl App {
         let now = now_secs();
         let stats = Stats::compute(&self.store.state.usage_log, now);
 
-        // Row 1: four equal number cards.
-        let cost_note = |c: f64| if stats.turns == 0 { "no turns recorded yet".to_owned() } else if c == 0.0 { "no cost reported".to_owned() } else { String::new() };
-        let stat_row = row![
-            stat(t, "Total spent", polaris_core::discord::fmt_cost(stats.total), if stats.total > 0.0 { "since Polaris began tracking".into() } else { cost_note(stats.total) }, t.foreground),
-            stat(t, "This week", polaris_core::discord::fmt_cost(stats.week), "last 7 days".into(), t.foreground),
-            stat(t, "Today", polaris_core::discord::fmt_cost(stats.today), "since midnight UTC".into(), t.foreground),
-            stat(t, "Tokens", polaris_core::discord::fmt_tokens(stats.tokens), format!("{} turns", stats.turns), t.foreground),
-        ]
-        .spacing(GAP);
+        let activity = crate::activity::days(&self.store.state.usage_log, now);
+        let today = activity.last().copied().unwrap_or_default();
 
         // Row 2: limits and models.
-        let mid = row![self.usage_tile(t), self.models_tile(t, &stats)].spacing(GAP);
+        let mid_height = self.limit_height(t);
+        let mid = row![container(self.usage_tile(t, today, mid_height)).width(Length::FillPortion(1)), container(self.models_tile(t, &stats, mid_height)).width(Length::FillPortion(2))].spacing(GAP);
 
         // Start: new thread per project.
         let projects: Vec<&Project> = self.store.state.projects.iter().filter(|p| !p.hidden).collect();
@@ -276,8 +214,8 @@ impl App {
                         .flat(Some(t.accent), t.border, t.foreground, 8.0),
                 );
                 start = start.push(
-                    button(text("Import from Polaris (Electron)").size(t.s(12.0)))
-                        .on_press(Msg::ImportElectron)
+                    button(text("Import from Polaris, T3 Code or OpenCode").size(t.s(12.0)))
+                        .on_press(Msg::GoImport)
                         .padding([6, 10])
                         .flat(Some(t.accent), t.border, t.foreground, 8.0),
                 );
@@ -312,15 +250,15 @@ impl App {
                         .flat(None, t.accent, t.foreground, 8.0),
                     );
                 }
-                // Projects added to the Electron app since the last import.
-                if polaris_core::import::default_db().exists() {
+                // Other instances may have projects this one lacks.
+                {
                     start = start.push(
                         button(
-                            row![icon("archive", t.s(13.0), t.muted_foreground), text("Import projects from Polaris (Electron)").size(t.s(12.0)).color(t.muted_foreground)]
+                            row![icon("archive", t.s(13.0), t.muted_foreground), text("Import projects and threads").size(t.s(12.0)).color(t.muted_foreground)]
                                 .spacing(8)
                                 .align_y(Alignment::Center),
                         )
-                        .on_press(Msg::ImportElectron)
+                        .on_press(Msg::GoImport)
                         .width(Length::Fill)
                         .padding([6, 10])
                         .flat(None, t.accent, t.muted_foreground, 8.0),
@@ -360,38 +298,13 @@ impl App {
         let threads_tile = tile(t, "Threads", smooth(t, list, 15, false), ROW_LOW);
         let low = row![container(start_tile).width(Length::FillPortion(1)), container(threads_tile).width(Length::FillPortion(2))].spacing(GAP);
 
-        // Activity heatmap: threads touched per day, 18 weeks.
-        let today = day_of(now);
-        let days = activity(&self.store.state.threads, today, 18);
-        let max = days.iter().copied().max().unwrap_or(0).max(1);
-        let mut cols = row![].spacing(3);
-        for w in 0..18 {
-            let mut c = Column::new().spacing(3);
-            for d in 0..7 {
-                let v = days[w * 7 + d];
-                let a = if v == 0 { 0.0 } else { 0.25 + 0.75 * (v as f32 / max as f32) };
-                let col = if v == 0 { t.accent } else { Color { a, ..t.primary } };
-                c = c.push(container(space().width(13).height(13)).style(move |_| surface(col, Color::TRANSPARENT, 3.0)));
-            }
-            cols = cols.push(c);
-        }
-        let total: u32 = days.iter().sum();
-        let activity_tile = tile(
-            t,
-            "Activity",
-            column![
-                row![text(total.to_string()).size(t.s(20.0)), text("threads touched in 18 weeks").size(t.s(12.0)).color(t.muted_foreground)]
-                    .spacing(10)
-                    .align_y(Alignment::End),
-                cols,
-            ]
-            .spacing(12)
-            .into(),
-            ROW_LOW,
-        );
-        let bottom = row![container(self.projects_tile(t, &stats)).width(Length::FillPortion(2)), container(activity_tile).width(Length::FillPortion(1))].spacing(GAP);
+        let chart = iced::widget::canvas(crate::activity::Activity { days: activity, today: now / 86_400, t })
+            .width(Length::Fill)
+            .height(crate::activity::Activity::HEIGHT);
+        let activity_tile = tile(t, "Last 30 days", chart.into(), ROW_ACTIVITY);
 
-        let grid = column![stat_row, mid, low, bottom].spacing(GAP);
+        // The Electron order: Start and Threads, usage, then activity.
+        let grid = column![low, mid, activity_tile, self.projects_tile(t, &stats)].spacing(GAP);
         let page = column![greeting, grid].spacing(22).padding(Padding { top: 32.0, right: 28.0, bottom: 40.0, left: 28.0 });
         smooth(t, container(container(page).max_width(1040)).center_x(Length::Fill), 3, false)
     }

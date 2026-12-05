@@ -1,10 +1,11 @@
 mod composer_lists;
+mod activity;
 mod add_project;
 mod anim;
 mod app;
 mod beam;
+mod orbs;
 mod bot;
-mod bot_shapes;
 mod dashboard;
 mod desktop_entry;
 mod fx;
@@ -15,6 +16,7 @@ mod settings_view;
 mod shot;
 mod theme;
 mod uifont;
+mod usage_view;
 mod view;
 
 /// winit 0.30 cannot receive dropped files on Wayland (only on X11), so on a

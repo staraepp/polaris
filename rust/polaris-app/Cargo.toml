@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 polaris-core = { path = "../polaris-core" }
-iced = { version = "0.14", features = ["tokio", "markdown", "advanced", "svg", "canvas", "lazy"] }
+iced = { version = "0.14", features = ["tokio", "markdown", "advanced", "svg", "canvas", "lazy", "image"] }
+image = { version = "0.25", default-features = false, features = ["webp", "png"] }
 tokio.workspace = true
 anyhow.workspace = true

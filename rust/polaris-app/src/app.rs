@@ -27,7 +27,6 @@ pub fn ui_family(st: &Settings) -> Option<String> {
 pub struct Live {
     pub thinking: bool,
     pub tool: Option<String>,
-    pub file: Option<String>,
     /// When the current tool (or thought) began, unix seconds.
     pub since: u64,
     pub model: Option<String>,
@@ -38,7 +37,7 @@ pub const DEFAULT_FONT_LABEL: &str = "System default";
 
 pub fn run() -> iced::Result {
     iced::application(App::new, App::update, App::view)
-        .title("Polaris")
+        .title("Polaris Rust")
         .theme(|app: &App| app.tokens().iced_theme())
         .subscription(App::subscription)
         .window(iced::window::Settings {
@@ -114,6 +113,8 @@ pub enum Page {
     Workspace,
     Tools,
     Skills,
+    Usage,
+    Import,
     Chat,
     Settings(Section),
 }
@@ -244,7 +245,13 @@ pub enum Msg {
     DocTitle(String),
     DeleteDoc(String),
     GoHome,
-    ImportElectron,
+    GoImport,
+    GoUsage,
+    Import(Vec<polaris_core::import::Source>),
+    ImportPick,
+    ImportPicked(Option<PathBuf>),
+    AntigravityLoaded(Result<Vec<polaris_core::usage::Window>, String>),
+    OpenCodeLoaded(Result<polaris_core::quota::OpenCode, String>),
     Imported(Result<polaris_core::import::Report, String>),
     SetDefaultProvider(ProviderKind),
     TogglePathInput,
@@ -447,6 +454,14 @@ pub struct App {
     pub usage: Option<polaris_core::usage::Usage>,
     pub usage_error: Option<String>,
     pub usage_loading: bool,
+    /// Antigravity's limits and OpenCode's statistics (`quota.rs`).
+    pub antigravity: Option<Result<Vec<polaris_core::usage::Window>, String>>,
+    pub opencode: Option<Result<polaris_core::quota::OpenCode, String>>,
+    pub quota_pending: u8,
+    quota_at: u64,
+    /// What the Import page found on this machine.
+    pub sources: Vec<polaris_core::import::Source>,
+    pub importing: bool,
     /// The "new chat" dialog is open.
     pub fresh_open: bool,
     /// Installed font families for the picker, read when Appearance opens.
@@ -522,6 +537,12 @@ impl App {
             usage: None,
             usage_error: None,
             usage_loading: false,
+            antigravity: None,
+            opencode: None,
+            quota_pending: 0,
+            quota_at: 0,
+            sources: vec![],
+            importing: false,
             fresh_open: false,
             font_families: vec![],
             live: HashMap::new(),
@@ -538,8 +559,14 @@ impl App {
                 app.active_thread = app.latest_thread_of(&id).or_else(|| app.store.add_thread(&id, ProviderKind::Claude).ok());
             }
         }
-        if std::env::var("POLARIS_SHOT_PAGE").as_deref() == Ok("chat") {
-            app.page = Page::Chat;
+        match std::env::var("POLARIS_SHOT_PAGE").as_deref() {
+            Ok("chat") => app.page = Page::Chat,
+            Ok("usage") => app.page = Page::Usage,
+            Ok("import") => {
+                app.page = Page::Import;
+                app.sources = polaris_core::import::discover();
+            }
+            _ => {}
         }
         if app.active_thread.is_none() && app.store.state.settings.open_last_thread {
             app.active_thread = app
@@ -553,12 +580,17 @@ impl App {
         }
         let all_git = app.git_all();
         let first_run = app.store.state.projects.is_empty() && polaris_core::import::default_db().exists();
-        let import = if first_run { vec![app.import_task()] } else { vec![] };
+        let import = if first_run {
+            let found = polaris_core::import::discover().into_iter().filter(|s| s.path == polaris_core::import::default_db()).collect();
+            vec![app.import_task(found)]
+        } else {
+            vec![]
+        };
         if let Some(id) = app.active_thread.clone() {
             app.markdown_for(&id);
         }
         let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
-        let usage = app.fetch_usage();
+        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false)]);
         app.sync_presence();
         let boot = Task::batch([all_git, load_providers(), usage].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
@@ -577,6 +609,19 @@ impl App {
         Task::perform(async { polaris_core::usage::fetch().await.map_err(|e| format!("{e:#}")) }, Msg::UsageLoaded)
     }
 
+    /// Antigravity and OpenCode, unless read within the last minute (or `force`).
+    pub fn fetch_quota(&mut self, force: bool) -> Task<Msg> {
+        if self.quota_pending > 0 || (!force && now_secs().saturating_sub(self.quota_at) < 60) {
+            return Task::none();
+        }
+        self.quota_pending = 2;
+        self.quota_at = now_secs();
+        Task::batch([
+            Task::perform(async { polaris_core::quota::antigravity().await.map_err(|e| format!("{e:#}")) }, Msg::AntigravityLoaded),
+            Task::perform(async { polaris_core::quota::opencode().await.map_err(|e| format!("{e:#}")) }, Msg::OpenCodeLoaded),
+        ])
+    }
+
     /// Reads every project's branch and changes again.
     fn git_all(&self) -> Task<Msg> {
         Task::batch(self.store.state.projects.iter().map(|p| {
@@ -592,12 +637,13 @@ impl App {
         &self.store.state.settings
     }
 
-    fn import_task(&self) -> Task<Msg> {
+    fn import_task(&mut self, sources: Vec<polaris_core::import::Source>) -> Task<Msg> {
+        self.importing = true;
         Task::perform(
-            async {
-                tokio::task::spawn_blocking(|| {
+            async move {
+                tokio::task::spawn_blocking(move || {
                     let mut store = Store::open_default().map_err(|e| format!("{e:#}"))?;
-                    polaris_core::import::from_electron(&mut store, &polaris_core::import::default_db()).map_err(|e| format!("{e:#}"))
+                    polaris_core::import::run(&mut store, &sources).map_err(|e| format!("{e:#}"))
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -698,11 +744,46 @@ impl App {
                 self.page = Page::Chat;
                 return self.refresh_git();
             }
-            Msg::ImportElectron => {
-                self.notice = Some("Looking for projects in Polaris (Electron)…".into());
-                return self.import_task();
+            Msg::GoImport => {
+                self.page = Page::Import;
+                self.notice = None;
+                self.sources = polaris_core::import::discover();
+            }
+            Msg::Import(sources) => {
+                if !self.importing {
+                    self.notice = Some("Importing…".into());
+                    return self.import_task(sources);
+                }
+            }
+            Msg::ImportPick => return Task::perform(pick_folder(), Msg::ImportPicked),
+            Msg::ImportPicked(dir) => {
+                let Some(dir) = dir else { return Task::none() };
+                let found = polaris_core::import::in_folder(&dir);
+                if found.is_empty() {
+                    self.notice = Some(format!("Nothing to import in {}", dir.display()));
+                } else {
+                    for s in found {
+                        if !self.sources.iter().any(|x| x.path == s.path) {
+                            self.sources.insert(0, s);
+                        }
+                    }
+                    self.notice = None;
+                }
+            }
+            Msg::GoUsage => {
+                self.page = Page::Usage;
+                return Task::batch([self.fetch_usage(), self.fetch_quota(false)]);
+            }
+            Msg::AntigravityLoaded(r) => {
+                self.quota_pending = self.quota_pending.saturating_sub(1);
+                self.antigravity = Some(r);
+            }
+            Msg::OpenCodeLoaded(r) => {
+                self.quota_pending = self.quota_pending.saturating_sub(1);
+                self.opencode = Some(r);
             }
             Msg::Imported(r) => {
+                self.importing = false;
                 match r {
                     Ok(n) => {
                         self.notice = Some(n.to_string());
@@ -725,6 +806,7 @@ impl App {
             Msg::GoHome => {
                 self.page = Page::Dashboard;
                 self.hour = local_hour();
+                return self.fetch_quota(false);
             }
             Msg::GoWorkspace => self.page = Page::Workspace,
             Msg::GoTools => self.page = Page::Tools,
@@ -809,9 +891,8 @@ impl App {
                 self.popup = Some(Popup { kind });
                 if kind == PopupKind::Usage {
                     let stale = self.usage.as_ref().is_none_or(|u| now_secs().saturating_sub(u.fetched_at) > 60);
-                    if stale {
-                        return self.fetch_usage();
-                    }
+                    let claude = if stale { self.fetch_usage() } else { Task::none() };
+                    return Task::batch([claude, self.fetch_quota(false)]);
                 }
                 self.model_query.clear();
                 if kind == PopupKind::Model {
@@ -1298,7 +1379,7 @@ impl App {
             Msg::PillAt(kind, r) => {
                 self.pill_at.insert(kind, r);
             }
-            Msg::RefreshUsage => return self.fetch_usage(),
+            Msg::RefreshUsage => return Task::batch([self.fetch_usage(), self.fetch_quota(true)]),
             Msg::UsageLoaded(r) => {
                 self.usage_loading = false;
                 match r {
@@ -1391,7 +1472,7 @@ impl App {
             sandbox: false,
         };
         self.tool_calls.insert(thread_id.clone(), 0);
-        self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, file: None, since: now_secs(), model: thread.model.clone() });
+        self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, since: now_secs(), model: thread.model.clone() });
         self.started.insert(thread_id.clone(), Instant::now());
         self.snapshots.insert(thread_id.clone(), polaris_core::git::snapshot(&project.path));
         let id = thread_id.clone();
@@ -1543,15 +1624,15 @@ impl App {
     fn track_live(&mut self, thread_id: &str, ev: &AgentEvent) {
         let Some(l) = self.live.get_mut(thread_id) else { return };
         match ev {
-            AgentEvent::ToolUse { name, summary, .. } => {
+            AgentEvent::ToolUse { name, .. } => {
                 *self.tool_calls.entry(thread_id.to_owned()).or_default() += 1;
-                *l = Live { thinking: false, tool: Some(name.clone()), file: file_of(summary), since: now_secs(), model: l.model.clone() };
+                *l = Live { thinking: false, tool: Some(name.clone()), since: now_secs(), model: l.model.clone() };
             }
             AgentEvent::Text(_) if l.tool.as_deref() != Some("Writing") => {
-                *l = Live { thinking: false, tool: Some("Writing".into()), file: None, since: now_secs(), model: l.model.clone() };
+                *l = Live { thinking: false, tool: Some("Writing".into()), since: now_secs(), model: l.model.clone() };
             }
             AgentEvent::Thinking(_) | AgentEvent::ToolResult { .. } if !l.thinking => {
-                *l = Live { thinking: true, tool: None, file: None, since: now_secs(), model: l.model.clone() };
+                *l = Live { thinking: true, tool: None, since: now_secs(), model: l.model.clone() };
             }
             _ => {}
         }
@@ -1566,40 +1647,23 @@ impl App {
             return;
         }
         self.presence.set_client_id(&st.discord_client_id);
-        let now = now_secs();
         let live = self.live.iter().max_by_key(|(_, l)| l.since);
         let focus = live.map(|(id, _)| id.clone()).or_else(|| (self.page == Page::Chat).then(|| self.active_thread.clone()).flatten());
         let thread = focus.as_deref().and_then(|id| self.thread(id));
         let project = thread.and_then(|t| self.project(&t.project_id));
-        let model = match (live.and_then(|(_, l)| l.model.as_deref()), thread) {
-            (Some(m), Some(t)) => catalog::model_name(t.provider, Some(m)),
-            (None, Some(t)) => catalog::model_name(t.provider, t.model.as_deref()),
-            _ => catalog::model_name(self.provider, None),
-        };
-        let day_start = now - now % 86_400;
-        let log = &self.store.state.usage_log;
-        let window = |label: &str| self.usage.as_ref().and_then(|u| u.windows.iter().find(|w| w.label.starts_with(label))).map(|w| w.used);
+        let provider = thread.map(|t| t.provider).unwrap_or(self.provider);
+        // The running turn's model, else the thread's pick, else the model this agent last reported.
+        let chosen = live.and_then(|(_, l)| l.model.as_deref()).or_else(|| thread.and_then(|t| t.model.as_deref()));
+        let last_used = self.store.state.usage_log.iter().rev().find(|r| r.provider == provider).map(|r| r.model.as_str());
+        let model = catalog::model_name(provider, chosen.or(last_used));
         let snap = Snapshot {
             status: Some(match live {
                 Some((_, l)) if l.thinking => Status::Thinking,
                 Some(_) => Status::Working,
                 None => Status::Idle,
             }),
-            project: project.map(|p| p.name.clone()),
             model,
-            tool: live.and_then(|(_, l)| l.tool.clone()),
-            file: live.and_then(|(_, l)| l.file.clone()),
-            tool_secs: live.map(|(_, l)| now.saturating_sub(l.since)),
-            tokens: log.iter().filter(|r| r.at >= self.started_at).map(|r| r.input_tokens + r.output_tokens).sum(),
-            messages: thread.map(|t| t.messages.len()).unwrap_or(0),
             started: self.started_at,
-            now,
-            session_used: window("Session"),
-            weekly_used: window("Weekly").filter(|_| self.usage.is_some()),
-            cost_today: log.iter().filter(|r| r.at >= day_start).map(|r| r.cost_usd).sum(),
-            cost_total: log.iter().map(|r| r.cost_usd).sum(),
-            turns_total: log.len(),
-            threads: self.store.state.threads.len(),
             github: if st.discord_show_project { project.and_then(|p| polaris_core::discord::github_url(&p.path)) } else { None },
             show_project: st.discord_show_project,
         };
@@ -1617,10 +1681,3 @@ fn provider_title(prompt: &str) -> String {
     s
 }
 
-/// The file name a tool summary points at, if it points at one (`/a/b/main.rs` gives `main.rs`).
-fn file_of(summary: &str) -> Option<String> {
-    let first = summary.split_whitespace().next()?;
-    (first.contains('/') || first.rsplit_once('.').is_some_and(|(_, ext)| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())))
-        .then(|| first.rsplit('/').next().unwrap_or(first).to_owned())
-        .filter(|n| !n.is_empty() && n.len() < 60)
-}

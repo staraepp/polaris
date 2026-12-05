@@ -9,7 +9,7 @@ use iced::widget::{Column, button, column, container, row, space, text_editor, t
 use crate::uifont::{Wrapping, text};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 
-fn page<'a>(t: Tokens, title: &str, subtitle: &str, body: El<'a>) -> El<'a> {
+pub fn page<'a>(t: Tokens, title: &str, subtitle: &str, body: El<'a>) -> El<'a> {
     let head = column![text(title.to_owned()).size(t.s(20.0)), text(subtitle.to_owned()).size(t.s(13.0)).color(t.muted_foreground)].spacing(4);
     let col = column![head, body].spacing(22).padding(Padding { top: 32.0, right: 28.0, bottom: 40.0, left: 28.0 });
     smooth(t, container(container(col).max_width(900)).center_x(Length::Fill), key_of(&title), false)
@@ -40,16 +40,12 @@ impl App {
     pub fn tools_page(&self, t: Tokens) -> El<'_> {
         let body = column![
             tool_card(t, "sparkle", "Skills", "Browse the SKILL.md files Claude Code, Codex and OpenCode can use.", Some(Msg::GoSkills)),
-            tool_card(t, "archive", "Import", "Bring in every project and thread from the Electron app.", Some(Msg::ImportElectron)),
-            tool_card(t, "gauge", "Usage", "Token and cost history. Not in the Rust build yet.", None),
+            tool_card(t, "archive", "Import", "Projects and threads from other Polaris instances, T3 Code and OpenCode.", Some(Msg::GoImport)),
+            tool_card(t, "gauge", "Usage", "Claude, Antigravity and OpenCode limits and use.", Some(Msg::GoUsage)),
             tool_card(t, "git-branch", "Pull requests", "Not in the Rust build yet.", None),
         ]
         .spacing(10);
-        let notice: El<'_> = match &self.notice {
-            Some(n) => text(n.clone()).size(t.s(12.0)).color(t.muted_foreground).into(),
-            None => space().into(),
-        };
-        page(t, "Tools", "Things that help around your threads.", column![body, notice].spacing(12).into())
+        page(t, "Tools", "Things that help around your threads.", body.into())
     }
 
     pub fn skills_page(&self, t: Tokens) -> El<'_> {
