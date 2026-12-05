@@ -2,6 +2,8 @@
 
 Polaris is a personal **hard fork** of T3 Code (MIT), a GUI that wraps coding-agent CLIs. It is meant to be easy for friends and their agents to fork and change.
 
+This is the `electron` branch: the TypeScript/Electron app. `main` holds the native Rust app, so base Electron work and pull requests here, not on `main`.
+
 Read this file first, then `HANDOFF.md` (current state) and `blueprint.md` (plan) when they exist: they are the maintainer's local working notes, gitignored and not in the public repository. **Before touching server code, read [`docs/upstream-AGENTS.md`](docs/upstream-AGENTS.md)** (upstream's architecture notes, Effect rules, and dev-server safety rules). It is kept unchanged, so read its links as relative to the repo root. Do not delete or rewrite it.
 
 ## Commands

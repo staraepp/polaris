@@ -1,5 +1,7 @@
 # Polaris
 
+> **This is the Electron app.** The `main` branch is now the native Linux rewrite in Rust, which does not have all of these features yet. Download links and development of the Electron app live here, on the `electron` branch.
+
 A desktop home for your coding agents. Polaris runs Claude Code, Codex, OpenCode, Cursor, Grok Build and Google Antigravity side by side, with your own subscriptions, and wraps them in a calmer, more personal workspace.
 
 Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT). It started from upstream commit `3e6b450` and is developed separately; it does not track upstream.
