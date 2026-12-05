@@ -115,6 +115,7 @@ pub enum Page {
     Skills,
     Usage,
     Import,
+    PullRequests,
     Chat,
     Settings(Section),
 }
@@ -232,6 +233,12 @@ pub enum Msg {
     ImportTab(crate::pages::ImportTab),
     SessionsScanned(Vec<polaris_core::import::Folder>),
     Task(crate::tasks::TaskMsg),
+    Pr(crate::pulls_view::PrMsg),
+    GoPulls,
+    Palette(crate::palette::PaletteMsg),
+    /// Swallows clicks on a card so they do not close its backdrop.
+    Nothing,
+    HideFirstSteps,
     HistoryLoaded(polaris_core::history::History),
     PickFolder(PathBuf),
     PickAll(bool),
@@ -512,6 +519,8 @@ pub struct App {
     /// What the agent CLIs recorded on this computer (`None` until first read).
     /// The scheduled task being edited.
     pub draft: Option<crate::tasks::Draft>,
+    pub prs: crate::pulls_view::Pulls,
+    pub palette: Option<crate::palette::Palette>,
     pub history: Option<polaris_core::history::History>,
     history_loading: bool,
     pub usage_tab: crate::pages::UsageTab,
@@ -578,6 +587,8 @@ impl App {
             menu: None,
             thread_menu: None,
             draft: None,
+            prs: Default::default(),
+            palette: None,
             history: None,
             history_loading: false,
             usage_tab: crate::pages::UsageTab::Limits,
@@ -682,6 +693,12 @@ impl App {
                 app.page = Page::Settings(Section::ScheduledTasks);
                 let _ = app.task_update(crate::tasks::TaskMsg::New);
             }
+            Ok("pulls" | "prdiff") => {
+                app.page = Page::PullRequests;
+            }
+            Ok("palette") => {
+                app.palette = Some(Default::default());
+            }
             Ok("skills") => {
                 app.page = Page::Skills;
                 app.load_skills();
@@ -715,7 +732,8 @@ impl App {
             app.markdown_for(&id);
         }
         let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
-        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history()]);
+        let open = app.load_pulls(Default::default(), Default::default());
+        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open]);
         app.sync_presence();
         let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
@@ -748,7 +766,7 @@ impl App {
     }
 
     /// Reads every project's branch and changes again.
-    fn git_all(&self) -> Task<Msg> {
+    pub fn git_all(&self) -> Task<Msg> {
         Task::batch(self.store.state.projects.iter().map(|p| {
             let (id, dir) = (p.id.clone(), p.path.clone());
             Task::perform(
@@ -815,6 +833,17 @@ impl App {
 
     fn subscription(&self) -> Subscription<Msg> {
         Subscription::batch([
+            // The palette's keys work wherever focus is.
+            event::listen_with(|ev, _, _| match ev {
+                event::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
+                    iced::keyboard::Key::Character("k") if modifiers.control() => Some(Msg::Palette(crate::palette::PaletteMsg::Toggle)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Some(Msg::Palette(crate::palette::PaletteMsg::Close)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => Some(Msg::Palette(crate::palette::PaletteMsg::Move(1))),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => Some(Msg::Palette(crate::palette::PaletteMsg::Move(-1))),
+                    _ => None,
+                },
+                _ => None,
+            }),
             event::listen_with(|ev, status, _window| match ev {
                 event::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Msg::CursorMoved(position)),
                 // Printable keys no focused widget used: they belong in the composer.
@@ -935,7 +964,7 @@ impl App {
             Msg::GoHome => {
                 self.page = Page::Dashboard;
                 self.hour = local_hour();
-                return Task::batch([self.fetch_quota(false), self.load_history()]);
+                return Task::batch([self.fetch_quota(false), self.load_history(), self.load_pulls(Default::default(), Default::default())]);
             }
             Msg::GoWorkspace => self.page = Page::Workspace,
             Msg::GoTools => self.page = Page::Tools,
@@ -1414,6 +1443,14 @@ impl App {
                 self.history_loading = false;
             }
             Msg::Task(msg) => return self.task_update(msg),
+            Msg::Pr(msg) => return self.pr_update(msg),
+            Msg::GoPulls => return self.open_pulls_page(),
+            Msg::Palette(msg) => return self.palette_update(msg),
+            Msg::Nothing => {}
+            Msg::HideFirstSteps => {
+                self.store.state.settings.first_steps_hidden = true;
+                self.persist();
+            }
             Msg::UsageTab(tab) => self.usage_tab = tab,
             Msg::UsageDays(days) => self.usage_days = days,
             Msg::ImportTab(tab) => self.import_tab = tab,
@@ -1788,6 +1825,11 @@ impl App {
             Some(h) if !h.records.is_empty() => &h.records,
             _ => &self.store.state.usage_log,
         }
+    }
+
+    /// Whether the look was ever changed (a "First steps" item).
+    pub fn look_changed(&self) -> bool {
+        self.settings().theme != "polaris"
     }
 
     pub fn persist(&mut self) {

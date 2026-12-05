@@ -331,7 +331,7 @@ impl App {
         column![card(
             t,
             None,
-            vec![k("Send message", "Enter"), k("New line", "Shift + Enter"), k("Project menu", "Right click")]
+            vec![k("Send message", "Enter"), k("New line", "Shift + Enter"), k("Command palette", "Ctrl + K"), k("Project and thread menus", "Right click")]
         )]
     }
 

@@ -186,13 +186,14 @@ impl App {
             button(icon(name, t.s(16.0), if on { t.foreground } else { t.muted_foreground })).on_press(msg).padding(8).flat(on.then_some(t.accent), t.accent, t.muted_foreground, 8.0)
         };
         // Tool pages swap the footer for a way back, as in the web app.
-        let footer: El<'_> = if matches!(self.page, Page::Skills | Page::Usage | Page::Import) {
+        let footer: El<'_> = if matches!(self.page, Page::Skills | Page::Usage | Page::Import | Page::PullRequests) {
             back_button(t, Msg::GoTools)
         } else {
             row![
                 foot("settings", Msg::OpenSettings, false),
                 foot("layout-dashboard", Msg::GoHome, self.page == Page::Dashboard),
                 foot("notebook", Msg::GoWorkspace, self.page == Page::Workspace),
+                foot("git-pull-request", Msg::GoPulls, false),
                 foot("wrench", Msg::GoTools, self.page == Page::Tools),
                 space::horizontal(),
                 foot("refresh-cw", Msg::RefreshGit, false),

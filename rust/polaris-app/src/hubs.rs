@@ -42,7 +42,7 @@ impl App {
             tool_card(t, "book-open", "Skills", "Browse the SKILL.md files Claude Code, Codex and OpenCode can use.", Some(Msg::GoSkills)),
             tool_card(t, "archive", "Import", "Projects and threads from other Polaris instances, T3 Code and OpenCode.", Some(Msg::GoImport)),
             tool_card(t, "gauge", "Usage", "Claude, Antigravity and OpenCode limits and use.", Some(Msg::GoUsage)),
-            tool_card(t, "git-branch", "Pull requests", "Not in the Rust build yet.", None),
+            tool_card(t, "git-pull-request", "Pull requests", "Read, review and merge your projects' GitHub pull requests.", Some(Msg::GoPulls)),
         ]
         .spacing(10);
         page(t, "Tools", "Things that help around your threads.", body.into())
