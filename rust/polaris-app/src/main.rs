@@ -21,6 +21,7 @@ mod settings_view;
 mod shot;
 mod sidebar;
 mod skills_view;
+mod snapshots;
 mod tasks;
 mod theme;
 mod uifont;
@@ -45,6 +46,10 @@ fn prefer_x11_for_file_drops() {
 }
 
 fn main() -> iced::Result {
+    // A desktop shortcut runs this: capture and leave, without a window.
+    if let Some(code) = snapshots::command_line(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     prefer_x11_for_file_drops();
     desktop_entry::ensure();
     app::run()

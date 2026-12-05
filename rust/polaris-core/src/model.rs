@@ -206,6 +206,10 @@ pub struct Settings {
     /// The blueprint artwork at the top of the sidebar.
     #[serde(default = "yes")]
     pub sidebar_artwork: bool,
+    #[serde(default)]
+    pub snapshots: bool,
+    #[serde(default = "yes")]
+    pub snapshot_sound: bool,
     /// Your own picture behind the window.
     #[serde(default)]
     pub background: Option<String>,

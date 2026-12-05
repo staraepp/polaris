@@ -235,6 +235,7 @@ pub enum Msg {
     Task(crate::tasks::TaskMsg),
     Pr(crate::pulls_view::PrMsg),
     Look(crate::looks::LookMsg),
+    Snap(crate::snapshots::SnapMsg),
     GoPulls,
     Palette(crate::palette::PaletteMsg),
     /// Swallows clicks on a card so they do not close its backdrop.
@@ -706,6 +707,10 @@ impl App {
                 app.page = Page::Settings(Section::Appearance);
                 let _ = app.look_update(crate::looks::LookMsg::Customize);
             }
+            Ok("snapshots") => {
+                app.store.state.settings.snapshots = true;
+                app.page = Page::Settings(Section::SnapShots);
+            }
             Ok("skills") => {
                 app.page = Page::Skills;
                 app.load_skills();
@@ -874,6 +879,11 @@ impl App {
                 _ => None,
             }),
             iced::time::every(std::time::Duration::from_secs(5)).map(|_| Msg::Tick),
+            if self.settings().snapshots {
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Msg::Snap(crate::snapshots::SnapMsg::Poll))
+            } else {
+                Subscription::none()
+            },
             iced::window::resize_events().map(|(_, size)| Msg::WindowResized(size)),
             iced::system::theme_changes().map(Msg::SystemTheme),
         ])
@@ -1452,6 +1462,7 @@ impl App {
             Msg::Task(msg) => return self.task_update(msg),
             Msg::Pr(msg) => return self.pr_update(msg),
             Msg::Look(msg) => return self.look_update(msg),
+            Msg::Snap(msg) => return self.snap_update(msg),
             Msg::GoPulls => return self.open_pulls_page(),
             Msg::Palette(msg) => return self.palette_update(msg),
             Msg::Nothing => {}
