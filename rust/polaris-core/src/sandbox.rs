@@ -70,6 +70,16 @@ pub fn find_in_path(name: &str, path_env: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// `$PATH` with the program's own folder on it: an npm-installed CLI needs the
+/// `node` that sits next to it.
+pub fn path_for(program: &Path) -> String {
+    let path = std::env::var("PATH").unwrap_or_default();
+    match program.parent().filter(|d| d.is_absolute()) {
+        Some(dir) if !std::env::split_paths(&path).any(|d| d == dir) => format!("{}:{path}", dir.display()),
+        _ => path,
+    }
+}
+
 /// The `bwrap` arguments (without the program and its arguments).
 pub fn bwrap_args(spec: &SandboxSpec) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
@@ -161,7 +171,7 @@ pub fn command(
 ) -> anyhow::Result<Command> {
     let mut cmd;
     if sandboxed {
-        let path_env = std::env::var("PATH").unwrap_or_default();
+        let path_env = path_for(program);
         let bwrap = find_in_path("bwrap", &path_env).ok_or_else(|| {
             anyhow::anyhow!("bubblewrap (bwrap) is not installed; install it or turn the sandbox off for this project")
         })?;
@@ -179,6 +189,7 @@ pub fn command(
         cmd = Command::new(program);
         cmd.args(args).current_dir(project_dir);
     }
+    cmd.env("PATH", path_for(program));
     cmd.kill_on_drop(true);
     Ok(cmd)
 }

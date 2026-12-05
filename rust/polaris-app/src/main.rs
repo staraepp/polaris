@@ -17,6 +17,7 @@ mod hubs;
 mod icons;
 mod looks;
 mod popups;
+mod providers_view;
 mod pulls_view;
 mod settings_view;
 mod shot;

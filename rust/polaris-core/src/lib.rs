@@ -21,6 +21,7 @@ pub mod pulls;
 pub mod quota;
 pub mod remote;
 pub mod sandbox;
+pub mod setup;
 pub mod schedule;
 pub mod settle;
 pub mod skills;

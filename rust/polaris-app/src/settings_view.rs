@@ -307,23 +307,6 @@ impl App {
         column![card(t, Some("Hidden projects"), rows)]
     }
 
-    fn s_providers(&self, t: Tokens) -> Column<'_, Msg> {
-        let mut rows = vec![];
-        for p in ProviderKind::ALL {
-            let found = self.providers.iter().find(|(k, _)| *k == p).and_then(|(_, f)| f.as_ref());
-            let (desc, chip) = match found {
-                Some((path, v)) => (format!("{}  {v}", path.display()), chip(t, "Installed", t.primary_text, t.primary_subtle)),
-                None => ("Not found on PATH.".to_owned(), chip(t, "Missing", t.warning, t.accent)),
-            };
-            rows.push(setting_row(t, p.label(), &desc, chip));
-        }
-        let bw = if self.bwrap { chip(t, "Available", t.primary_text, t.primary_subtle) } else { chip(t, "Missing", t.warning, t.accent) };
-        column![
-            card(t, Some("Agents"), rows),
-            card(t, Some("Isolation"), vec![setting_row(t, "bubblewrap", "Isolated projects run their agent in a sandbox: an empty home folder, a read-only system, and write access to the project only. The network stays on.", bw)]),
-        ]
-    }
-
     fn s_keybindings(&self, t: Tokens) -> Column<'_, Msg> {
         let k = |label: &'static str, keys: &'static str| setting_row(t, label, "", chip(t, keys, t.foreground, t.accent));
         column![card(

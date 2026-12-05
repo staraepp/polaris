@@ -235,6 +235,7 @@ pub enum Msg {
     Task(crate::tasks::TaskMsg),
     Pr(crate::pulls_view::PrMsg),
     Look(crate::looks::LookMsg),
+    Setup(crate::providers_view::SetupMsg),
     Conn(crate::connections::ConnMsg),
     Snap(crate::snapshots::SnapMsg),
     GoPulls,
@@ -368,7 +369,7 @@ impl App {
     }
 }
 
-fn load_providers() -> Task<Msg> {
+pub fn load_providers() -> Task<Msg> {
     Task::perform(
         async {
             let mut out: ProviderInfo = vec![];
@@ -524,6 +525,7 @@ pub struct App {
     pub draft: Option<crate::tasks::Draft>,
     pub prs: crate::pulls_view::Pulls,
     pub looks: crate::looks::Looks,
+    pub setup: crate::providers_view::Setup,
     pub conn: crate::connections::Connections,
     pub palette: Option<crate::palette::Palette>,
     pub history: Option<polaris_core::history::History>,
@@ -594,6 +596,7 @@ impl App {
             draft: None,
             prs: Default::default(),
             looks: Default::default(),
+            setup: Default::default(),
             conn: Default::default(),
             palette: None,
             history: None,
@@ -715,6 +718,12 @@ impl App {
                 app.page = Page::Settings(Section::SnapShots);
             }
             Ok("connections") => app.page = Page::Settings(Section::Connections),
+            Ok("providers") => app.page = Page::Settings(Section::Providers),
+            Ok("providersask") => {
+                app.page = Page::Settings(Section::Providers);
+                let ask = crate::providers_view::SetupMsg::Ask(polaris_core::model::ProviderKind::Claude, polaris_core::setup::Action::Install);
+                let _ = app.setup_update(ask);
+            }
             Ok("skills") => {
                 app.page = Page::Skills;
                 app.load_skills();
@@ -749,7 +758,8 @@ impl App {
         }
         let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
         let open = app.load_pulls(Default::default(), Default::default());
-        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open, app.load_backdrop()]);
+        let signed = if app.page == Page::Settings(Section::Providers) { app.setup_update(crate::providers_view::SetupMsg::Check) } else { Task::none() };
+        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open, signed, app.load_backdrop()]);
         app.sync_presence();
         let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
@@ -1256,10 +1266,11 @@ impl App {
             }
             Msg::CloseSettings => self.page = Page::Dashboard,
             Msg::GoSection(s) => {
+                self.popup = None;
                 self.page = Page::Settings(s);
                 self.draft = None;
                 if s == Section::Providers {
-                    return load_providers();
+                    return Task::batch([load_providers(), self.setup_update(crate::providers_view::SetupMsg::Check)]);
                 }
                 if s == Section::Appearance && self.font_families.is_empty() {
                     return Task::perform(async { tokio::task::spawn_blocking(polaris_core::font::system_families).await.unwrap_or_default() }, Msg::FamiliesLoaded);
@@ -1468,6 +1479,7 @@ impl App {
             Msg::Task(msg) => return self.task_update(msg),
             Msg::Pr(msg) => return self.pr_update(msg),
             Msg::Look(msg) => return self.look_update(msg),
+            Msg::Setup(msg) => return self.setup_update(msg),
             Msg::Conn(msg) => return self.conn_update(msg),
             Msg::Snap(msg) => return self.snap_update(msg),
             Msg::GoPulls => return self.open_pulls_page(),
@@ -1660,13 +1672,14 @@ impl App {
                     self.hour = local_hour();
                 }
                 self.sync_presence();
+                let signing_in = if self.setup.tick() { self.setup_update(crate::providers_view::SetupMsg::Check) } else { Task::none() };
                 // Scheduled tasks are checked every 15 s.
                 let tasks = if self.ticks % 3 == 0 { self.run_due_tasks() } else { Task::none() };
                 // The composer glow and usage button need fresh limits without opening the popup.
                 if self.ticks % 60 == 0 {
-                    return Task::batch([tasks, self.fetch_usage(), self.load_history()]);
+                    return Task::batch([tasks, signing_in, self.fetch_usage(), self.load_history()]);
                 }
-                return tasks;
+                return Task::batch([tasks, signing_in]);
             }
             Msg::RefreshGit => return self.git_all(),
             Msg::PillAt(kind, r) => {

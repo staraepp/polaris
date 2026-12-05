@@ -198,7 +198,7 @@ impl App {
                 row![
                     column![
                         text(m.name).size(t.s(13.0)).color(if locked { t.muted_foreground } else { t.foreground }),
-                        row![provider_mark(t, m.provider), text(if locked { format!("{} not found on this PC", m.provider.label()) } else { m.provider.label().split(' ').next().unwrap_or("").to_owned() }).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center),
+                        row![provider_mark(t, m.provider), text(if locked { format!("{} is not installed: set it up", m.provider.label()) } else { m.provider.label().split(' ').next().unwrap_or("").to_owned() }).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -213,7 +213,8 @@ impl App {
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .on_press_maybe((!locked).then(|| Msg::PickModel(m.id.to_owned())))
+            // A model whose agent is missing leads to where it can be installed.
+            .on_press(if locked { Msg::GoSection(Section::Providers) } else { Msg::PickModel(m.id.to_owned()) })
             .width(Length::Fill)
             .padding([7, 10])
             .flat(selected.then_some(t.accent), t.accent, t.foreground, 8.0);
