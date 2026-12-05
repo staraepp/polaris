@@ -1,0 +1,85 @@
+# The native Rust app: typecheck, test and build. Nothing here uses secrets.
+name: Rust
+
+on:
+  push:
+    branches:
+      - Rust
+    paths:
+      - rust/**
+      - .github/workflows/rust.yml
+  pull_request:
+    paths:
+      - rust/**
+      - .github/workflows/rust.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: x86_64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: System libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+
+      - name: Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ matrix.arch }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Typecheck
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build
+        run: cargo build --release -p polaris-app --locked
+
+      - name: Package
+        run: |
+          mkdir -p ../dist
+          cp target/release/polaris ../dist/polaris-rust
+          cd ../dist
+          tar -czf polaris-rust-${{ matrix.arch }}.tar.gz polaris-rust
+          sha256sum polaris-rust-${{ matrix.arch }}.tar.gz > polaris-rust-${{ matrix.arch }}.tar.gz.sha256
+          rm polaris-rust
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: polaris-rust-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
