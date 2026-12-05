@@ -1162,6 +1162,7 @@ impl App {
             access_pill,
             isolation,
             space::horizontal(),
+            if self.settings().snapshots { tool("camera", Msg::Snap(crate::snapshots::SnapMsg::Take(polaris_core::snapshot::Mode::Region))) } else { space().width(0).into() },
             tool("paperclip", Msg::PickAttachments),
             usage_btn,
             // Send is the main action: keep it clear of the quiet icon buttons.

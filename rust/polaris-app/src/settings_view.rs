@@ -80,7 +80,8 @@ impl App {
             Section::Archive => self.s_archive(t),
             Section::Integrations => self.s_integrations(t),
             Section::ScheduledTasks => self.s_tasks(t),
-            Section::SnapShots | Section::Connections => column![card(
+            Section::SnapShots => self.s_snapshots(t),
+            Section::Connections => column![card(
                 t,
                 None,
                 vec![setting_row(
