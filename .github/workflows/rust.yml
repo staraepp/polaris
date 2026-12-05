@@ -34,7 +34,7 @@ jobs:
           # The older Ubuntu keeps the glibc requirement low.
           - { name: linux-x86_64, os: linux, arch: x86_64, runner: ubuntu-22.04 }
           - { name: linux-aarch64, os: linux, arch: aarch64, runner: ubuntu-22.04-arm }
-          - { name: macos-universal, os: macos, runner: macos-14 }
+          - { name: macos-universal, os: macos, runner: macos-15 }
           - { name: windows-x86_64, os: windows, arch: x86_64, runner: windows-latest }
           - { name: windows-aarch64, os: windows, arch: aarch64, runner: windows-11-arm }
     runs-on: ${{ matrix.runner }}
