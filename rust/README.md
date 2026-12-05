@@ -1,4 +1,4 @@
-# Polaris (Rust, native Linux)
+# Polaris (Rust, native)
 
 A native rewrite of Polaris in Rust, with no webview and no Node. The TypeScript/Electron app on the [`electron` branch](https://github.com/staraepp/polaris/tree/electron) stays the reference for behavior and looks; `apps/...` paths below are on that branch. What the native app lacks is listed in the [main README](../README.md) and under _Not ported yet_.
 
@@ -52,6 +52,10 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 **Where things live:** state is `~/.polaris/rust-state.json`; uploaded fonts, the background picture, waiting SnapShots and the cached price list are next to it (override with `POLARIS_HOME`). Importing from other apps is described below.
 
 **Uninstall:** `cargo uninstall polaris-app`, then remove `~/.local/share/applications/polaris-rust.desktop`, `~/.local/share/icons/hicolor/256x256/apps/polaris-rust.png` and, if you want your data gone too, `~/.polaris/rust-state.json` and `~/.polaris/fonts/`.
+
+## macOS and Windows
+
+`polaris-core/src/platform.rs` holds what differs: home folder, finding programs (`.exe`, `.cmd`), opening links, file dialogs (`osascript`, PowerShell), font list and time zone. Discord uses a named pipe on Windows. Agent setup uses each maker's PowerShell installer on Windows (OpenCode: `npm`). SnapShots use `screencapture` on macOS and PowerShell on Windows (whole screen). Isolation (bubblewrap), the app-menu entry and clipboard attachments are Linux only. Packaging is in `packaging/`; CI builds Linux (x86_64, ARM64), a universal macOS app and Windows (x64, ARM64), and a `rust-v*` tag collects them into a draft release. Sections below describe Linux unless they say otherwise.
 
 ## Run from a checkout
 
