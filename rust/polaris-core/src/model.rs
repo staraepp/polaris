@@ -206,6 +206,11 @@ pub struct Settings {
     /// The blueprint artwork at the top of the sidebar.
     #[serde(default = "yes")]
     pub sidebar_artwork: bool,
+    /// The command palette has been opened once (a "First steps" item).
+    #[serde(default)]
+    pub palette_opened: bool,
+    #[serde(default)]
+    pub first_steps_hidden: bool,
     /// Discord application id for the card; empty uses the built-in one.
     #[serde(default)]
     pub discord_client_id: String,

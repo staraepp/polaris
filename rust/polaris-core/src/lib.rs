@@ -17,6 +17,7 @@ pub mod history;
 pub mod import;
 pub mod model;
 pub mod provider;
+pub mod pulls;
 pub mod quota;
 pub mod sandbox;
 pub mod schedule;

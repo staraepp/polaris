@@ -235,7 +235,7 @@ impl App {
     pub fn view(&self) -> El<'_> {
         let t = self.tokens();
         let side = match self.page {
-            Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills | Page::Usage | Page::Import => self.sidebar(t),
+            Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills | Page::Usage | Page::Import | Page::PullRequests => self.sidebar(t),
             Page::Settings(s) => self.settings_sidebar(t, s),
         };
         let main = match self.page {
@@ -245,6 +245,7 @@ impl App {
             Page::Skills => self.with_bar(t, "Tools / Skills", self.skills_page(t)),
             Page::Usage => self.with_bar(t, "Tools / Usage", self.usage_page(t)),
             Page::Import => self.with_bar(t, "Tools / Import", self.import_page(t)),
+            Page::PullRequests => self.with_bar(t, "Tools / Pull requests", self.pulls_page(t)),
             Page::Chat => self.chat_pane(t),
             Page::Settings(s) => self.with_bar(t, &format!("Settings / {}", s.label()), self.settings_page(t, s)),
         };
@@ -297,6 +298,9 @@ impl App {
         }
         if self.drop_hover && self.page == Page::Chat && self.active_thread.is_some() {
             layers = layers.push(self.drop_overlay(t));
+        }
+        if let Some(p) = &self.palette {
+            layers = layers.push(self.palette_overlay(t, p));
         }
         layers.push(resize_edges()).into()
     }

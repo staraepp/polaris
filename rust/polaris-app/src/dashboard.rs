@@ -130,7 +130,7 @@ impl App {
         let max = stats.models.first().map(|m| m.2).unwrap_or(1).max(1);
         for (id, provider, turns, cost) in &stats.models {
             let name = model_label(*provider, id);
-            let right = if *cost > 0.0 { format!("{turns} turns · {}", polaris_core::discord::fmt_cost(*cost)) } else { format!("{turns} turns") };
+            let right = if *cost > 0.0 { format!("{turns} replies · {}", polaris_core::discord::fmt_cost(*cost)) } else { format!("{turns} replies") };
             col = col.push(
                 column![
                     row![text(name).size(t.s(12.0)), space::horizontal(), text(right).size(t.s(11.0)).color(t.muted_foreground)],
@@ -176,6 +176,59 @@ impl App {
             col = col.push(text("No projects with recorded turns yet.").size(t.s(12.0)).color(t.muted_foreground));
         }
         tile(t, "Models by project", smooth(t, col, 13, false), ROW_LOW)
+    }
+
+    fn pulls_tile(&self, t: Tokens) -> El<'_> {
+        let rows = if self.settings().calm { 3 } else { 6 };
+        let mut col = Column::new().spacing(2);
+        let say = |s: String| text(s).size(t.s(13.0)).color(t.muted_foreground);
+        match &self.prs.open {
+            None => col = col.push(say("Reading pull requests…".into())),
+            Some(l) if l.pulls.is_empty() => col = col.push(say(l.errors.first().cloned().unwrap_or_else(|| "No open pull requests.".into()))),
+            Some(l) => {
+                for p in l.pulls.iter().take(rows) {
+                    let glyph = icon(if p.draft { "git-pull-request-draft" } else { "git-pull-request" }, t.s(15.0), if p.draft { t.muted_foreground } else { t.primary_text });
+                    let words = column![
+                        text(p.title.clone()).size(t.s(13.0)).wrapping(Wrapping::None),
+                        text(format!("{} #{}{}", p.repository, p.number, if p.draft { " · Draft" } else { "" })).size(t.s(11.0)).color(t.muted_foreground),
+                    ];
+                    col = col.push(button(row![glyph, words].spacing(12).align_y(Alignment::Center)).on_press(Msg::Pr(crate::pulls_view::PrMsg::Open(p.url.clone()))).width(Length::Fill).padding([6, 8]).clip(true).flat(None, t.accent, t.foreground, 10.0));
+                }
+            }
+        }
+        tile(t, "Pull requests", smooth(t, col, 16, false), ROW_LOW)
+    }
+
+    /// Onboarding checked from real state, never ticked by hand. Gone once
+    /// everything is done, or hidden.
+    fn first_steps(&self) -> Option<[(&'static str, &'static str, bool, Msg); 4]> {
+        let st = self.settings();
+        let steps = [
+            ("Add a project", "Point Polaris at a folder you work in.", !self.store.state.projects.is_empty(), Msg::OpenAdd),
+            ("Start a thread", "Ask an agent for something small first.", self.store.state.threads.iter().any(|th| !th.messages.is_empty()), Msg::GoHome),
+            ("Open the command palette", "Every page and thread, on Ctrl+K.", st.palette_opened, Msg::Palette(crate::palette::PaletteMsg::Toggle)),
+            ("Pick a look", "A theme or a background.", self.look_changed(), Msg::GoSection(Section::Appearance)),
+        ];
+        (!st.first_steps_hidden && steps.iter().any(|s| !s.2)).then_some(steps)
+    }
+
+    fn first_steps_tile<'a>(&self, t: Tokens, steps: [(&'static str, &'static str, bool, Msg); 4]) -> El<'a> {
+        let done = steps.iter().filter(|s| s.2).count();
+        let mut col = Column::new().spacing(2);
+        for (title, words, ok, msg) in steps {
+            let mark = icon(if ok { "circle-check" } else { "circle-dashed" }, t.s(16.0), if ok { t.primary_text } else { t.muted_foreground });
+            let ink = if ok { t.muted_foreground } else { t.foreground };
+            let line = row![mark, text(title).size(t.s(13.0)).color(ink).width(Length::FillPortion(2)), text(words).size(t.s(12.0)).color(t.muted_foreground).width(Length::FillPortion(3))]
+                .spacing(12)
+                .align_y(Alignment::Center);
+            col = col.push(button(line).on_press_maybe((!ok).then_some(msg)).width(Length::Fill).padding([6, 8]).flat(None, t.accent, ink, 10.0));
+        }
+        let head = row![
+            text(format!("First steps · {done} of 4")).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill),
+            button(text("Hide").size(t.s(11.0)).color(t.muted_foreground)).on_press(Msg::HideFirstSteps).padding([2, 8]).flat(None, t.accent, t.muted_foreground, 6.0),
+        ]
+        .align_y(Alignment::Center);
+        container(column![head, col].spacing(10)).padding(16).width(Length::Fill).style(move |_| surface(t.card, t.border, 16.0)).into()
     }
 
     pub fn dashboard_page(&self, t: Tokens) -> El<'_> {
@@ -304,7 +357,12 @@ impl App {
         let activity_tile = tile(t, "Last 30 days", chart.into(), ROW_ACTIVITY);
 
         // The Electron order: Start and Threads, usage, then activity.
-        let grid = column![low, mid, activity_tile, self.projects_tile(t, &stats)].spacing(GAP);
+        let bottom = row![container(self.pulls_tile(t)).width(Length::FillPortion(1)), container(self.projects_tile(t, &stats)).width(Length::FillPortion(1))].spacing(GAP);
+        let mut grid = Column::new().spacing(GAP);
+        if let Some(steps) = self.first_steps() {
+            grid = grid.push(self.first_steps_tile(t, steps));
+        }
+        let grid = grid.push(low).push(mid).push(activity_tile).push(bottom);
         let page = column![greeting, grid].spacing(22).padding(Padding { top: 32.0, right: 28.0, bottom: 40.0, left: 28.0 });
         smooth(t, container(container(page).max_width(1040)).center_x(Length::Fill), 3, false)
     }
