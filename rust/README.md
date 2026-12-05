@@ -1,6 +1,6 @@
 # Polaris (Rust, native Linux)
 
-A native rewrite of Polaris in Rust, with no webview and no Node. The existing TypeScript app in the repo root is untouched and stays the reference for behavior and looks.
+A native rewrite of Polaris in Rust, with no webview and no Node. The TypeScript/Electron app on the [`electron` branch](https://github.com/staraepp/polaris/tree/electron) stays the reference for behavior and looks; `apps/...` paths below are on that branch. What the native app lacks is listed in the [main README](../README.md) and under _Not ported yet_.
 
 ## Install on Linux
 
@@ -14,14 +14,14 @@ Polaris builds from source into one binary, `polaris`, and needs no Node or webv
 | Debian / Ubuntu | `sudo apt install build-essential git curl fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
 | Fedora          | `sudo dnf install gcc git curl fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)                   |
 
-On aarch64 or without building yourself, the _Rust_ workflow on GitHub Actions uploads a `polaris-rust-<arch>` binary for every push to the `Rust` branch.
+On aarch64 or without building yourself, the _Rust_ workflow on GitHub Actions uploads a `polaris-rust-<arch>` binary for every push to `main`.
 
 The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
 
 **2. Build and install**
 
 ```sh
-git clone -b Rust https://github.com/staraepp/polaris && cd polaris/rust
+git clone https://github.com/staraepp/polaris && cd polaris/rust
 cargo install --path polaris-app --locked                  # writes ~/.cargo/bin/polaris
 polaris                                                    # or: polaris /path/to/repo
 ```
@@ -34,20 +34,20 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 
 **4. Tools Polaris calls (install the ones you need)**
 
-| Tool                                                                          | For                                                                                                  |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `claude` ([Claude Code](https://claude.com/claude-code)), `codex`, `opencode` | the agents themselves; sign in to them once in a terminal. Settings → Providers shows what was found |
-| `git`                                                                         | branch and changes in the project panel, cloning projects                                            |
-| `curl`                                                                        | usage limits and the model price list                                                                |
-| `agy`, `opencode`                                                             | their usage in Tools → Usage                                                                         |
-| `fc-list` (fontconfig)                                                        | the installed-font picker in Settings → Appearance                                                   |
-| `kdialog` or `zenity`                                                         | "Choose folder", font, theme and background dialogs                                                  |
-| `xdg-open`                                                                    | opening folders and links                                                                            |
-| `bwrap` (bubblewrap)                                                          | isolated projects                                                                                    |
-| `gh` (GitHub CLI), signed in                                                  | pull requests                                                                                        |
-| `grim` and `slurp`, `spectacle` or `gnome-screenshot`                         | SnapShots                                                                                            |
-| `ssh`                                                                         | projects on other machines                                                                           |
-| Discord desktop app                                                           | the Rich Presence card; Polaris connects to it by itself when it runs                                |
+| Tool                                                                          | For                                                                        |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `claude` ([Claude Code](https://claude.com/claude-code)), `codex`, `opencode` | the agents themselves; Settings → Providers installs, updates and signs in |
+| `git`                                                                         | branch and changes in the project panel, cloning projects                  |
+| `curl`                                                                        | usage limits and the model price list                                      |
+| `agy`, `opencode`                                                             | their usage in Tools → Usage                                               |
+| `fc-list` (fontconfig)                                                        | the installed-font picker in Settings → Appearance                         |
+| `kdialog` or `zenity`                                                         | "Choose folder", font, theme and background dialogs                        |
+| `xdg-open`                                                                    | opening folders and links                                                  |
+| `bwrap` (bubblewrap)                                                          | isolated projects                                                          |
+| `gh` (GitHub CLI), signed in                                                  | pull requests                                                              |
+| `grim` and `slurp`, `spectacle` or `gnome-screenshot`                         | SnapShots                                                                  |
+| `ssh`                                                                         | projects on other machines                                                 |
+| Discord desktop app                                                           | the Rich Presence card; Polaris connects to it by itself when it runs      |
 
 **Where things live:** state is `~/.polaris/rust-state.json`; uploaded fonts, the background picture, waiting SnapShots and the cached price list are next to it (override with `POLARIS_HOME`). Importing from other apps is described below.
 
@@ -79,6 +79,10 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 ## Project menu (right-click a project)
 
 New thread, Rename, Isolate (or turn isolation off), Copy path, Open folder, Hide/Show, Delete. Hidden projects keep their threads and sit under "Hidden" in the sidebar. Delete removes the project and its threads from Polaris only; it never touches files on disk.
+
+## Agent setup
+
+Settings → Providers (`polaris-core/src/setup.rs`) shows each CLI's version and sign-in state from its own status command, never an address or key. **Install** shows the maker's installer command (`claude.ai/install.sh`, `chatgpt.com/codex/install.sh`, `opencode.ai/install`) and runs it only after a second click, with the output on the card and a ten-minute limit. **Update** runs the CLI's own updater. **Sign in** opens a terminal. CLIs are found on `PATH` and in the usual per-user folders, including nvm, fnm, Volta, pnpm, asdf and mise; the program's folder is added to the agent's `PATH`.
 
 ## Isolation
 
