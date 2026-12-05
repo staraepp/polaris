@@ -14,13 +14,23 @@ use iced::widget::{
     text_editor, text_input,
 };
 use crate::uifont::{Wrapping, text};
-use iced::{Alignment, Background, Border, Color, Element, Font, Gradient, Length, Padding, Shadow, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Vector};
 use polaris_core::model::*;
 
 pub const SIDEBAR_WIDTH: f32 = 270.0;
 const CONTENT_WIDTH: f32 = 730.0;
 
 pub type El<'a> = Element<'a, Msg>;
+
+/// Markdown in the theme's colors (the default paints inline code black).
+pub fn md_style(t: Tokens) -> markdown::Style {
+    let mut style = markdown::Style::from(&t.iced_theme());
+    style.font = crate::uifont::current();
+    style.inline_code_highlight.background = Background::Color(Color { a: 0.08, ..t.foreground });
+    style.inline_code_color = t.foreground;
+    style.link_color = t.primary_text;
+    style
+}
 
 pub fn surface(bg: Color, border: Color, radius: f32) -> container::Style {
     container::Style {
@@ -193,12 +203,13 @@ fn effort_tone(t: Tokens, effort: Option<&str>) -> Option<Tone> {
     Some(Tone::tier(slot, t.dark))
 }
 
-fn provider_glyph<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
-    match p {
-        ProviderKind::Claude => text("✳").size(t.s(13.0)).color(Color::from_rgb8(0xd9, 0x77, 0x57)).into(),
-        ProviderKind::Codex => text("◎").size(t.s(13.0)).color(t.muted_foreground).into(),
-        ProviderKind::OpenCode => text("▣").size(t.s(13.0)).color(t.muted_foreground).into(),
-    }
+pub fn provider_glyph<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
+    let id = match p {
+        ProviderKind::Claude => "claude",
+        ProviderKind::Codex => "codex",
+        ProviderKind::OpenCode => "opencode",
+    };
+    crate::icons::provider_logo(id, t.s(13.0), t)
 }
 
 /// Thin invisible handles around the window so a borderless window can still be resized.
@@ -231,11 +242,11 @@ impl App {
             Page::Dashboard => self.with_bar(t, "Home", self.dashboard_page(t)),
             Page::Workspace => self.with_bar(t, "Workspace", self.workspace_page(t)),
             Page::Tools => self.with_bar(t, "Tools", self.tools_page(t)),
-            Page::Skills => self.with_bar(t, "Skills", self.skills_page(t)),
-            Page::Usage => self.with_bar(t, "Usage", self.usage_page(t)),
-            Page::Import => self.with_bar(t, "Import", self.import_page(t)),
+            Page::Skills => self.with_bar(t, "Tools / Skills", self.skills_page(t)),
+            Page::Usage => self.with_bar(t, "Tools / Usage", self.usage_page(t)),
+            Page::Import => self.with_bar(t, "Tools / Import", self.import_page(t)),
             Page::Chat => self.chat_pane(t),
-            Page::Settings(s) => self.with_bar(t, "Settings", self.settings_page(t, s)),
+            Page::Settings(s) => self.with_bar(t, &format!("Settings / {}", s.label()), self.settings_page(t, s)),
         };
         let frame_bg = if t.dark { Color::from_rgb8(0x07, 0x07, 0x0a) } else { Color::from_rgb8(0xe9, 0xe9, 0xec) };
         // Pages fade and rise in when you switch (`key` changes).
@@ -268,6 +279,9 @@ impl App {
         let mut layers = stack![base];
         if let Some(menu) = &self.menu {
             layers = layers.push(self.menu_overlay(t, menu));
+        }
+        if let Some(menu) = &self.thread_menu {
+            layers = layers.push(self.thread_menu_overlay(t, menu));
         }
         if let Some(a) = &self.add {
             layers = layers.push(self.add_project_overlay(t, a));
@@ -311,7 +325,21 @@ impl App {
     }
 
     fn with_bar<'a>(&self, t: Tokens, title: &str, body: El<'a>) -> El<'a> {
-        let left = text(title.to_owned()).size(t.s(13.0)).color(t.muted_foreground).into();
+        // "Tools / Usage": a breadcrumb, as in the web app's header.
+        let parts: Vec<&str> = title.split(" / ").collect();
+        let mut left = iced::widget::Row::new().spacing(10).align_y(Alignment::Center);
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let label = text((*part).to_owned()).size(t.s(13.0)).color(if last { t.foreground } else { t.muted_foreground });
+            if i > 0 {
+                left = left.push(text("/").size(t.s(13.0)).color(t.muted_foreground));
+            }
+            left = match *part {
+                "Tools" if !last => left.push(button(label).on_press(Msg::GoTools).padding([2, 4]).flat(None, t.accent, t.muted_foreground, 6.0)),
+                _ => left.push(container(label).padding([2, 4])),
+            };
+        }
+        let left = left.into();
         column![self.bar(t, left, space().into()), body].into()
     }
 
@@ -394,7 +422,7 @@ impl App {
                 text("New chat in this project").size(t.s(18.0)),
                 text("The agent forgets this conversation. Choose what it keeps.").size(t.s(13.0)).color(t.muted_foreground),
                 option("square-pen", "Clean slate", "Nothing carried over.", Fresh::Blank),
-                option("sparkles", "Start with /init", "The agent studies the project and writes it into CLAUDE.md first.", Fresh::Init),
+                option("scroll-text", "Start with /init", "The agent studies the project and writes it into CLAUDE.md first.", Fresh::Init),
                 option("archive", "Carry a summary", "A compressed recap of this chat (requests, results, changed files) goes with your first message.", Fresh::Summary),
                 row![
                     space::horizontal(),
@@ -454,246 +482,6 @@ impl App {
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.5), Color::TRANSPARENT, 0.0))).on_press(Msg::CloseDiff),
             container(crate::anim::reveal(card, t.card, 14.0)).center(Length::Fill).padding(40)
         ]
-        .into()
-    }
-
-    // ---------------------------------------------------------------- sidebar
-
-    fn sidebar(&self, t: Tokens) -> El<'_> {
-        // The green glow fades out over the header and the search row, with
-        // the blueprint art drawn faintly on top.
-        let glow = Gradient::Linear(
-            iced::gradient::Linear::new(std::f32::consts::PI)
-                .add_stop(0.0, Color { a: if t.dark { 0.42 } else { 0.2 }, ..t.primary })
-                .add_stop(0.55, Color { a: if t.dark { 0.12 } else { 0.06 }, ..t.primary })
-                .add_stop(1.0, Color { a: 0.0, ..t.primary }),
-        );
-        let backdrop = stack![
-            container(space()).width(Length::Fill).height(78).style(move |_| container::Style {
-                background: Some(Background::Gradient(glow)),
-                border: Border { radius: iced::border::top_left(11.0), ..Default::default() },
-                ..Default::default()
-            }),
-            canvas(crate::beam::HeaderArt { ink: if t.dark { Color::WHITE } else { t.primary } }).width(Length::Fill).height(64),
-        ];
-        let top = mouse_area(
-            container(
-                row![
-                    button(icon("panel-left", t.s(15.0), t.foreground)).padding(4).on_press(Msg::GoHome).flat(None, Color { a: 0.08, ..Color::WHITE }, t.foreground, 6.0),
-                    row![icon("sparkle", t.s(11.0), t.foreground), text("Polaris").size(t.s(13.0))].spacing(5).align_y(Alignment::Center),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding { top: 10.0, right: 14.0, bottom: 4.0, left: 12.0 })
-            .width(Length::Fill),
-        )
-        .on_press(Msg::DragWindow);
-
-        let tool = |name: &'static str, msg: Msg| -> El<'_> {
-            button(icon(name, t.s(15.0), t.muted_foreground))
-                .on_press(msg)
-                .padding(5)
-                .flat(None, t.accent, t.muted_foreground, 6.0)
-                .into()
-        };
-        let new_thread = self
-            .active_project_id()
-            .map(Msg::NewThread)
-            .unwrap_or(Msg::TogglePathInput);
-        let search = row![
-            icon("search", t.s(14.0), t.muted_foreground),
-            text_input("Search", &self.search).font(crate::uifont::current())
-                .on_input(Msg::Search)
-                .size(t.s(13.0))
-                .padding(0)
-                .style(move |_, _| text_input::Style {
-                    background: Background::Color(Color::TRANSPARENT),
-                    border: Border::default(),
-                    icon: t.muted_foreground,
-                    placeholder: t.foreground,
-                    value: t.foreground,
-                    selection: t.primary_subtle,
-                })
-                .width(Length::Fill),
-            tool("folder", Msg::OpenAdd),
-            tool("folder-plus", Msg::OpenAdd),
-            tool("square-pen", new_thread),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .padding([0, 12]);
-
-        let mut cards = Column::new().spacing(6).padding([0, 10]);
-        if self.path_open {
-            cards = cards.push(
-                text_input("Project folder path, then Enter", &self.path_input).font(crate::uifont::current())
-                    .on_input(Msg::PathInput)
-                    .on_submit(Msg::AddProject)
-                    .size(t.s(13.0))
-                    .padding(8)
-                    .style(move |_, s| input_style(t, s)),
-            );
-        }
-        let q = self.search.to_lowercase();
-        let mut threads: Vec<&Thread> = self
-            .store
-            .state
-            .threads
-            .iter()
-            .filter(|th| self.project(&th.project_id).is_some_and(|p| !p.hidden))
-            .filter(|th| {
-                q.is_empty()
-                    || th.title.to_lowercase().contains(&q)
-                    || self.project(&th.project_id).is_some_and(|p| p.name.to_lowercase().contains(&q))
-            })
-            .collect();
-        threads.sort_by_key(|th| std::cmp::Reverse(th.updated_at));
-        // One card per project (its latest thread); searching lists every match.
-        let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for th in &self.store.state.threads {
-            *count.entry(th.project_id.as_str()).or_default() += 1;
-        }
-        let mut seen = std::collections::HashSet::new();
-        for th in threads {
-            if q.is_empty() && !seen.insert(th.project_id.as_str()) {
-                continue;
-            }
-            let n = if q.is_empty() { count.get(th.project_id.as_str()).copied().unwrap_or(1) } else { 1 };
-            cards = cards.push(self.thread_card(t, th, n));
-        }
-        // Projects with no thread yet still need a row to reach their menu.
-        for p in self.store.state.projects.iter().filter(|p| !p.hidden) {
-            if !self.store.state.threads.iter().any(|th| th.project_id == p.id) && q.is_empty() {
-                cards = cards.push(
-                    mouse_area(
-                        button(
-                            row![avatar(t, &p.name, t.s(16.0)), text(&p.name).size(t.s(12.0)).color(t.muted_foreground), space::horizontal(),
-                                 text("New thread").size(t.s(11.0)).color(t.primary_text)]
-                                .spacing(8)
-                                .align_y(Alignment::Center),
-                        )
-                        .on_press(Msg::NewThread(p.id.clone()))
-                        .width(Length::Fill)
-                        .padding(10)
-                        .flat(None, t.row_hover, t.foreground, 10.0),
-                    )
-                    .on_right_press(Msg::OpenMenu(p.id.clone())),
-                );
-            }
-        }
-
-        let hidden_n = self.store.state.projects.iter().filter(|p| p.hidden).count();
-        let mut bottom = Column::new().spacing(2);
-        if hidden_n > 0 {
-            bottom = bottom.push(
-                button(
-                    row![
-                        text(format!("Hidden ({hidden_n})")).size(t.s(12.0)).color(t.muted_foreground),
-                        space::horizontal(),
-                        icon(if self.show_hidden { "chevron-down" } else { "chevron-right" }, t.s(13.0), t.muted_foreground),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Msg::ToggleHiddenSection)
-                .width(Length::Fill)
-                .padding([6, 14])
-                .flat(None, t.row_hover, t.muted_foreground, 8.0),
-            );
-            if self.show_hidden {
-                let mut hl = Column::new().spacing(2).padding([0, 10]);
-                for p in self.store.state.projects.iter().filter(|p| p.hidden) {
-                    hl = hl.push(
-                        mouse_area(
-                            container(
-                                row![avatar(t, &p.name, t.s(16.0)), text(&p.name).size(t.s(12.0)).color(t.muted_foreground)]
-                                    .spacing(8)
-                                    .align_y(Alignment::Center),
-                            )
-                            .padding([6, 10])
-                            .width(Length::Fill),
-                        )
-                        .on_right_press(Msg::OpenMenu(p.id.clone())),
-                    );
-                }
-                bottom = bottom.push(hl);
-            }
-        }
-        if let Some(n) = &self.notice {
-            // Import progress and results are news, not failures.
-            let news = n.starts_with("Found") || n.starts_with("Importing");
-            let ink = if news { t.muted_foreground } else { t.error };
-            bottom = bottom.push(container(text(n.clone()).size(t.s(11.0)).color(ink)).padding([4, 14]));
-        }
-        let foot = |name: &'static str, msg: Msg| -> El<'_> {
-            button(icon(name, t.s(15.0), t.muted_foreground)).on_press(msg).padding(7).flat(None, t.accent, t.muted_foreground, 8.0)
-        };
-        let footer = row![
-            foot("settings", Msg::OpenSettings),
-            foot("layout-grid", Msg::GoHome),
-            foot("notebook", Msg::GoWorkspace),
-            foot("wrench", Msg::GoTools),
-            space::horizontal(),
-            foot("refresh-cw", Msg::RefreshGit),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .padding(Padding { top: 4.0, right: 10.0, bottom: 10.0, left: 10.0 });
-
-        let col = column![top, search, container(smooth(t, cards, 7, false)).height(Length::Fill), bottom, footer].spacing(10);
-        // The column is the base layer so it sets the size; the glow sits under it.
-        stack![container(column![backdrop]).width(Length::Fill).height(Length::Fill), col].into()
-    }
-
-    fn active_project_id(&self) -> Option<String> {
-        self.active_thread
-            .as_deref()
-            .and_then(|id| self.thread(id))
-            .map(|t| t.project_id.clone())
-            .or_else(|| self.store.state.projects.iter().find(|p| !p.hidden).map(|p| p.id.clone()))
-    }
-
-    fn thread_card<'a>(&'a self, t: Tokens, th: &'a Thread, n: usize) -> El<'a> {
-        let project = self.project(&th.project_id);
-        let pname = project.map(|p| p.name.as_str()).unwrap_or("?");
-        let active = self.active_thread.as_deref().and_then(|a| self.thread(a)).is_some_and(|a| a.project_id == th.project_id) && (n > 1 || self.active_thread.as_deref() == Some(th.id.as_str()));
-        let busy = self.running.contains_key(&th.id);
-        let mut branch = self.git.get(&th.project_id).and_then(|g| g.branch.clone()).unwrap_or_default();
-        if n > 1 {
-            branch = if branch.is_empty() { format!("{n} threads") } else { format!("{branch} · {n} threads") };
-        }
-        let card = column![
-            row![
-                project_bot(t, pname, t.s(18.0), mood_for(busy, th.updated_at), busy && !self.settings().calm),
-                text(pname).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
-                text(if busy { "●".to_owned() } else { ago(th.updated_at) }).size(t.s(11.0)).color(if busy { t.primary_text } else { t.muted_foreground }),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            text(ellipsize(&th.title, 34)).size(t.s(13.0)).color(t.foreground).wrapping(Wrapping::None),
-            row![
-                text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
-                provider_glyph(t, th.provider),
-            ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(6);
-        let btn = button(card)
-            .on_press(Msg::SelectThread(th.id.clone()))
-            .width(Length::Fill)
-            .padding(Padding { top: 10.0, right: 12.0, bottom: 9.0, left: 12.0 })
-            .style(move |_, status| button::Style {
-                background: matches!(status, button::Status::Pressed).then_some(Background::Color(Color { a: t.row_hover.a * 0.7, ..t.row_hover })),
-                text_color: t.foreground,
-                border: Border { radius: 12.0.into(), ..Default::default() },
-                snap: false,
-                ..button::Style::default()
-            });
-        // Selection and hover both fade (`anim::Hover`).
-        mouse_area(
-            crate::anim::hover(btn, t.row_hover, 12.0).selected(active, t.accent, None),
-        )
-        .on_right_press(Msg::OpenMenu(th.project_id.clone()))
         .into()
     }
 
@@ -776,7 +564,7 @@ impl App {
     fn chat_pane(&self, t: Tokens) -> El<'_> {
         let Some(thread) = self.active_thread.as_deref().and_then(|id| self.thread(id)) else {
             let empty = column![
-                row![icon("sparkle", t.s(20.0), t.primary_text), text("Polaris").size(t.s(24.0))].spacing(8).align_y(Alignment::Center),
+                row![crate::icons::logo(t.s(28.0), false), text("Polaris").size(t.s(24.0))].spacing(8).align_y(Alignment::Center),
                 text("Choose a folder or pick a thread to start.").size(t.s(14.0)).color(t.muted_foreground),
             ]
             .spacing(8)
@@ -1210,9 +998,7 @@ impl App {
                     Some(c) => markdown::view_with(
                         c.items(),
                         {
-                            let mut style = markdown::Style::from(&t.iced_theme());
-                            style.font = crate::uifont::current();
-                            markdown::Settings::with_text_size(t.s(14.0), style)
+                            markdown::Settings::with_text_size(t.s(14.0), md_style(t))
                         },
                         &CopyViewer { t, copied: self.copied.as_deref() },
                     ),
@@ -1463,6 +1249,15 @@ impl App {
 
 /// A small pill for an attached file. With an index it has a remove button (the composer).
 fn attachment_chip<'a>(t: Tokens, a: &'a polaris_core::attachment::Attachment, remove: Option<usize>) -> El<'a> {
+    if a.is_image() && a.path.is_file() {
+        // The picture itself: large in the conversation, small while composing.
+        let side = if remove.is_some() { 64.0 } else { 220.0 };
+        let mut picture = iced::widget::image(iced::widget::image::Handle::from_path(&a.path)).border_radius(10.0);
+        picture = if remove.is_some() { picture.width(side).height(side).content_fit(iced::ContentFit::Cover) } else { picture.width(iced::Length::Shrink).height(iced::Length::Fixed(side)).content_fit(iced::ContentFit::Contain) };
+        let Some(i) = remove else { return picture.into() };
+        let close = button(icon("x", t.s(11.0), Color::WHITE)).on_press(Msg::RemoveAttachment(i)).padding(3).flat(Some(Color::from_rgba(0.0, 0.0, 0.0, 0.6)), Color::BLACK, Color::WHITE, 99.0);
+        return stack![picture, container(close).padding(3).align_right(side)].width(side).height(side).into();
+    }
     let mut r = row![
         icon(if a.is_image() { "image" } else { "file-text" }, t.s(13.0), t.muted_foreground),
         text(a.name.as_str()).size(t.s(12.0)).wrapping(Wrapping::None),
@@ -1558,14 +1353,27 @@ fn copy_button<'a>(t: Tokens, text_to_copy: &str, copied: Option<&str>, label: &
 }
 
 /// Markdown in replies: links open, and every code block gets its own Copy button.
-struct CopyViewer<'b> {
-    t: Tokens,
-    copied: Option<&'b str>,
+pub(crate) struct CopyViewer<'b> {
+    pub t: Tokens,
+    pub copied: Option<&'b str>,
 }
 
 impl<'a, 'b: 'a> markdown::Viewer<'a, Msg> for CopyViewer<'b> {
     fn on_link_click(url: markdown::Uri) -> Msg {
         Msg::LinkClicked(url)
+    }
+
+    /// Pictures on this machine are shown; anything remote stays a link, so
+    /// reading a reply never fetches from the network.
+    fn image(&self, settings: markdown::Settings, url: &'a markdown::Uri, _title: &'a str, alt: &markdown::Text) -> El<'a> {
+        let path = std::path::Path::new(url.strip_prefix("file://").unwrap_or(url));
+        let picture = path.extension().and_then(|x| x.to_str()).is_some_and(|x| ["png", "jpg", "jpeg", "gif", "webp"].contains(&x.to_ascii_lowercase().as_str()));
+        if path.is_absolute() && picture && path.is_file() {
+            return container(iced::widget::image(iced::widget::image::Handle::from_path(path)).border_radius(10.0)).max_height(420).max_width(640).into();
+        }
+        let link = url.clone();
+        let words = iced::widget::rich_text(alt.spans(settings.style)).on_link_click(Self::on_link_click);
+        iced::widget::mouse_area(container(words).padding(8)).on_press(Msg::LinkClicked(link)).into()
     }
 
     fn code_block(&self, settings: markdown::Settings, language: Option<&'a str>, code: &'a str, lines: &'a [markdown::Text]) -> El<'a> {

@@ -157,6 +157,36 @@ impl Tokens {
         }
     }
 
+    /// The look for a theme id: Polaris's own tokens, or a built-in palette.
+    pub fn themed(id: &str, dark: bool) -> Self {
+        let base = if dark { Tokens::dark() } else { Tokens::light() };
+        let Some((_, _, light, night)) = crate::palettes::THEMES.iter().find(|p| p.0 == id) else { return base };
+        let p = if dark { night } else { light };
+        Self {
+            background: hex(p.canvas),
+            foreground: hex(p.text),
+            card: hex(if dark { p.surface_raised } else { p.surface }),
+            muted: hex(p.surface_raised),
+            muted_foreground: hex(p.muted_foreground),
+            accent: alpha(hex(p.text), if dark { 0.06 } else { 0.05 }),
+            border: alpha(hex(p.border), 0.7),
+            input: hex(p.input),
+            primary: hex(p.message_action),
+            primary_text: hex(p.accent),
+            primary_hover: hex(p.message_action_hover),
+            primary_subtle: alpha(hex(p.accent), 0.18),
+            primary_foreground: hex(p.message_action_foreground),
+            sidebar: hex(p.sidebar),
+            sidebar_control: alpha(hex(p.text), 0.04),
+            row_hover: hex(p.sidebar_row_hover),
+            row_active: hex(p.sidebar_row_active),
+            error: hex(p.error),
+            error_surface: hex(p.error_surface),
+            warning: hex(p.warning),
+            ..base
+        }
+    }
+
     pub fn iced_theme(&self) -> iced::Theme {
         iced::Theme::custom(
             if self.dark { "Polaris Dark" } else { "Polaris Light" }.to_string(),

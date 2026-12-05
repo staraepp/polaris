@@ -47,8 +47,11 @@ pub fn list(home: &Path, projects: &[PathBuf]) -> Vec<Skill> {
     scan(&home.join(".claude/skills"), &mut out);
     scan(&home.join(".codex/skills"), &mut out);
     scan(&home.join(".config/opencode/skills"), &mut out);
+    scan(&home.join(".agents/skills"), &mut out);
+    scan(&home.join(".codex/skills/.system"), &mut out);
     for p in projects {
         scan(&p.join(".claude/skills"), &mut out);
+        scan(&p.join(".agents/skills"), &mut out);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out.dedup_by(|a, b| a.path == b.path);

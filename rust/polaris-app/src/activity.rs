@@ -12,14 +12,14 @@ use polaris_core::model::UsageRecord;
 pub const DAYS: usize = 30;
 const CHART: f32 = 72.0;
 
-/// (cost, tokens) for each of the last `DAYS` days, oldest first.
-pub fn days(log: &[UsageRecord], now: u64) -> Vec<(f64, u64)> {
+/// (cost, tokens) for each of the last `n` days, oldest first.
+pub fn days(log: &[UsageRecord], now: u64, n: usize) -> Vec<(f64, u64)> {
     let today = now / 86_400;
-    let mut out = vec![(0.0, 0u64); DAYS];
+    let mut out = vec![(0.0, 0u64); n];
     for r in log {
         let age = today.saturating_sub(r.at / 86_400) as usize;
-        if age < DAYS {
-            let d = &mut out[DAYS - 1 - age];
+        if age < n {
+            let d = &mut out[n - 1 - age];
             d.0 += r.cost_usd;
             d.1 += r.input_tokens + r.output_tokens;
         }
@@ -100,7 +100,7 @@ impl canvas::Program<Msg> for Activity {
         f.fill_text(label(note, note_x, big_size * 0.42, t.s(12.0), t.muted_foreground));
 
         let top = 36.0;
-        let gap = 4.0;
+        let gap = if n > 90 { 0.5 } else { 4.0 };
         let w = ((bounds.width - gap * (n - 1) as f32) / n as f32).max(1.0);
         for (i, d) in self.days.iter().enumerate() {
             let share = if peak > 0.0 { (value(d) / peak) as f32 } else { 0.0 };
@@ -133,7 +133,7 @@ mod tests {
     fn buckets_by_day_and_names_them() {
         let rec = |at| UsageRecord { at, project_id: "p".into(), provider: ProviderKind::Claude, model: "m".into(), cost_usd: 1.0, input_tokens: 2, output_tokens: 3 };
         let now = 100 * 86_400 + 5;
-        let d = days(&[rec(now), rec(now - 86_400), rec(now - 40 * 86_400)], now);
+        let d = days(&[rec(now), rec(now - 86_400), rec(now - 40 * 86_400)], now, DAYS);
         assert_eq!((d.len(), d[29], d[28], d[0]), (30, (1.0, 5), (1.0, 5), (0.0, 0)));
         assert_eq!(day_label(0), "Jan 1");
         assert_eq!(day_label(20_792), "Dec 5");
