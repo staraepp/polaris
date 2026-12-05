@@ -250,14 +250,19 @@ impl App {
             Page::Settings(s) => self.with_bar(t, &format!("Settings / {}", s.label()), self.settings_page(t, s)),
         };
         let frame_bg = if t.dark { Color::from_rgb8(0x07, 0x07, 0x0a) } else { Color::from_rgb8(0xe9, 0xe9, 0xec) };
+        // With a picture behind the window the sidebar turns to glass and the
+        // page lets it through.
+        let backdrop = self.backdrop();
+        crate::anim::set_veils(backdrop.is_none());
         // Pages fade and rise in when you switch (`key` changes).
         let page_key = key_of(&(format!("{:?}", self.page), if self.page == Page::Chat { self.active_thread.clone() } else { None }));
         let main: El<'_> = crate::anim::reveal(main, t.background, 12.0).rise(6.0).duration(0.22).key(page_key).into();
         let side_key = key_of(&matches!(self.page, Page::Settings(_)));
         let side: El<'_> = crate::anim::reveal(side, t.sidebar, 12.0).rise(4.0).duration(0.2).key(side_key).into();
+        let page_bg = if backdrop.is_some() { Color::TRANSPARENT } else { t.background };
         // One rounded window, the sidebar and the main area side by side with a
         // hairline between them, as in the Electron app.
-        let side_bg = t.sidebar;
+        let side_bg = if backdrop.is_some() { Color { a: 0.72, ..t.sidebar } } else { t.sidebar };
         let side_panel = container(side).width(SIDEBAR_WIDTH).height(Length::Fill).style(move |_| container::Style {
             background: Some(Background::Color(side_bg)),
             border: Border { radius: iced::border::left(11.0), ..Default::default() },
@@ -272,12 +277,20 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| container::Style {
-                background: Some(Background::Color(t.background)),
+                background: Some(Background::Color(page_bg)),
                 border: Border { color: crate::theme::edge(t.background, t.input), width: 1.0, radius: 12.0.into() },
                 text_color: Some(t.foreground),
                 ..Default::default()
             });
-        let mut layers = stack![base];
+        let mut layers = match backdrop {
+            Some(picture) => {
+                let picture = iced::widget::image(picture.clone()).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(12.0);
+                let veil = Color { a: self.settings().background_dim as f32 / 100.0, ..t.background };
+                let scrim = container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(veil, Color::TRANSPARENT, 12.0));
+                stack![picture, scrim, base]
+            }
+            None => stack![base],
+        };
         if let Some(menu) = &self.menu {
             layers = layers.push(self.menu_overlay(t, menu));
         }

@@ -537,11 +537,20 @@ struct RevealState {
     key: u64,
 }
 
+static VEILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Fades are faked with a veil of the surface color, which would show as a
+/// solid block over a background picture: off while one is behind the window.
+pub fn set_veils(on: bool) {
+    VEILS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn reveal<'a, M: 'a, T: 'a, R: iced::advanced::Renderer + 'a>(
     content: impl Into<Element<'a, M, T, R>>,
     veil: Color,
     radius: f32,
 ) -> Reveal<'a, M, T, R> {
+    let veil = if VEILS.load(std::sync::atomic::Ordering::Relaxed) { veil } else { Color::TRANSPARENT };
     Reveal { content: content.into(), veil, radius, rise: 8.0, duration: 0.2, key: 0 }
 }
 

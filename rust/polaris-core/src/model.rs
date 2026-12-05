@@ -206,6 +206,16 @@ pub struct Settings {
     /// The blueprint artwork at the top of the sidebar.
     #[serde(default = "yes")]
     pub sidebar_artwork: bool,
+    /// Your own picture behind the window.
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub background_enabled: bool,
+    /// How strongly the page color covers the picture, percent.
+    #[serde(default = "sixty")]
+    pub background_dim: u32,
+    #[serde(default)]
+    pub background_blur: u32,
     /// The command palette has been opened once (a "First steps" item).
     #[serde(default)]
     pub palette_opened: bool,
@@ -242,6 +252,9 @@ pub struct CustomFont {
 
 fn polaris_theme() -> String {
     "polaris".into()
+}
+fn sixty() -> u32 {
+    60
 }
 fn three() -> u32 {
     3
@@ -284,6 +297,8 @@ pub struct State {
     pub usage_log: Vec<UsageRecord>,
     #[serde(default)]
     pub tasks: Vec<crate::schedule::Task>,
+    #[serde(default)]
+    pub themes: Vec<crate::themes::CustomTheme>,
 }
 
 pub fn now_secs() -> u64 {

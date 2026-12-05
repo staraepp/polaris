@@ -32,6 +32,33 @@ pub struct Tokens {
     pub warning: Color,
 }
 
+use polaris_core::themes::Colors;
+
+fn palette_colors(p: &crate::palettes::Palette) -> Colors {
+    [
+        ("canvas", p.canvas),
+        ("surface", p.surface),
+        ("surfaceRaised", p.surface_raised),
+        ("text", p.text),
+        ("mutedForeground", p.muted_foreground),
+        ("border", p.border),
+        ("input", p.input),
+        ("accent", p.accent),
+        ("messageAction", p.message_action),
+        ("messageActionHover", p.message_action_hover),
+        ("messageActionForeground", p.message_action_foreground),
+        ("sidebar", p.sidebar),
+        ("sidebarRowHover", p.sidebar_row_hover),
+        ("sidebarRowActive", p.sidebar_row_active),
+        ("error", p.error),
+        ("errorSurface", p.error_surface),
+        ("warning", p.warning),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
 fn hex(h: u32) -> Color {
     Color::from_rgb8((h >> 16) as u8, (h >> 8) as u8, h as u8)
 }
@@ -160,30 +187,81 @@ impl Tokens {
     /// The look for a theme id: Polaris's own tokens, or a built-in palette.
     pub fn themed(id: &str, dark: bool) -> Self {
         let base = if dark { Tokens::dark() } else { Tokens::light() };
-        let Some((_, _, light, night)) = crate::palettes::THEMES.iter().find(|p| p.0 == id) else { return base };
-        let p = if dark { night } else { light };
+        match crate::palettes::THEMES.iter().find(|p| p.0 == id) {
+            Some((_, _, light, night)) => base.with_colors(&palette_colors(if dark { night } else { light })),
+            None => base,
+        }
+    }
+
+    /// A user's theme over the Polaris look; roles it leaves out keep ours.
+    pub fn custom(theme: &polaris_core::themes::CustomTheme, dark: bool) -> Self {
+        let dark = theme.only_dark.unwrap_or(dark);
+        let base = if dark { Tokens::dark() } else { Tokens::light() };
+        let mut colors = base.colors();
+        colors.extend(if dark { &theme.dark } else { &theme.light }.clone());
+        base.with_colors(&colors)
+    }
+
+    /// These tokens as theme colors by role (translucent ones flattened).
+    pub fn colors(&self) -> Colors {
+        let flat = |c: Color| {
+            let c = mix(self.background, c, c.a);
+            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+            b(c.r) << 16 | b(c.g) << 8 | b(c.b)
+        };
+        [
+            ("canvas", self.background),
+            ("surface", self.card),
+            ("surfaceRaised", self.card),
+            ("text", self.foreground),
+            ("mutedForeground", self.muted_foreground),
+            ("border", self.border),
+            ("input", self.input),
+            ("accent", self.primary_text),
+            ("messageAction", self.primary),
+            ("messageActionHover", self.primary_hover),
+            ("messageActionForeground", self.primary_foreground),
+            ("sidebar", self.sidebar),
+            ("sidebarRowHover", self.row_hover),
+            ("sidebarRowActive", self.row_active),
+            ("error", self.error),
+            ("errorSurface", self.error_surface),
+            ("warning", self.warning),
+        ]
+        .into_iter()
+        .map(|(k, c)| (k.to_owned(), flat(c)))
+        .collect()
+    }
+
+    fn with_colors(self, c: &Colors) -> Self {
+        let get = |role: &str, or: Color| c.get(role).copied().map(hex).unwrap_or(or);
+        let dark = self.dark;
+        let text = get("text", self.foreground);
+        let raised = get("surfaceRaised", self.card);
+        let accent = get("accent", self.primary_text);
+        let action = get("messageAction", self.primary);
         Self {
-            background: hex(p.canvas),
-            foreground: hex(p.text),
-            card: hex(if dark { p.surface_raised } else { p.surface }),
-            muted: hex(p.surface_raised),
-            muted_foreground: hex(p.muted_foreground),
-            accent: alpha(hex(p.text), if dark { 0.06 } else { 0.05 }),
-            border: alpha(hex(p.border), 0.7),
-            input: hex(p.input),
-            primary: hex(p.message_action),
-            primary_text: hex(p.accent),
-            primary_hover: hex(p.message_action_hover),
-            primary_subtle: alpha(hex(p.accent), 0.18),
-            primary_foreground: hex(p.message_action_foreground),
-            sidebar: hex(p.sidebar),
-            sidebar_control: alpha(hex(p.text), 0.04),
-            row_hover: hex(p.sidebar_row_hover),
-            row_active: hex(p.sidebar_row_active),
-            error: hex(p.error),
-            error_surface: hex(p.error_surface),
-            warning: hex(p.warning),
-            ..base
+            background: get("canvas", self.background),
+            foreground: text,
+            card: if dark { raised } else { get("surface", self.card) },
+            muted: raised,
+            muted_foreground: get("mutedForeground", self.muted_foreground),
+            accent: alpha(text, if dark { 0.06 } else { 0.05 }),
+            border: alpha(get("border", self.border), 0.7),
+            input: get("input", self.input),
+            primary: action,
+            primary_text: accent,
+            primary_hover: get("messageActionHover", action),
+            primary_subtle: alpha(accent, 0.18),
+            primary_foreground: get("messageActionForeground", self.primary_foreground),
+            sidebar: get("sidebar", self.sidebar),
+            sidebar_control: alpha(text, 0.04),
+            row_hover: get("sidebarRowHover", self.row_hover),
+            row_active: get("sidebarRowActive", self.row_active),
+            error: get("error", self.error),
+            error_surface: get("errorSurface", self.error_surface),
+            warning: get("warning", self.warning),
+            ..self
         }
     }
 
