@@ -79,7 +79,8 @@ impl App {
             Section::Storage => self.s_storage(t),
             Section::Archive => self.s_archive(t),
             Section::Integrations => self.s_integrations(t),
-            Section::SnapShots | Section::ScheduledTasks | Section::Connections => column![card(
+            Section::ScheduledTasks => self.s_tasks(t),
+            Section::SnapShots | Section::Connections => column![card(
                 t,
                 None,
                 vec![setting_row(
@@ -371,7 +372,7 @@ impl App {
 }
 
 /// The animated switch used by every toggle on these pages.
-fn sw<'a>(t: Tokens, on: bool, f: impl Fn(bool) -> Msg + 'static) -> El<'a> {
+pub fn sw<'a>(t: Tokens, on: bool, f: impl Fn(bool) -> Msg + 'static) -> El<'a> {
     crate::anim::switch(on, f, t.primary, if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.14) } else { Color::from_rgb8(0xd4, 0xd4, 0xd8) }, Color::WHITE).into()
 }
 
@@ -382,7 +383,7 @@ fn chip<'a>(t: Tokens, label: &str, fg: Color, bg: Color) -> El<'a> {
         .into()
 }
 
-fn small_button<'a>(t: Tokens, label: &str, msg: Msg, danger: bool) -> El<'a> {
+pub fn small_button<'a>(t: Tokens, label: &str, msg: Msg, danger: bool) -> El<'a> {
     let fg = if danger { t.error } else { t.foreground };
     button(text(label.to_owned()).size(t.s(12.0)).color(fg))
         .on_press(msg)
@@ -423,7 +424,7 @@ fn titled<'a>(t: Tokens, title: &str, body: El<'a>) -> El<'a> {
 }
 
 /// A titled card holding rows separated by thin lines.
-fn card<'a>(t: Tokens, title: Option<&str>, rows: Vec<El<'a>>) -> El<'a> {
+pub fn card<'a>(t: Tokens, title: Option<&str>, rows: Vec<El<'a>>) -> El<'a> {
     let mut inner = Column::new();
     let n = rows.len();
     for (i, r) in rows.into_iter().enumerate() {
@@ -439,7 +440,7 @@ fn card<'a>(t: Tokens, title: Option<&str>, rows: Vec<El<'a>>) -> El<'a> {
     }
 }
 
-fn setting_row<'a>(t: Tokens, label: &str, desc: &str, control: El<'a>) -> El<'a> {
+pub fn setting_row<'a>(t: Tokens, label: &str, desc: &str, control: El<'a>) -> El<'a> {
     let mut left = column![text(label.to_owned()).size(t.s(13.5))].spacing(4).width(Length::Fill);
     if !desc.is_empty() {
         left = left.push(text(desc.to_owned()).size(t.s(12.0)).color(t.muted_foreground));

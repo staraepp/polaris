@@ -277,6 +277,8 @@ pub struct State {
     pub threads: Vec<Thread>,
     #[serde(default)]
     pub usage_log: Vec<UsageRecord>,
+    #[serde(default)]
+    pub tasks: Vec<crate::schedule::Task>,
 }
 
 pub fn now_secs() -> u64 {
