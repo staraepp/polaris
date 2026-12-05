@@ -1,6 +1,6 @@
 # AGENTS.md — Polaris
 
-Polaris is a personal **hard fork** of T3 Code (MIT), a GUI that wraps coding-agent CLIs. `main` is the native Linux app, written in Rust. The TypeScript/Electron app it grew from is on the [`electron`](https://github.com/staraepp/polaris/tree/electron) branch: it stays the reference for behavior and looks, and paths such as `apps/web/...` in code comments and docs refer to that branch.
+Polaris is a personal **hard fork** of T3 Code (MIT), a GUI that wraps coding-agent CLIs. `main` is the native app for Linux, macOS and Windows, written in Rust. The TypeScript/Electron app it grew from is on the [`electron`](https://github.com/staraepp/polaris/tree/electron) branch: it stays the reference for behavior and looks, and paths such as `apps/web/...` in code comments and docs refer to that branch.
 
 Read this file first, then `rust/README.md` (what the app does and where).
 
@@ -15,7 +15,7 @@ Run from `rust/`. Any Rust new enough for edition 2024 (1.85 or later).
 | `cargo run -p polaris-app --release`     | Run the app (see "Dev isolation") |
 | `cargo build --release -p polaris-app`   | The one binary, `polaris`         |
 
-CI is `.github/workflows/rust.yml`: check, clippy, test and build on aarch64 and x86_64.
+CI is `.github/workflows/rust.yml`: check, clippy, test, build and package on Linux, macOS and Windows. Keep platform differences in `polaris-core/src/platform.rs` or a clearly gated block.
 
 ## Layout
 
