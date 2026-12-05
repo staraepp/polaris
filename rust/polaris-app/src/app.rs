@@ -234,6 +234,7 @@ pub enum Msg {
     SessionsScanned(Vec<polaris_core::import::Folder>),
     Task(crate::tasks::TaskMsg),
     Pr(crate::pulls_view::PrMsg),
+    Look(crate::looks::LookMsg),
     GoPulls,
     Palette(crate::palette::PaletteMsg),
     /// Swallows clicks on a card so they do not close its backdrop.
@@ -520,6 +521,7 @@ pub struct App {
     /// The scheduled task being edited.
     pub draft: Option<crate::tasks::Draft>,
     pub prs: crate::pulls_view::Pulls,
+    pub looks: crate::looks::Looks,
     pub palette: Option<crate::palette::Palette>,
     pub history: Option<polaris_core::history::History>,
     history_loading: bool,
@@ -588,6 +590,7 @@ impl App {
             thread_menu: None,
             draft: None,
             prs: Default::default(),
+            looks: Default::default(),
             palette: None,
             history: None,
             history_loading: false,
@@ -699,6 +702,10 @@ impl App {
             Ok("palette") => {
                 app.palette = Some(Default::default());
             }
+            Ok("custom") => {
+                app.page = Page::Settings(Section::Appearance);
+                let _ = app.look_update(crate::looks::LookMsg::Customize);
+            }
             Ok("skills") => {
                 app.page = Page::Skills;
                 app.load_skills();
@@ -733,7 +740,7 @@ impl App {
         }
         let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
         let open = app.load_pulls(Default::default(), Default::default());
-        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open]);
+        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open, app.load_backdrop()]);
         app.sync_presence();
         let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
@@ -808,7 +815,7 @@ impl App {
     pub fn tokens(&self) -> Tokens {
         let settings = &self.store.state.settings;
         let dark = if settings.follow_system { self.system_dark } else { self.dark };
-        let mut t = Tokens::themed(&settings.theme, dark);
+        let mut t = self.theme_tokens(&settings.theme, dark);
         t.scale = self.store.state.settings.text_scale;
         t
     }
@@ -1444,6 +1451,7 @@ impl App {
             }
             Msg::Task(msg) => return self.task_update(msg),
             Msg::Pr(msg) => return self.pr_update(msg),
+            Msg::Look(msg) => return self.look_update(msg),
             Msg::GoPulls => return self.open_pulls_page(),
             Msg::Palette(msg) => return self.palette_update(msg),
             Msg::Nothing => {}
@@ -1829,7 +1837,7 @@ impl App {
 
     /// Whether the look was ever changed (a "First steps" item).
     pub fn look_changed(&self) -> bool {
-        self.settings().theme != "polaris"
+        self.settings().theme != "polaris" || self.settings().background.is_some()
     }
 
     pub fn persist(&mut self) {

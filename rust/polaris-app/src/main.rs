@@ -14,6 +14,7 @@ mod desktop_entry;
 mod fx;
 mod hubs;
 mod icons;
+mod looks;
 mod popups;
 mod pulls_view;
 mod settings_view;

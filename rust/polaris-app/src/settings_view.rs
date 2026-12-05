@@ -167,6 +167,7 @@ impl App {
         let chosen = self.settings().theme.clone();
         let mut ids = vec![("polaris", "Polaris")];
         ids.extend(crate::palettes::THEMES.iter().map(|p| (p.0, p.1)));
+        ids.extend(self.store.state.themes.iter().map(|x| (x.id.as_str(), x.label.as_str())));
         let orb = |look: Tokens| -> El<'_> {
             let fill = iced::Gradient::Linear(iced::gradient::Linear::new(std::f32::consts::PI * 1.15).add_stop(0.05, look.primary_text).add_stop(0.75, look.background).add_stop(1.0, look.sidebar));
             container(space().width(52).height(52))
@@ -180,7 +181,7 @@ impl App {
                 let on = chosen == *id;
                 let mark: El<'_> = if on { icon("circle-check", t.s(15.0), t.primary_text).into() } else { space().width(t.s(15.0)).into() };
                 let body = column![
-                    container(row![orb(Tokens::themed(id, false)), orb(Tokens::themed(id, true))].spacing(18)).center_x(Length::Fill),
+                    container(row![orb(self.theme_tokens(id, false)), orb(self.theme_tokens(id, true))].spacing(18)).center_x(Length::Fill),
                     row![text(*label).size(t.s(13.0)).width(Length::Fill), mark].align_y(Alignment::Center),
                 ]
                 .spacing(16);
@@ -196,6 +197,9 @@ impl App {
                             ..Default::default()
                         }),
                 );
+            }
+            for _ in line.len()..3 {
+                r = r.push(space().width(Length::FillPortion(1)));
             }
             grid = grid.push(r);
         }
@@ -213,6 +217,8 @@ impl App {
             card(t, Some("Calm"), vec![setting_row(t, "Calm mode", "Less movement: no beams, orbs, art or hopping bots. Your theme and effects come back when you turn it off.", sw(t, st.calm, |_| Msg::Toggle(Flag::Calm)))]),
             self.schemes(t),
             self.themes(t),
+            self.s_custom_themes(t),
+            self.s_background(t),
             card(
                 t,
                 Some("Interface"),
