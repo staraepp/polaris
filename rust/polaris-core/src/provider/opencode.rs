@@ -11,19 +11,34 @@ use tokio::sync::mpsc::UnboundedSender;
 /// The catalog entry that means "let OpenCode pick its configured model".
 pub const DEFAULT_MODEL: &str = "default";
 
-fn args(req: &TurnRequest) -> Vec<std::ffi::OsString> {
+/// `opencode --version` → whether it is 2.0 or newer, whose `run` differs.
+fn is_v2(version: &str) -> bool {
+    let major = version.split_whitespace().last().unwrap_or_default().trim_start_matches('v').split('.').next().unwrap_or_default();
+    major.parse::<u32>().is_ok_and(|m| m >= 2)
+}
+
+fn args(req: &TurnRequest, v2: bool) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = vec!["run".into(), "--format".into(), "json".into()];
+    // 2.x runs turns in a background service by default, which would sit outside
+    // the sandbox and ignore this turn's permissions.
+    if v2 {
+        a.push("--standalone".into());
+    }
     if let Some(id) = &req.session_id {
         a.push("--session".into());
         a.push(id.into());
     }
+    // OpenCode's "variant" is its reasoning effort; only the ends are portable across models.
+    let effort = variant(req.effort.as_deref().unwrap_or(crate::catalog::DEFAULT_LEVEL));
     if let Some(m) = req.model.as_deref().filter(|m| *m != DEFAULT_MODEL) {
         a.push("--model".into());
-        a.push(m.into());
+        a.push(match effort.filter(|_| v2) {
+            Some(v) => format!("{m}#{v}").into(),
+            None => m.into(),
+        });
     }
-    // OpenCode's "variant" is its reasoning effort; only the ends are portable across models.
     let level = req.effort.as_deref().unwrap_or(crate::catalog::DEFAULT_LEVEL);
-    if let Some(v) = variant(level) {
+    if let Some(v) = effort.filter(|_| !v2) {
         a.push("--variant".into());
         a.push(v.into());
     }
@@ -50,7 +65,9 @@ fn variant(level: &str) -> Option<&'static str> {
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
     let program = super::locate(req.provider)
         .context("`opencode` was not found on PATH. Install OpenCode first.")?;
-    let mut cmd = crate::sandbox::command(&program, &args(req), &req.project_dir, req.sandbox)?;
+    let version = tokio::process::Command::new(&program).arg("--version").stdin(Stdio::null()).output().await;
+    let v2 = version.is_ok_and(|o| is_v2(&String::from_utf8_lossy(&o.stdout)));
+    let mut cmd = crate::sandbox::command(&program, &args(req, v2), &req.project_dir, req.sandbox, req.access == crate::catalog::Access::Supervised)?;
     let mut child = cmd
         .env("OPENCODE_CONFIG_CONTENT", req.access.opencode_permission().to_string())
         .stdin(Stdio::null())
@@ -141,7 +158,7 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
 /// OpenCode's lowercase tool ids, shown under the names the other drivers use.
 fn tool_name(tool: &str) -> String {
     match tool {
-        "bash" => "Bash".into(),
+        "bash" | "shell" => "Bash".into(),
         "edit" | "write" | "patch" => "Edit".into(),
         "read" => "Read".into(),
         "grep" => "Grep".into(),
@@ -170,6 +187,11 @@ mod tests {
         assert_eq!(tool_name("webfetch"), "webfetch");
         assert_eq!(summary(&json!({"command":"ls -la"})), "ls -la");
         assert_eq!(summary(&Value::Null), "");
+    }
+
+    #[test]
+    fn version_two_runs_standalone() {
+        assert!(is_v2("opencode v2.4.5\n") && is_v2("2.0.0") && !is_v2("1.14.2") && !is_v2(""));
     }
 
     #[test]

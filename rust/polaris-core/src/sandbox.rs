@@ -4,8 +4,10 @@
 //! an empty `$HOME` (tmpfs), a private `/tmp`, and the project folder
 //! read-write. Everything else on the machine (other repos, `~/.ssh`, browser
 //! profiles, ...) does not exist for it. The network stays on because the agent
-//! has to reach its API. Only the agent's own config (`~/.claude`, `~/.codex`, `~/.config/opencode`)
-//! and a read-only `~/.gitconfig` are mounted so login and commits keep working.
+//! has to reach its API. The agent's own data (`~/.claude`, `~/.codex`, OpenCode's) is
+//! mounted so login and history keep working, but the files in it that make a
+//! CLI *run* something (settings, hooks, plugins, skills) are read-only, so a
+//! sandboxed agent cannot plant a command that later runs outside.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,11 +21,44 @@ pub struct SandboxSpec {
     pub program: PathBuf,
     /// Host `$PATH`, used to find tools installed under `$HOME`.
     pub path_env: String,
+    /// Mount the project read-only too (supervised access).
+    pub read_only: bool,
 }
 
 /// Home subpaths the agents need to log in and keep their session history.
-const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".config/claude", ".config/opencode", ".local/share/opencode", ".local/state/opencode"];
-const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude"];
+const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".local/share/opencode", ".local/state/opencode"];
+const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude", ".config/claude", ".config/opencode"];
+/// Inside the writable folders: what configures commands to run. The flag says
+/// whether it is a folder, so a missing one can be created and then locked.
+const LOCKED: &[(&str, bool)] = &[
+    (".claude/settings.json", false),
+    (".claude/settings.local.json", false),
+    (".claude/CLAUDE.md", false),
+    (".claude/hooks", true),
+    (".claude/plugins", true),
+    (".claude/skills", true),
+    (".claude/commands", true),
+    (".claude/agents", true),
+    (".codex/config.toml", false),
+    (".codex/AGENTS.md", false),
+    (".codex/skills", true),
+];
+
+/// Creates the missing [`LOCKED`] entries of agents that are set up here, so
+/// they can be mounted read-only instead of being free to create.
+fn prepare_locked(home: &Path) {
+    for (rel, dir) in LOCKED {
+        let p = home.join(rel);
+        if p.exists() || !p.parent().is_some_and(Path::is_dir) {
+            continue;
+        }
+        if *dir {
+            std::fs::create_dir(&p).ok();
+        } else {
+            crate::store::write_private(&p, if rel.ends_with(".json") { b"{}\n" } else { b"" }).ok();
+        }
+    }
+}
 
 pub fn bwrap_available() -> bool {
     find_in_path("bwrap", &std::env::var("PATH").unwrap_or_default()).is_some()
@@ -97,9 +132,16 @@ pub fn bwrap_args(spec: &SandboxSpec) -> Vec<OsString> {
         }
     }
 
+    for (rel, _) in LOCKED {
+        let p = spec.home.join(rel);
+        if p.exists() {
+            push(&[s("--ro-bind"), p.as_os_str(), p.as_os_str()]);
+        }
+    }
+
     // The one place the agent may write.
     push(&[
-        s("--bind"),
+        s(if spec.read_only { "--ro-bind" } else { "--bind" }),
         spec.project_dir.as_os_str(),
         spec.project_dir.as_os_str(),
     ]);
@@ -115,6 +157,7 @@ pub fn command(
     args: &[OsString],
     project_dir: &Path,
     sandboxed: bool,
+    read_only: bool,
 ) -> anyhow::Result<Command> {
     let mut cmd;
     if sandboxed {
@@ -127,7 +170,9 @@ pub fn command(
             home: PathBuf::from(std::env::var_os("HOME").unwrap_or_default()),
             program: program.to_owned(),
             path_env,
+            read_only,
         };
+        prepare_locked(&spec.home);
         cmd = Command::new(bwrap);
         cmd.args(bwrap_args(&spec)).arg("--").arg(program).args(args);
     } else {
@@ -142,6 +187,25 @@ pub fn command(
 mod tests {
     use super::*;
     use crate::model::new_id;
+
+    #[test]
+    fn command_hooks_are_locked_and_supervised_is_read_only() {
+        let home = std::env::temp_dir().join(new_id("sbxhome"));
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        prepare_locked(&home);
+        assert!(home.join(".claude/hooks").is_dir());
+        assert_eq!(std::fs::read_to_string(home.join(".claude/settings.json")).unwrap(), "{}\n");
+        assert!(!home.join(".codex").exists(), "agents that are not set up stay untouched");
+
+        let spec = SandboxSpec { project_dir: "/tmp/p".into(), home: home.clone(), program: "/bin/sh".into(), path_env: String::new(), read_only: true };
+        let args = bwrap_args(&spec);
+        let mounted = |flag: &str, path: &Path| args.windows(2).any(|w| w[0] == flag && w[1] == path.as_os_str());
+        assert!(mounted("--bind", &home.join(".claude")));
+        assert!(mounted("--ro-bind", &home.join(".claude/settings.json")));
+        assert!(mounted("--ro-bind", &home.join(".claude/hooks")));
+        assert!(mounted("--ro-bind", Path::new("/tmp/p")));
+        std::fs::remove_dir_all(home).ok();
+    }
 
     #[test]
     fn project_is_writable_and_rest_of_home_is_hidden() {
@@ -162,7 +226,7 @@ mod tests {
             secret.display()
         );
         let sh = PathBuf::from("/bin/sh");
-        let mut cmd = command(&sh, &["-c".into(), script.into()], &project, true).unwrap();
+        let mut cmd = command(&sh, &["-c".into(), script.into()], &project, true, false).unwrap();
         let status = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

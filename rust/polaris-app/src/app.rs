@@ -136,6 +136,7 @@ pub struct ThreadMenu {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Flag {
+    IsolateNew,
     SidebarArtwork,
     ConfirmDelete,
     OpenLastThread,
@@ -296,13 +297,13 @@ pub enum Msg {
     SetDefaultProvider(ProviderKind),
     TogglePathInput,
     OpenPath(PathBuf),
-    ComingSoon(String),
+    /// Turns the bubblewrap sandbox on or off for a project.
+    Isolate(String, bool),
     RefreshGit,
     PillAt(PopupKind, iced::Rectangle),
     RefreshUsage,
     UsageLoaded(Result<polaris_core::usage::Usage, String>),
     Shot(iced::window::Screenshot),
-    CloseComingSoon,
     FreshOpen,
     FreshClose,
     FreshStart(Fresh),
@@ -495,8 +496,6 @@ pub struct App {
     pub running: HashMap<String, iced::task::Handle>,
     /// Markdown cache for assistant messages, parallel to each thread's messages.
     pub md: HashMap<String, Vec<Option<markdown::Content>>>,
-    /// "Coming soon" dialog for a feature that is not ready (isolation).
-    pub coming_soon: Option<String>,
     /// The composer card's bounds, for placing its pickers.
     pub pill_at: HashMap<PopupKind, iced::Rectangle>,
     /// Claude subscription usage (the composer's usage button).
@@ -604,7 +603,6 @@ impl App {
             notice,
             running: HashMap::new(),
             md: HashMap::new(),
-            coming_soon: None,
             pill_at: HashMap::new(),
             usage: None,
             usage_error: None,
@@ -1023,7 +1021,7 @@ impl App {
                     && self.popup.is_none()
                     && self.add.is_none()
                     && self.menu.is_none()
-                    && self.coming_soon.is_none();
+;
                 if open {
                     use text_editor::{Action, Edit, Motion};
                     // Keep the draft and add to its end, as if the caret had been there.
@@ -1193,6 +1191,7 @@ impl App {
                     Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
                     Flag::IdleBeam => s.idle_beam = !s.idle_beam,
                     Flag::UsageAlways => s.usage_always_show = !s.usage_always_show,
+                    Flag::IsolateNew => s.isolate_new_projects = !s.isolate_new_projects,
                     Flag::SidebarArtwork => s.sidebar_artwork = !s.sidebar_artwork,
                     Flag::Discord => s.discord = !s.discord,
                     Flag::DiscordProject => s.discord_show_project = !s.discord_show_project,
@@ -1426,12 +1425,15 @@ impl App {
                 }
             }
             Msg::Send => return self.send(),
-            Msg::ComingSoon(what) => {
-                self.menu = None;
-                self.popup = None;
-                self.coming_soon = Some(what);
+            Msg::Isolate(project_id, on) => {
+                if on && !self.bwrap {
+                    self.notice = Some("Isolation needs bubblewrap (bwrap). Install it, then try again.".into());
+                } else {
+                    let r = self.store.set_sandbox(&project_id, on);
+                    self.report(r);
+                    self.menu = None;
+                }
             }
-            Msg::CloseComingSoon => self.coming_soon = None,
             Msg::FreshOpen => self.fresh_open = true,
             Msg::FreshClose => self.fresh_open = false,
             Msg::FreshStart(mode) => return self.fresh_start(mode),
@@ -1660,8 +1662,7 @@ impl App {
             model: thread.model.clone(),
             effort: thread.effort.clone(),
             access: thread.access,
-            // Isolation is "coming soon": no turn runs in the sandbox for now.
-            sandbox: false,
+            sandbox: project.isolated,
         };
         self.tool_calls.insert(thread_id.clone(), 0);
         self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, since: now_secs(), model: thread.model.clone() });

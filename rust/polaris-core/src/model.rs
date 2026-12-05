@@ -52,9 +52,10 @@ pub struct Project {
     /// Hidden projects are kept (with their threads) but not listed in the sidebar.
     #[serde(default)]
     pub hidden: bool,
-    /// Run agents for this project inside the bubblewrap sandbox.
-    #[serde(default = "yes")]
-    pub sandbox: bool,
+    /// Run agents for this project inside the bubblewrap sandbox. Opt-in:
+    /// the `sandbox` flag older state files carry never did anything.
+    #[serde(default)]
+    pub isolated: bool,
     #[serde(default)]
     pub created_at: u64,
 }
@@ -165,8 +166,8 @@ pub struct Settings {
     pub open_last_thread: bool,
     #[serde(default = "yes")]
     pub show_right_panel: bool,
-    #[serde(default = "yes")]
-    pub new_projects_isolated: bool,
+    #[serde(default)]
+    pub isolate_new_projects: bool,
     /// Calm mode: no beams, orbs or hopping bots.
     #[serde(default)]
     pub calm: bool,

@@ -11,7 +11,7 @@ use tokio::sync::mpsc::UnboundedSender;
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
     let program = super::locate(req.provider)
         .context("`codex` was not found on PATH. Install Codex first.")?;
-    let mut cmd = crate::sandbox::command(&program, &["app-server".into()], &req.project_dir, req.sandbox)?;
+    let mut cmd = crate::sandbox::command(&program, &["app-server".into()], &req.project_dir, req.sandbox, req.access == crate::catalog::Access::Supervised)?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

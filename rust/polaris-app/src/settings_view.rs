@@ -112,7 +112,7 @@ impl App {
                         "Used for new threads.",
                         row![provider_glyph(t, st.default_provider), ghost_pick(t, providers, Some(st.default_provider), Msg::SetDefaultProvider)].spacing(4).align_y(Alignment::Center).into(),
                     ),
-                    setting_row(t, "Isolate new projects", "Run agents in a sandbox that can only write to the project folder.", coming_soon_chip(t)),
+                    toggle("Isolate new projects", "Run agents in a sandbox that can only write to the project folder.", st.isolate_new_projects, Flag::IsolateNew),
                 ]
             ),
             card(
@@ -275,7 +275,10 @@ impl App {
     fn s_projects(&self, t: Tokens) -> Column<'_, Msg> {
         let mut rows = vec![];
         for p in self.store.state.projects.iter().filter(|p| !p.hidden) {
+            let id = p.id.clone();
             let ctl = row![
+                text("Isolated").size(t.s(12.0)).color(t.muted_foreground),
+                sw(t, p.isolated, move |on| Msg::Isolate(id.clone(), on)),
                 small_button(t, "Hide", Msg::SetHidden(p.id.clone(), true), false),
                 small_button(t, "Remove", Msg::DeleteProject(p.id.clone()), true),
             ]
@@ -318,7 +321,7 @@ impl App {
         let bw = if self.bwrap { chip(t, "Available", t.primary_text, t.primary_subtle) } else { chip(t, "Missing", t.warning, t.accent) };
         column![
             card(t, Some("Agents"), rows),
-            card(t, Some("Isolation"), vec![setting_row(t, "bubblewrap", "Isolated runs are coming soon. Until then agents use the access you pick in the composer.", row![bw, coming_soon_chip(t)].spacing(6).into())]),
+            card(t, Some("Isolation"), vec![setting_row(t, "bubblewrap", "Isolated projects run their agent in a sandbox: an empty home folder, a read-only system, and write access to the project only. The network stays on.", bw)]),
         ]
     }
 
@@ -370,13 +373,6 @@ impl App {
 /// The animated switch used by every toggle on these pages.
 fn sw<'a>(t: Tokens, on: bool, f: impl Fn(bool) -> Msg + 'static) -> El<'a> {
     crate::anim::switch(on, f, t.primary, if t.dark { Color::from_rgba(1.0, 1.0, 1.0, 0.14) } else { Color::from_rgb8(0xd4, 0xd4, 0xd8) }, Color::WHITE).into()
-}
-
-fn coming_soon_chip<'a>(t: Tokens) -> El<'a> {
-    button(text("Coming soon").size(t.s(11.0)).color(t.muted_foreground))
-        .on_press(Msg::ComingSoon("Isolated runs".into()))
-        .padding([3, 9])
-        .flat(Some(t.accent), t.border, t.muted_foreground, 99.0)
 }
 
 fn chip<'a>(t: Tokens, label: &str, fg: Color, bg: Color) -> El<'a> {

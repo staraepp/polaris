@@ -76,7 +76,7 @@ impl Store {
             name,
             path,
             hidden: false,
-            sandbox: self.state.settings.new_projects_isolated,
+            isolated: self.state.settings.isolate_new_projects,
             created_at: now_secs(),
         });
         self.save()?;
@@ -96,7 +96,7 @@ impl Store {
 
     pub fn set_sandbox(&mut self, id: &str, on: bool) -> Result<()> {
         if let Some(p) = self.project_mut(id) {
-            p.sandbox = on;
+            p.isolated = on;
         }
         self.save()
     }

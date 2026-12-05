@@ -295,9 +295,6 @@ impl App {
         if self.fresh_open {
             layers = layers.push(self.fresh_overlay(t));
         }
-        if let Some(what) = &self.coming_soon {
-            layers = layers.push(self.coming_soon_overlay(t, what));
-        }
         if self.drop_hover && self.page == Page::Chat && self.active_thread.is_some() {
             layers = layers.push(self.drop_overlay(t));
         }
@@ -341,39 +338,6 @@ impl App {
         }
         let left = left.into();
         column![self.bar(t, left, space().into()), body].into()
-    }
-
-    /// A small dialog for features that are not in the Rust build yet.
-    fn coming_soon_overlay<'a>(&'a self, t: Tokens, what: &'a str) -> El<'a> {
-        let card = container(
-            column![
-                row![icon("shield", t.s(16.0), t.muted_foreground), text(what).size(t.s(15.0))].spacing(10).align_y(Alignment::Center),
-                text("Coming soon").size(t.s(22.0)),
-                text("This isn't ready yet. Agents run with the access you pick in the composer.").size(t.s(13.0)).color(t.muted_foreground),
-                row![
-                    space::horizontal(),
-                    button(text("OK").size(t.s(13.0)).color(t.primary_foreground))
-                        .on_press(Msg::CloseComingSoon)
-                        .padding([7, 18])
-                        .flat(Some(t.primary), t.primary_hover, t.primary_foreground, 8.0),
-                ],
-            ]
-            .spacing(12),
-        )
-        .padding(22)
-        .width(380)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(popup_bg(t))),
-            border: Border { color: crate::theme::edge(popup_bg(t), t.input), width: 1.0, radius: 16.0.into() },
-            shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.45), offset: Vector::new(0.0, 14.0), blur_radius: 40.0 },
-            ..Default::default()
-        });
-        stack![
-            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0)))
-                .on_press(Msg::CloseComingSoon),
-            container(crate::anim::reveal(card, popup_bg(t), 16.0).rise(12.0)).center(Length::Fill)
-        ]
-        .into()
     }
 
     /// Shown while a file is dragged over a chat: a card that pops in over a dimmed window.
@@ -509,7 +473,7 @@ impl App {
                 item("New thread".into(), Msg::NewThread(id.clone()), false),
                 item("Rename…".into(), Msg::MenuMode(Menu::Rename(p.name.clone())), false),
                 sep(),
-                item("Isolation (coming soon)".into(), Msg::ComingSoon("Isolated runs".into()), false),
+                item(if p.isolated { "Turn isolation off".into() } else { "Isolate this project".into() }, Msg::Isolate(id.clone(), !p.isolated), false),
                 item("Copy path".into(), Msg::CopyPath(id.clone()), false),
                 item("Open folder".into(), Msg::OpenFolder(id.clone()), false),
                 sep(),
@@ -1116,14 +1080,16 @@ impl App {
             PopupKind::Access,
             false,
         );
-        // Isolation is not ready: always gray, and a click explains that.
-        let dim = Color { a: 0.6, ..t.muted_foreground };
-        let isolation: El<'a> = button(
-            row![icon("shield", t.s(14.0), dim), text("Isolated").size(t.s(13.0)).color(dim)].spacing(6).align_y(Alignment::Center),
+        let isolated = project.is_some_and(|p| p.isolated);
+        let ink = if isolated { t.primary_text } else { t.muted_foreground };
+        let mut isolation = button(
+            row![icon("shield", t.s(14.0), ink), text(if isolated { "Isolated" } else { "Not isolated" }).size(t.s(13.0)).color(ink)].spacing(6).align_y(Alignment::Center),
         )
-        .on_press(Msg::ComingSoon("Isolated runs".into()))
-        .padding([6, 10])
-        .flat(None, t.accent, dim, 10.0);
+        .padding([6, 10]);
+        if let Some(p) = project {
+            isolation = isolation.on_press(Msg::Isolate(p.id.clone(), !isolated));
+        }
+        let isolation: El<'a> = isolation.flat(None, t.accent, ink, 10.0);
 
         let ready = !self.editor.text().trim().is_empty() || !self.attachments.is_empty();
         let send: El<'a> = if running {
