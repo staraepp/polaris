@@ -38,6 +38,7 @@ jobs:
           mkdir -p package
           install -m755 rust/target/release/polaris-tauri package/polaris-tauri
           cp -a apps/web/dist package/ui
+          install -m644 rust/polaris-app/assets/polaris.png package/polaris.png
           install -m644 LICENSE package/LICENSE
           tar -czf Polaris-tauri-linux-aarch64.tar.gz -C package .
 
