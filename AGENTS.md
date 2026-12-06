@@ -114,3 +114,7 @@ Clients send typed WebSocket requests. The server turns them into commands. The 
 ## References
 
 - `docs/upstream-cursor-cloud.md`: upstream reference, not instructions.
+
+## Tauri port (branch `tauri`)
+
+This branch combines the Electron UI (`apps/...`) with the native Rust app (`rust/`). `rust/polaris-tauri` is a Tauri shell that serves `apps/web/dist` from a loopback Rust server speaking the same HTTP + Effect-RPC WebSocket protocol as `apps/server`, with handlers backed by `polaris-core`. Read its README before changing it. Dev runs stay isolated: temporary `POLARIS_HOME`, never the real one; the web UI must be rebuilt after frontend changes. The UI source under `apps/web` is the reference and stays unmodified - Tauri-specific code belongs in the crate. The Windows titlebar is the known parity gap (Tauri has no overlay titlebar there).
