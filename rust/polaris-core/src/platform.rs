@@ -1,0 +1,268 @@
+//! What differs between Linux, macOS and Windows: the home folder, finding and
+//! starting programs, opening links, native dialogs, fonts and the time zone.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Windows only: a window app must not flash a console for each helper it starts.
+#[cfg(windows)]
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// `std::process::Command::new`, without a console window on Windows.
+pub fn cmd(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, NO_WINDOW);
+    c
+}
+
+/// The same for tokio.
+pub fn acmd(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    tokio::process::Command::from(cmd(program))
+}
+
+/// `$HOME`; on Windows, where it is usually unset, `%USERPROFILE%`.
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+/// The file that starts this app: the AppImage itself when running from one,
+/// since the program inside it only exists while it runs.
+pub fn this_program() -> Option<PathBuf> {
+    program_file(std::env::var_os("APPIMAGE").map(PathBuf::from), std::env::current_exe().ok())
+}
+
+fn program_file(appimage: Option<PathBuf>, running: Option<PathBuf>) -> Option<PathBuf> {
+    appimage.filter(|p| p.is_file()).or(running)
+}
+
+/// The file names a program may have.
+pub fn program_names(name: &str) -> Vec<String> {
+    if cfg!(windows) && Path::new(name).extension().is_none() {
+        // A real executable first: batch shims cannot take every argument.
+        ["exe", "cmd", "bat"].iter().map(|e| format!("{name}.{e}")).collect()
+    } else {
+        vec![name.to_owned()]
+    }
+}
+
+/// `path` with more folders after it, in this system's `PATH` form.
+pub fn join_path(path: &str, more: impl IntoIterator<Item = PathBuf>) -> String {
+    let all: Vec<PathBuf> = std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty()).chain(more).collect();
+    std::env::join_paths(all).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_owned())
+}
+
+/// Apps started from the Finder get a bare `PATH`: add where Homebrew and
+/// friends put `git`, `gh` and the rest. Call before any thread starts.
+pub fn repair_path() {
+    if cfg!(target_os = "macos") {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let more = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+        let more: Vec<_> = more.into_iter().filter(|m| !std::env::split_paths(&path).any(|p| &p == m)).collect();
+        // SAFETY: the caller runs this first in `main`.
+        unsafe { std::env::set_var("PATH", join_path(&path, more)) };
+    }
+}
+
+fn start(program: &str, args: &[&OsStr]) {
+    if let Ok(mut child) = cmd(program).args(args).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+/// Opens a folder or file with whatever the system uses for it.
+pub fn open_path(path: &Path) {
+    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    start(program, &[path.as_os_str()]);
+}
+
+/// Opens a link. Callers check the scheme first.
+pub fn open_url(url: &str) {
+    if cfg!(windows) {
+        // Not through `cmd /c start`, which would read `&` in the link as a command.
+        start("rundll32", &["url.dll,FileProtocolHandler".as_ref(), url.as_ref()]);
+    } else {
+        let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        start(program, &[url.as_ref()]);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    File,
+    Files,
+    Folder,
+}
+
+/// One dialog program to try, with its arguments. `extensions` limits a file
+/// dialog and may be empty. Titles and extensions come from Polaris's own code.
+pub fn dialogs(os: &str, pick: Pick, title: &str, extensions: &[&str]) -> Vec<(&'static str, Vec<String>)> {
+    let patterns: Vec<String> = extensions.iter().map(|e| format!("*.{e}")).collect();
+    match os {
+        "macos" => {
+            let of_type = if extensions.is_empty() { String::new() } else { format!(" of type {{{}}}", extensions.iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(", ")) };
+            let script = match pick {
+                Pick::File => format!("POSIX path of (choose file with prompt \"{title}\"{of_type})"),
+                Pick::Folder => format!("POSIX path of (choose folder with prompt \"{title}\")"),
+                Pick::Files => format!(
+                    "set out to \"\"\nrepeat with f in (choose file with prompt \"{title}\"{of_type} with multiple selections allowed)\nset out to out & POSIX path of f & linefeed\nend repeat\nout"
+                ),
+            };
+            vec![("osascript", vec!["-e".into(), script])]
+        }
+        "windows" => {
+            let body = match pick {
+                Pick::Folder => format!("$d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{title}'; if ($d.ShowDialog() -ne 'OK') {{ exit 1 }}; $d.SelectedPath"),
+                Pick::File | Pick::Files => {
+                    let filter = if patterns.is_empty() { "All files|*.*".to_owned() } else { format!("Files|{}", patterns.join(";")) };
+                    format!(
+                        "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{title}'; $d.Filter = '{filter}'; $d.Multiselect = ${}; if ($d.ShowDialog() -ne 'OK') {{ exit 1 }}; $d.FileNames",
+                        pick == Pick::Files
+                    )
+                }
+            };
+            let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; {body}");
+            vec![("powershell", vec!["-NoProfile".into(), "-STA".into(), "-Command".into(), script])]
+        }
+        _ => {
+            let mut kde = vec!["--title".to_owned(), title.to_owned()];
+            let mut gtk = vec!["--file-selection".to_owned(), format!("--title={title}")];
+            match pick {
+                Pick::Folder => {
+                    kde.extend(["--getexistingdirectory".into(), ".".into()]);
+                    gtk.push("--directory".into());
+                }
+                Pick::File | Pick::Files => {
+                    kde.extend(["--getopenfilename".into(), ".".into()]);
+                    if !patterns.is_empty() {
+                        let list = patterns.join(" ");
+                        kde.push(format!("{list}|Files ({list})"));
+                        let upper: Vec<String> = patterns.iter().map(|p| p.to_uppercase()).collect();
+                        gtk.push(format!("--file-filter=Files | {list} {}", upper.join(" ")));
+                    }
+                    if pick == Pick::Files {
+                        kde.extend(["--multiple".into(), "--separate-output".into()]);
+                        gtk.extend(["--multiple".into(), "--separator=\n".into()]);
+                    }
+                }
+            }
+            vec![("kdialog", kde), ("zenity", gtk)]
+        }
+    }
+}
+
+/// Shows the system's dialog; empty when cancelled or none is available.
+pub async fn pick(kind: Pick, title: &str, extensions: &[&str]) -> Vec<PathBuf> {
+    for (program, args) in dialogs(std::env::consts::OS, kind, title, extensions) {
+        let Ok(out) = acmd(program).args(args).output().await else { continue };
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+        }
+        // Exit 1 is "cancelled"; other codes mean this dialog is broken, try the next.
+        if out.status.code() == Some(1) {
+            break;
+        }
+    }
+    vec![]
+}
+
+pub fn has_dialog() -> bool {
+    let path = std::env::var("PATH").unwrap_or_default();
+    cfg!(any(windows, target_os = "macos")) || ["kdialog", "zenity"].iter().any(|p| crate::sandbox::find_in_path(p, &path).is_some())
+}
+
+/// The command that lists installed font families, one per line.
+pub fn font_list_command() -> Command {
+    if cfg!(windows) {
+        let mut c = cmd("powershell");
+        c.args(["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name"]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = cmd("osascript");
+        c.args(["-l", "JavaScript", "-e", "ObjC.import('AppKit'); ObjC.deepUnwrap($.NSFontManager.sharedFontManager.availableFontFamilies).join('\\n')"]);
+        c
+    } else {
+        let mut c = cmd("fc-list");
+        c.args([":", "family"]);
+        c
+    }
+}
+
+/// Local time minus UTC, in seconds.
+#[cfg(windows)]
+pub fn local_offset() -> i64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        weekday: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(out: *mut SystemTime);
+        fn GetSystemTime(out: *mut SystemTime);
+    }
+    let (mut local, mut utc) = (SystemTime::default(), SystemTime::default());
+    // SAFETY: both only fill the struct they are given, laid out as SYSTEMTIME.
+    unsafe {
+        GetSystemTime(&mut utc);
+        GetLocalTime(&mut local);
+    }
+    let seconds = |t: &SystemTime| i64::from(t.hour) * 3600 + i64::from(t.minute) * 60;
+    let mut diff = seconds(&local) - seconds(&utc);
+    // The two can fall on different days; offsets run from -12 to +14 hours.
+    if local.day != utc.day {
+        let local_is_later = (local.year, local.month, local.day) > (utc.year, utc.month, utc.day);
+        diff += if local_is_later { 86_400 } else { -86_400 };
+    }
+    diff
+}
+
+#[cfg(not(windows))]
+pub fn local_offset() -> i64 {
+    cmd("date").arg("+%z").output().ok().and_then(|o| crate::settle::parse_offset(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_system_has_a_dialog() {
+        let mac = dialogs("macos", Pick::File, "Choose", &["png"]);
+        assert_eq!(mac[0].0, "osascript");
+        assert!(mac[0].1[1].contains(r#"of type {"png"}"#));
+        let win = dialogs("windows", Pick::Files, "Choose", &["ttf", "otf"]);
+        assert!(win[0].1[3].contains("*.ttf;*.otf") && win[0].1[3].contains("$d.Multiselect = $true"));
+        let linux = dialogs("linux", Pick::Folder, "Choose", &[]);
+        assert_eq!((linux[0].0, linux[1].0), ("kdialog", "zenity"));
+        assert!(linux[1].1.contains(&"--directory".to_owned()));
+    }
+
+    #[test]
+    fn an_appimage_starts_itself() {
+        let image = std::env::current_exe().unwrap();
+        let inside = PathBuf::from("/tmp/.mount_x/usr/bin/polaris");
+        assert_eq!(program_file(Some(image.clone()), Some(inside.clone())), Some(image));
+        assert_eq!(program_file(Some("/no/such/file".into()), Some(inside.clone())), Some(inside));
+    }
+
+    #[test]
+    fn paths_join_in_the_systems_form() {
+        let joined = join_path("", [PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(std::env::split_paths(&joined).count(), 2);
+        assert!(local_offset().abs() <= 14 * 3600);
+    }
+}

@@ -1,0 +1,350 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    Claude,
+    Codex,
+    #[serde(rename = "opencode")]
+    OpenCode,
+}
+
+impl ProviderKind {
+    pub const ALL: [ProviderKind; 3] = [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::OpenCode];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProviderKind::Claude => "Claude Code",
+            ProviderKind::Codex => "Codex",
+            ProviderKind::OpenCode => "OpenCode",
+        }
+    }
+
+    /// Models offered in the picker (first entry is the default).
+    pub fn models(self) -> &'static [&'static str] {
+        match self {
+            ProviderKind::Claude => &["Default", "opus", "sonnet", "haiku"],
+            ProviderKind::Codex | ProviderKind::OpenCode => &["Default"],
+        }
+    }
+
+    pub fn binary(self) -> &'static str {
+        match self {
+            ProviderKind::Claude => "claude",
+            ProviderKind::Codex => "codex",
+            ProviderKind::OpenCode => "opencode",
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    /// Hidden projects are kept (with their threads) but not listed in the sidebar.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Run agents for this project inside the bubblewrap sandbox. Opt-in:
+    /// the `sandbox` flag older state files carry never did anything.
+    #[serde(default)]
+    pub isolated: bool,
+    #[serde(default)]
+    pub created_at: u64,
+    /// Set when the folder is on another machine. `path` then points nowhere,
+    /// so nothing that works on local files can touch the wrong folder.
+    #[serde(default)]
+    pub remote: Option<RemoteDir>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Message {
+    User {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<crate::attachment::Attachment>,
+    },
+    Assistant {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    Tool {
+        id: String,
+        name: String,
+        summary: String,
+        output: Option<String>,
+        is_error: bool,
+    },
+    Error {
+        text: String,
+    },
+    /// Files this turn changed (diffed against the state when the turn began).
+    Changes {
+        files: Vec<FileChange>,
+    },
+    /// "Worked for 1m 23s" marker written when a turn ends.
+    Worked {
+        secs: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub project_id: String,
+    pub provider: ProviderKind,
+    pub title: String,
+    /// The provider's own session/thread id, used to resume the conversation.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// Model override (`--model`); `None` is the provider's default.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// low / medium / high; `None` is the provider's default.
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub access: crate::catalog::Access,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+    #[serde(default)]
+    pub updated_at: u64,
+    /// Compressed context from an earlier chat, sent once ahead of the first prompt.
+    #[serde(default)]
+    pub seed: Option<String>,
+    /// Settled (or un-settled) by hand; `None` settles after quiet days.
+    #[serde(default)]
+    pub settled: Option<bool>,
+    #[serde(default)]
+    pub snoozed_until: Option<u64>,
+    #[serde(default)]
+    pub snoozed_at: Option<u64>,
+}
+
+impl Thread {
+    /// An empty thread.
+    pub fn new(id: String, project_id: String, provider: ProviderKind, title: String, updated_at: u64) -> Thread {
+        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None }
+    }
+
+    /// New activity from the user brings the thread back to the inbox.
+    pub fn revive(&mut self) {
+        (self.settled, self.snoozed_until, self.snoozed_at) = (None, None, None);
+    }
+}
+
+/// App-wide settings (Settings page).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default = "yes")]
+    pub dark: bool,
+    /// Multiplies every text size (0.8 to 1.4).
+    #[serde(default = "one")]
+    pub text_scale: f32,
+    #[serde(default = "claude")]
+    pub default_provider: ProviderKind,
+    #[serde(default = "yes")]
+    pub confirm_delete: bool,
+    #[serde(default = "yes")]
+    pub open_last_thread: bool,
+    #[serde(default = "yes")]
+    pub show_right_panel: bool,
+    #[serde(default)]
+    pub isolate_new_projects: bool,
+    /// Calm mode: no beams, orbs or hopping bots.
+    #[serde(default)]
+    pub calm: bool,
+    #[serde(default = "yes")]
+    pub composer_beam: bool,
+    /// The subtle always-on beam around the composer (off by default, as in Electron).
+    #[serde(default)]
+    pub idle_beam: bool,
+    /// Starred model ids.
+    #[serde(default)]
+    pub favorites: Vec<String>,
+    /// A font the user uploaded; replaces the interface font (not code or diffs).
+    #[serde(default)]
+    pub custom_font: Option<CustomFont>,
+    /// An installed font family picked from the list (an uploaded font wins over it).
+    #[serde(default)]
+    pub font_family: Option<String>,
+    /// Always show the composer's usage button, not just the percent left under 20 %.
+    #[serde(default)]
+    pub usage_always_show: bool,
+    /// Discord Rich Presence while Polaris is open.
+    #[serde(default = "yes")]
+    pub discord: bool,
+    /// Put the project name on the Discord card.
+    #[serde(default = "yes")]
+    pub discord_show_project: bool,
+    /// Color theme id ("polaris" or one of the built-ins).
+    #[serde(default = "polaris_theme")]
+    pub theme: String,
+    /// Follow the desktop's light or dark scheme instead of `dark`.
+    #[serde(default)]
+    pub follow_system: bool,
+    /// Quiet days after which a thread settles by itself; 0 never.
+    #[serde(default = "three")]
+    pub auto_settle_days: u32,
+    /// The blueprint artwork at the top of the sidebar.
+    #[serde(default = "yes")]
+    pub sidebar_artwork: bool,
+    #[serde(default)]
+    pub snapshots: bool,
+    #[serde(default = "yes")]
+    pub snapshot_sound: bool,
+    /// Your own picture behind the window.
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub background_enabled: bool,
+    /// How strongly the page color covers the picture, percent.
+    #[serde(default = "sixty")]
+    pub background_dim: u32,
+    #[serde(default)]
+    pub background_blur: u32,
+    /// The command palette has been opened once (a "First steps" item).
+    #[serde(default)]
+    pub palette_opened: bool,
+    #[serde(default)]
+    pub first_steps_hidden: bool,
+    /// Discord application id for the card; empty uses the built-in one.
+    #[serde(default)]
+    pub discord_client_id: String,
+}
+
+/// What one turn cost, per model (Claude reports this; Codex records zero).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageRecord {
+    pub at: u64,
+    pub project_id: String,
+    pub provider: ProviderKind,
+    pub model: String,
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+}
+
+/// An uploaded font, copied into `<home>/fonts/`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomFont {
+    /// File name inside the fonts folder.
+    pub file: String,
+    /// Family name read from the font itself.
+    pub family: String,
+}
+
+fn polaris_theme() -> String {
+    "polaris".into()
+}
+fn sixty() -> u32 {
+    60
+}
+fn three() -> u32 {
+    3
+}
+fn one() -> f32 {
+    1.0
+}
+fn claude() -> ProviderKind {
+    ProviderKind::Claude
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        serde_json::from_str("{}").unwrap()
+    }
+}
+
+/// A Workspace document (plain text).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Doc {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub docs: Vec<Doc>,
+    #[serde(default)]
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub threads: Vec<Thread>,
+    #[serde(default)]
+    pub usage_log: Vec<UsageRecord>,
+    #[serde(default)]
+    pub tasks: Vec<crate::schedule::Task>,
+    #[serde(default)]
+    pub themes: Vec<crate::themes::CustomTheme>,
+    #[serde(default)]
+    pub hosts: Vec<SshHost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SshHost {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+impl SshHost {
+    pub fn remote(&self) -> crate::remote::Remote {
+        crate::remote::Remote { target: self.target.clone(), port: self.port }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteDir {
+    pub host_id: String,
+    pub dir: String,
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn new_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}-{nanos:x}-{:x}", N.fetch_add(1, Ordering::Relaxed))
+}

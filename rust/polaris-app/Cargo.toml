@@ -1,0 +1,17 @@
+[package]
+name = "polaris-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "polaris"
+path = "src/main.rs"
+
+[dependencies]
+polaris-core = { path = "../polaris-core" }
+iced = { version = "0.14", features = ["tokio", "markdown", "advanced", "svg", "canvas", "lazy", "image"] }
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "gif"] }
+tokio.workspace = true
+anyhow.workspace = true
