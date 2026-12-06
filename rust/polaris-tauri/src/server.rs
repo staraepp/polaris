@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::net::TcpListener;
-use std::path::PathBuf;
 
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Query, State};
@@ -79,6 +78,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/orchestration/shell", get(shell_snapshot))
         .route("/ws", get(ws_upgrade))
         .route("/__polaris/log", post(debug_log))
+        .route(
+            "/__polaris/window/{action}",
+            post(window_control).get(window_state),
+        )
         .fallback(static_files)
         .layer(axum::middleware::from_fn(log_request))
         .with_state(state)
@@ -454,7 +457,6 @@ async fn ws_upgrade(
 async fn static_files(State(state): State<AppState>, uri: Uri) -> Response {
     let requested = uri.path().trim_start_matches('/');
     let requested = if requested.is_empty() { "index.html" } else { requested };
-    let root = &state.0.ui_dir;
 
     // Never answer an unknown API path with the SPA shell: a client decoding
     // HTML as JSON is much harder to diagnose than a plain 404.
@@ -471,53 +473,65 @@ async fn static_files(State(state): State<AppState>, uri: Uri) -> Response {
     }
 
     if requested == "index.html" {
-        return index_with_bridge(root, &state);
+        return index_with_bridge(&state);
     }
-
-    let candidate = root.join(requested);
-    if is_inside(root, &candidate) && candidate.is_file() {
-        if let Ok(bytes) = tokio::fs::read(&candidate).await {
-            let mime = mime_guess::from_path(&candidate).first_or_octet_stream();
-            return (
-                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
-                bytes,
-            )
-                .into_response();
-        }
+    if !is_safe_relative(requested) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some((bytes, mime)) = state.cached_asset(requested) {
+        // Vite output under assets/ is content-hashed: cache it forever.
+        let cache: &'static str = if requested.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=3600"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+            bytes,
+        )
+            .into_response();
     }
 
     // Single-page app: unknown paths are routes, so hand back the shell.
     if !requested.contains('.') {
-        return index_with_bridge(root, &state);
+        return index_with_bridge(&state);
     }
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn is_inside(root: &PathBuf, candidate: &PathBuf) -> bool {
-    match (root.canonicalize(), candidate.canonicalize()) {
-        (Ok(root), Ok(candidate)) => candidate.starts_with(root),
-        _ => false,
-    }
+/// Relative path with no traversal: rejects `..`, absolute paths and Windows
+/// separators/drive prefixes without touching the filesystem.
+fn is_safe_relative(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains(':')
+        && path.split('/').all(|part| part != ".." && part != ".")
 }
 
-fn index_with_bridge(root: &PathBuf, state: &AppState) -> Response {
-    match std::fs::read_to_string(root.join("index.html")) {
-        Ok(html) => {
-            let script = format!("<script>{}</script>", bridge_script(state));
-            let html = if let Some(at) = html.find("<head>") {
+fn index_with_bridge(state: &AppState) -> Response {
+    let html = state.0.index_html.get_or_init(|| {
+        let raw = std::fs::read_to_string(state.0.ui_dir.join("index.html"))
+            .unwrap_or_else(|_| "<!doctype html><title>Polaris</title>".to_string());
+        let script = format!("<script>{}</script>", bridge_script(state));
+        match raw.find("<head>") {
+            Some(at) => {
                 let at = at + "<head>".len();
-                format!("{}{}{}", &html[..at], script, &html[at..])
-            } else {
-                format!("{script}{html}")
-            };
-            ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
+                format!("{}{}{}", &raw[..at], script, &raw[at..])
+            }
+            None => format!("{script}{raw}"),
         }
-        Err(error) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Polaris UI is not built yet ({}): {error}", root.display()),
-        )
-            .into_response(),
-    }
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        html.clone(),
+    )
+        .into_response()
 }
 
 /// The preload-equivalent for the Tauri shell. Runs before any UI script and
@@ -530,6 +544,7 @@ fn bridge_script(state: &AppState) -> String {
         "environmentId": state.0.environment_id,
         "platform": if cfg!(target_os = "windows") { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" },
         "debug": cfg!(debug_assertions),
+        "clientSettings": state.0.client_settings,
     });
     format!(
         "const __POLARIS_TAURI__ = {bootstrap};\n{}",
@@ -540,4 +555,44 @@ fn bridge_script(state: &AppState) -> String {
 async fn debug_log(Json(body): Json<Value>) -> StatusCode {
     eprintln!("[web] {body}");
     StatusCode::NO_CONTENT
+}
+
+/// Window controls for the frameless shell, reached over HTTP because the UI
+/// page is a remote origin to Tauri and has no IPC access.
+async fn window_control(
+    State(state): State<AppState>,
+    axum::extract::Path(action): axum::extract::Path<String>,
+) -> StatusCode {
+    let Some(window) = state.window() else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    match action.as_str() {
+        "minimize" => {
+            let _ = window.minimize();
+        }
+        "maximize" => match window.is_maximized() {
+            Ok(true) => {
+                let _ = window.unmaximize();
+            }
+            _ => {
+                let _ = window.maximize();
+            }
+        },
+        "close" => {
+            let _ = window.close();
+        }
+        "drag" => {
+            let _ = window.start_dragging();
+        }
+        _ => return StatusCode::NOT_FOUND,
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn window_state(State(state): State<AppState>) -> Json<Value> {
+    let maximized = state
+        .window()
+        .and_then(|window| window.is_maximized().ok())
+        .unwrap_or(false);
+    Json(json!({ "maximized": maximized }))
 }

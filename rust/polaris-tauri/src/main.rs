@@ -19,7 +19,12 @@ fn main() {
     listener.set_nonblocking(true).expect("nonblocking listener");
     let port = listener.local_addr().expect("loopback address").port();
 
-    let state = state::AppState::with_parts(port, state::open_store(), state::ui_dir());
+    let state = state::AppState::with_parts(
+        port,
+        state::open_store(),
+        state::ui_dir(),
+        state::electron_client_settings(),
+    );
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -37,15 +42,18 @@ fn main() {
                     .title("Polaris")
                     .inner_size(1100.0, 780.0)
                     .min_inner_size(840.0, 620.0)
+                    .decorations(false)
+                    .shadow(true)
                     .background_color(tauri::window::Color(10, 10, 10, 255));
             // The Electron shell runs a hidden titlebar with overlaid traffic
             // lights on macOS. Tauri only supports that overlay there; on
-            // Windows the native frame stays (see README, known gaps).
+            // Windows the caption buttons are drawn by the UI instead.
             #[cfg(target_os = "macos")]
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
-            builder.build()?;
+            let window = builder.build()?;
+            state.set_window(window);
             Ok(())
         })
         .run(tauri::generate_context!())

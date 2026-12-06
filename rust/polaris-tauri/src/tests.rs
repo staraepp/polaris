@@ -17,7 +17,7 @@ fn test_state() -> AppState {
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let store = polaris_core::store::Store::open(dir.join("rust-state.json")).expect("store");
-    AppState::with_parts(1234, store, dir.join("ui"))
+    AppState::with_parts(1234, store, dir.join("ui"), serde_json::json!({}))
 }
 
 #[test]

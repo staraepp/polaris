@@ -41,8 +41,10 @@
     onSnapShotEvent: unsubscribe,
     listPendingSnapShots: async () => [],
     setNotificationBadge: asyncNoop,
-    getClientSettings: async () => ({}),
-    setClientSettings: async () => {},
+    getClientSettings: async () => cfg.clientSettings,
+    setClientSettings: async (next) => {
+      Object.assign(cfg.clientSettings, next);
+    },
     openExternal: async (url) => {
       window.open(url, "_blank", "noopener");
     },
@@ -89,6 +91,107 @@
   });
 
   if (window.desktopBridge === undefined) window.desktopBridge = bridge;
+
+  // Frameless shell: draw the Windows caption buttons Electron's titlebar
+  // overlay would provide, and make the app's own drag regions drag the window.
+  if (cfg.platform === "win32") {
+    const control = (action) =>
+      fetch(`/__polaris/window/${action}`, { method: "POST" }).catch(noop);
+    const installWindowControls = () => {
+      let maximized = false;
+
+      const style = document.createElement("style");
+      style.textContent = [
+        "#polaris-window-controls{position:fixed;top:0;right:0;height:40px;display:flex;z-index:2147483647;-webkit-app-region:no-drag}",
+        '#polaris-window-controls button{width:46px;height:40px;border:0;padding:0;margin:0;background:transparent;color:var(--foreground,#e5e5e5);font:10px/1 "Segoe Fluent Icons","Segoe MDL2 Assets";display:grid;place-items:center;cursor:default;outline:none}',
+        "#polaris-window-controls button:hover{background:color-mix(in srgb,var(--foreground,#888) 12%,transparent)}",
+        "#polaris-window-controls button[data-danger]:hover{background:#c42b1c;color:#fff}",
+        // The UI reserves room for the native caption buttons only under
+        // Chromium's window-controls-overlay, which a WebView2 host never
+        // reports. Mirror that reservation for the buttons drawn above.
+        ":root{--workspace-native-controls-inset:138px!important;--workspace-controls-right:calc(138px + 0.75rem)!important}",
+        '[class~="wco:pr-(--workspace-native-controls-inset)"]{padding-right:138px!important}',
+      ].join("\n");
+      document.head.appendChild(style);
+
+      const bar = document.createElement("div");
+      bar.id = "polaris-window-controls";
+      const button = (action, glyph, title, danger) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.title = title;
+        el.dataset.action = action;
+        if (danger) el.dataset.danger = "true";
+        el.textContent = glyph;
+        el.addEventListener("click", () => void control(action));
+        return el;
+      };
+      const maximizeButton = button("maximize", "\uE922", "Maximize");
+      maximizeButton.addEventListener("click", () => {
+        maximized = !maximized;
+        maximizeButton.textContent = maximized ? "\uE923" : "\uE922";
+      });
+      bar.append(
+        button("minimize", "\uE921", "Minimize"),
+        maximizeButton,
+        button("close", "\uE8BB", "Close", true),
+      );
+      document.body.appendChild(bar);
+
+      // Maximize can also change by double-click or the system menu.
+      window.addEventListener("resize", () => {
+        fetch("/__polaris/window/state")
+          .then((response) => response.json())
+          .then((state) => {
+            maximized = Boolean(state.maximized);
+            maximizeButton.textContent = maximized ? "\uE923" : "\uE922";
+          })
+          .catch(noop);
+      });
+
+      const isDragRegion = (target) => {
+        let node = target;
+        while (node && node !== document.body) {
+          const style = getComputedStyle(node);
+          const region = (
+            style.webkitAppRegion ||
+            style.getPropertyValue("-webkit-app-region") ||
+            ""
+          ).trim();
+          if (region === "no-drag") return false;
+          if (region === "drag") return true;
+          node = node.parentElement;
+        }
+        return false;
+      };
+
+      document.addEventListener(
+        "mousedown",
+        (event) => {
+          if (event.button !== 0) return;
+          if (event.target.closest && event.target.closest("#polaris-window-controls")) return;
+          if (!isDragRegion(event.target)) return;
+          event.preventDefault();
+          void control("drag");
+        },
+        true,
+      );
+      document.addEventListener(
+        "dblclick",
+        (event) => {
+          if (event.target.closest && event.target.closest("#polaris-window-controls")) return;
+          if (isDragRegion(event.target)) void control("maximize");
+        },
+        true,
+      );
+    };
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", installWindowControls, { once: true });
+    } else {
+      installWindowControls();
+    }
+  }
 
   // Dev-only call tracing: method names only, never tokens or file contents.
   if (cfg.debug) {
