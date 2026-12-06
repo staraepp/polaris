@@ -1,0 +1,48 @@
+name: Tauri Linux ARM64
+
+on:
+  push:
+    branches: [ci/tauri-linux-arm64]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: .nvmrc
+          cache: true
+          run-install: true
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Build the web UI
+        run: vp run --filter @t3tools/web build
+
+      - name: Build Polaris Tauri
+        run: |
+          rustup update stable --no-self-update
+          cargo +stable build --locked --release --manifest-path rust/Cargo.toml -p polaris-tauri
+
+      - name: Package Polaris and its UI
+        run: |
+          mkdir -p package
+          install -m755 rust/target/release/polaris-tauri package/polaris-tauri
+          cp -a apps/web/dist package/ui
+          install -m644 LICENSE package/LICENSE
+          tar -czf Polaris-tauri-linux-aarch64.tar.gz -C package .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Polaris-tauri-linux-aarch64
+          path: Polaris-tauri-linux-aarch64.tar.gz
+          if-no-files-found: error
