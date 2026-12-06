@@ -38,6 +38,8 @@
     onMenuAction: unsubscribe,
     onTrackpadScrollEnd: unsubscribe,
     onNotificationBadgeClear: unsubscribe,
+    onSnapShotEvent: unsubscribe,
+    listPendingSnapShots: async () => [],
     setNotificationBadge: asyncNoop,
     getClientSettings: async () => ({}),
     setClientSettings: async () => {},

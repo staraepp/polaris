@@ -79,6 +79,9 @@ fn handle_request(
 
     match tag {
         "server.probe" => exit_success(tx, &id, json!({})),
+        "server.reportClientActivity" | "server.reportHostPowerState" => {
+            exit_success(tx, &id, Value::Null)
+        }
         "server.getConfig" => exit_success(tx, &id, server_config(state)),
         "subscribeServerConfig" => {
             let event = json!({
@@ -90,7 +93,7 @@ fn handle_request(
             // The stream stays open for future config changes.
             open_streams.insert(id.to_string(), true);
         }
-        "subscribeShell" => {
+        "subscribeShell" | "orchestration.subscribeShell" => {
             let values = [
                 json!({ "kind": "snapshot", "snapshot": server::shell_snapshot_value(state) }),
                 json!({ "kind": "synchronized" }),
@@ -98,6 +101,59 @@ fn handle_request(
             let _ = tx.send(json!({ "_tag": "Chunk", "requestId": id, "values": values }));
             // Future project/thread changes will be pushed on this id.
             open_streams.insert(id.to_string(), true);
+        }
+        "subscribeTerminalMetadata" => {
+            let _ = tx.send(json!({
+                "_tag": "Chunk",
+                "requestId": id,
+                "values": [{ "type": "snapshot", "terminals": [] }],
+            }));
+            open_streams.insert(id.to_string(), true);
+        }
+        "assets.createUrl" => exit_success(
+            tx,
+            &id,
+            json!({
+                "relativeUrl": "/favicon.ico",
+                "expiresAt": server::now_ms() + 10 * 60_000,
+            }),
+        ),
+        "polaris.t3History.scan" => {
+            exit_success(tx, &id, json!({ "_tag": "unavailable", "reason": "missing" }))
+        }
+        "server.getUsageSummary" => {
+            let day = |key: &str| {
+                payload
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("1970-01-01")
+                    .to_string()
+            };
+            let time_zone = payload
+                .get("timeZone")
+                .and_then(Value::as_str)
+                .unwrap_or("UTC")
+                .to_string();
+            exit_success(
+                tx,
+                &id,
+                json!({
+                    "contractVersion": 1,
+                    "readAt": server::now_iso(),
+                    "timeZone": time_zone,
+                    "sinceDay": day("sinceDay"),
+                    "untilDay": day("untilDay"),
+                    "buckets": [],
+                    "sources": [],
+                    "pricing": {
+                        "status": "unavailable",
+                        "source": "none",
+                        "fetchedAt": null,
+                        "knownModels": 0,
+                    },
+                    "scanDurationMs": 0,
+                }),
+            )
         }
         "subscribeServerLifecycle" => {
             let _ = tx.send(json!({

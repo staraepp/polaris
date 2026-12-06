@@ -23,12 +23,16 @@ use serde_json::{Value, json};
 use crate::rpc;
 use crate::state::AppState;
 
-pub fn now_iso() -> String {
-    // Seconds since the epoch is all the contracts need for freshness fields.
-    let secs = std::time::SystemTime::now()
+pub fn now_ms() -> u128 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+pub fn now_iso() -> String {
+    // Milliseconds are dropped: the contracts only need second precision.
+    let secs = (now_ms() / 1000) as u64;
     epoch_to_iso(secs)
 }
 
@@ -451,6 +455,20 @@ async fn static_files(State(state): State<AppState>, uri: Uri) -> Response {
     let requested = uri.path().trim_start_matches('/');
     let requested = if requested.is_empty() { "index.html" } else { requested };
     let root = &state.0.ui_dir;
+
+    // Never answer an unknown API path with the SPA shell: a client decoding
+    // HTML as JSON is much harder to diagnose than a plain 404.
+    if requested.starts_with("api/")
+        || requested.starts_with(".well-known/")
+        || requested == "ws"
+        || requested.starts_with("oauth/")
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "code": "not_found", "message": "No such endpoint yet." })),
+        )
+            .into_response();
+    }
 
     if requested == "index.html" {
         return index_with_bridge(root, &state);

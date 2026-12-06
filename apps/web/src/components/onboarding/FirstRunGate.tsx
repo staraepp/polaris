@@ -114,25 +114,6 @@ export function FirstRunGate({
   // bootstrap project" just because its root string matches the primary cwd.
   const serverCwd = serverConfig?.cwd ?? null;
   const primaryEnvironmentId = serverConfig?.environment.environmentId ?? null;
-  console.log(
-    "[diag] gate",
-    JSON.stringify({
-      enabled,
-      hostedStatic,
-      hydrated,
-      hydrationStatus,
-      onboardingDone: onboardingCompletedAt !== null,
-      bootstrapped,
-      environmentCatalogReady,
-      environmentCount: environments.length,
-      serverConfigAvailable: serverConfig !== null,
-      primaryShellLive,
-      projectCount: projects.length,
-      threadCount: threads.length,
-      decision,
-      stalled,
-    }),
-  );
   const workspaceFresh = isFreshFirstRunWorkspace({
     primaryEnvironmentId,
     serverCwd,

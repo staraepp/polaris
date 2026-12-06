@@ -545,14 +545,12 @@ const platformConnectionSourceLayer = Layer.effect(
     // backends running alongside it (bearer auth). Reused registrations come
     // from the cache; a failed entry is skipped and retried on the next poll.
     const buildPlatformRegistrations = Effect.gen(function* () {
-      console.log("[diag] buildPlatformRegistrations");
       const previous = yield* Ref.get(cacheRef);
       const nowEpochMs = yield* Clock.currentTimeMillis;
       const next = new Map<string, CachedPlatformRegistration>();
       const registrations: Array<PlatformConnectionRegistration> = [];
 
       const primaryTopologyRead = readPrimaryEnvironmentTargetResult();
-      console.log("[diag] primaryTopologyRead", JSON.stringify(primaryTopologyRead));
       const retainedPrimary = primaryRegistrationToRetainAfterTopologyRead(
         previous,
         primaryTopologyRead,

@@ -19,7 +19,7 @@ fn main() {
     listener.set_nonblocking(true).expect("nonblocking listener");
     let port = listener.local_addr().expect("loopback address").port();
 
-    let state = state::AppState::new(port);
+    let state = state::AppState::with_parts(port, state::open_store(), state::ui_dir());
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -32,11 +32,20 @@ fn main() {
 
             let url = format!("http://127.0.0.1:{port}/");
             let url = url.parse().expect("loopback url");
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url))
-                .title("Polaris")
-                .inner_size(1440.0, 900.0)
-                .min_inner_size(900.0, 600.0)
-                .build()?;
+            let builder =
+                tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::External(url))
+                    .title("Polaris")
+                    .inner_size(1100.0, 780.0)
+                    .min_inner_size(840.0, 620.0)
+                    .background_color(tauri::window::Color(10, 10, 10, 255));
+            // The Electron shell runs a hidden titlebar with overlaid traffic
+            // lights on macOS. Tauri only supports that overlay there; on
+            // Windows the native frame stays (see README, known gaps).
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            builder.build()?;
             Ok(())
         })
         .run(tauri::generate_context!())

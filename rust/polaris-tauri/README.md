@@ -2,7 +2,10 @@
 
 The Electron UI from [`apps/web`](../../apps/web) running inside a Tauri window,
 with a Rust backend instead of the Node server. The window loads the original
-web UI unchanged; pixel parity is by construction, not by imitation.
+web UI unchanged, so the look is the Electron look by construction.
+
+This branch (`tauri`) combines the `electron` UI tree with the `rust/` native
+app, so the reference UI and the Rust core live side by side.
 
 ```
 Tauri window (WebView2 / WKWebView / WebKitGTK)
@@ -23,15 +26,30 @@ polaris-tauri local server (axum)
 
 ## Run
 
+The web UI has to be built first (`apps/web/dist`):
+
+```sh
+pnpm --filter @t3tools/web exec vp build     # or: vp run --filter @t3tools/web build
+```
+
+Then:
+
 ```sh
 cd rust
 POLARIS_HOME=$(mktemp -d) cargo run -p polaris-tauri
 ```
 
-The web UI has to be built first: `vp run --filter @t3tools/web build`
-(or `pnpm --filter @t3tools/web exec vp build`) in the repo root.
+Dev isolation: use a temporary `POLARIS_HOME`, never the real one. To give an
+isolated run some content, seed it:
 
-Dev isolation: use a temporary `POLARIS_HOME`, never the real one.
+```sh
+POLARIS_HOME=<temp> cargo run -p polaris-tauri --example seed -- <project path>
+```
+
+On first real launch the store is empty, so the backend imports existing
+Polaris/Electron data with `polaris_core::import` - the same first-launch import
+the Iced app does. That is what lets both apps show the same projects and
+threads side by side.
 
 ## Port status
 
@@ -40,17 +58,30 @@ Methods not ported yet answer with an Effect-RPC defect exit, which the UI
 handles as a failed call instead of a broken connection, and are logged as
 `[rpc] not ported yet: <tag>`.
 
-| Area                                                           | Status                                        |
-| -------------------------------------------------------------- | --------------------------------------------- |
-| Environment descriptor, bearer auth, WebSocket ticket          | ported                                        |
-| `server.probe`, `server.getConfig`, `subscribeServerConfig`    | first pass                                    |
-| Projects HTTP snapshot/create                                  | ported                                        |
-| Orchestration shell HTTP snapshot                              | ported (threads/projects from `polaris-core`) |
-| Thread detail, history, dispatch, subscriptions                | not ported                                    |
-| Provider setup, pull requests, usage, skills, schedule, remote | not ported                                    |
+| Area                                                                         | Status              |
+| ---------------------------------------------------------------------------- | ------------------- |
+| Environment descriptor, bearer auth, WebSocket ticket                        | ported              |
+| `server.probe`, `server.getConfig`, `subscribeServerConfig`, client activity | ported (first pass) |
+| Projects HTTP snapshot/create                                                | ported              |
+| Orchestration shell (HTTP snapshot and WS subscription)                      | ported              |
+| Server lifecycle `welcome` event                                             | ported              |
+| Terminal metadata, asset URLs, usage summary, T3 history scan                | minimal answers     |
+| Thread detail/history, `dispatchCommand`, thread subscription                | not ported          |
+| Preview automation (`previewAutomation.connect`)                             | not ported          |
+| Provider setup, pull requests, skills, schedules, remote/SSH                 | not ported          |
+
+## Known gaps
+
+- **Windows titlebar.** Electron uses a hidden titlebar with overlaid native
+  caption buttons. Tauri only supports that overlay on macOS, so Windows keeps
+  the native frame for now; the web content itself is identical.
+- **Data.** Without an import source (or with an isolated home) the store is
+  empty, so the UI shows a fresh workspace.
+- **Composer and thread view** need the thread-detail RPCs before they can run
+  a turn from the UI.
 
 ## Not a fork of the UI
 
 `apps/web` is kept exactly as the Electron app ships it. The Tauri-specific
-pieces live only in this crate (the bridge script and the local server), so
-UI changes made upstream stay mergeable.
+pieces live only in this crate (the bridge script and the local server), so UI
+changes made upstream stay mergeable.

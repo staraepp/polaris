@@ -67,7 +67,26 @@ impl AppState {
     }
 }
 
-fn ui_dir() -> PathBuf {
+/// Opens the store, first importing existing Polaris/Electron data when the
+/// store is empty - the same first-launch import the Iced app performs.
+pub fn open_store() -> Store {
+    let mut store = Store::open_default().expect("open polaris store");
+    if store.state.projects.is_empty() {
+        let sources = polaris_core::import::discover();
+        if !sources.is_empty() {
+            match polaris_core::import::run(&mut store, &sources) {
+                Ok(report) => {
+                    let _ = store.save();
+                    eprintln!("polaris: imported {report:?}");
+                }
+                Err(error) => eprintln!("polaris: import failed: {error}"),
+            }
+        }
+    }
+    store
+}
+
+pub fn ui_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("POLARIS_UI_DIR") {
         return PathBuf::from(dir);
     }
