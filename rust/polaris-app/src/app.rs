@@ -1,0 +1,2010 @@
+//! Application state and update logic. Drawing lives in `view.rs`.
+
+use crate::theme::Tokens;
+use iced::futures::{SinkExt, future};
+use iced::widget::{markdown, text_editor};
+use iced::{Color, Point, Subscription, Task, event, mouse};
+use crate::add_project::{AddProject, AddSource};
+use polaris_core::platform::Pick;
+use polaris_core::catalog::{self, Access};
+use polaris_core::model::*;
+use polaris_core::provider::{self, AgentEvent, TurnRequest};
+use polaris_core::store::Store;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::Instant;
+use polaris_core::git::GitInfo;
+
+/// Widget id of the composer's editor (typing anywhere in a chat lands there).
+pub const COMPOSER_ID: &str = "composer";
+
+/// The family the interface wears: an uploaded font, else a picked system family.
+pub fn ui_family(st: &Settings) -> Option<String> {
+    st.custom_font.as_ref().map(|f| f.family.clone()).or_else(|| st.font_family.clone())
+}
+
+/// How the agent is busy right now, for the Discord card and the composer glow.
+#[derive(Clone, Debug)]
+pub struct Live {
+    pub thinking: bool,
+    pub tool: Option<String>,
+    /// When the current tool (or thought) began, unix seconds.
+    pub since: u64,
+    pub model: Option<String>,
+}
+
+/// The picker's entry for "no custom font".
+pub const DEFAULT_FONT_LABEL: &str = "System default";
+
+pub fn run() -> iced::Result {
+    iced::application(App::new, App::update, App::view)
+        .title("Polaris Rust")
+        .theme(|app: &App| app.tokens().iced_theme())
+        .subscription(App::subscription)
+        .window(iced::window::Settings {
+            size: iced::Size::new(1280.0, 820.0),
+            decorations: false,
+            transparent: true,
+            icon: crate::desktop_entry::window_icon(),
+            platform_specific: platform_window(),
+            ..Default::default()
+        })
+        .style(|_, _| iced::theme::Style { background_color: Color::TRANSPARENT, text_color: Color::WHITE })
+        .antialiasing(true)
+        .run()
+}
+
+/// The id Linux desktops use to pair the window with its menu entry.
+#[cfg(target_os = "linux")]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific { application_id: crate::desktop_entry::APP_ID.to_string(), ..Default::default() }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    Default::default()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Project,
+    General,
+    Appearance,
+    Keybindings,
+    SnapShots,
+    Providers,
+    Integrations,
+    ScheduledTasks,
+    SourceControl,
+    Storage,
+    Connections,
+    Archive,
+}
+
+impl Section {
+    /// Same order and labels as the web app's settings sidebar.
+    pub const ALL: [Section; 12] = [
+        Section::Project,
+        Section::General,
+        Section::Appearance,
+        Section::Keybindings,
+        Section::SnapShots,
+        Section::Providers,
+        Section::Integrations,
+        Section::ScheduledTasks,
+        Section::SourceControl,
+        Section::Storage,
+        Section::Connections,
+        Section::Archive,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Project => "Project",
+            Section::General => "General",
+            Section::Appearance => "Appearance",
+            Section::Keybindings => "Keybindings",
+            Section::SnapShots => "SnapShots",
+            Section::Providers => "Providers",
+            Section::Integrations => "Integrations",
+            Section::ScheduledTasks => "Scheduled Tasks",
+            Section::SourceControl => "Source Control",
+            Section::Storage => "Storage",
+            Section::Connections => "Connections",
+            Section::Archive => "Archive",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Dashboard,
+    Workspace,
+    Tools,
+    Skills,
+    Usage,
+    Import,
+    PullRequests,
+    Chat,
+    Settings(Section),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThreadMenu {
+    pub thread_id: String,
+    pub at: Point,
+    /// The snooze choices are open.
+    pub snoozing: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Flag {
+    IsolateNew,
+    SidebarArtwork,
+    ConfirmDelete,
+    OpenLastThread,
+    RightPanel,
+    Calm,
+    ComposerBeam,
+    IdleBeam,
+    UsageAlways,
+    Discord,
+    DiscordProject,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PopupKind {
+    Model,
+    Effort,
+    Access,
+    Usage,
+}
+
+#[derive(Clone, Debug)]
+pub struct Popup {
+    pub kind: PopupKind,
+}
+
+/// The model picker's left rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rail {
+    Starred,
+    Codex,
+    OpenCode,
+    Claude,
+}
+
+pub type ProviderInfo = Vec<(ProviderKind, Option<(PathBuf, String)>)>;
+
+#[derive(Clone, Debug)]
+pub enum Menu {
+    Main,
+    ConfirmDelete,
+    Rename(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectMenu {
+    pub project_id: String,
+    pub at: Point,
+    pub mode: Menu,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    SelectThread(String),
+    NewThread(String),
+    PathInput(String),
+    AddProject,
+    ToggleHiddenSection,
+    Editor(text_editor::Action),
+    Send,
+    Stop,
+    Agent(String, AgentEvent),
+    CursorMoved(Point),
+    OpenMenu(String),
+    CloseMenu,
+    MenuMode(Menu),
+    RenameInput(String),
+    RenameSubmit,
+    SetHidden(String, bool),
+    DeleteProject(String),
+    CopyPath(String),
+    /// Copy a reply or a code block to the clipboard.
+    CopyText(String),
+    OpenFolder(String),
+    LinkClicked(markdown::Uri),
+    DeleteThread(String),
+    Hover(String),
+    Unhover(String),
+    OpenThreadMenu(String),
+    ThreadSnoozeList,
+    CloseThreadMenu,
+    Settle(String, bool),
+    Snooze(String, u64),
+    Wake(String),
+    ProjectMenuFromThread(String),
+    ToggleSettled,
+    ToggleSnoozed,
+    SetTheme(String),
+    SetScheme(Scheme),
+    SystemTheme(iced::theme::Mode),
+    SetAutoSettle(u32),
+    UsageTab(crate::pages::UsageTab),
+    UsageDays(u32),
+    ImportTab(crate::pages::ImportTab),
+    SessionsScanned(Vec<polaris_core::import::Folder>),
+    Task(crate::tasks::TaskMsg),
+    Pr(crate::pulls_view::PrMsg),
+    Look(crate::looks::LookMsg),
+    Setup(crate::providers_view::SetupMsg),
+    Conn(crate::connections::ConnMsg),
+    Snap(crate::snapshots::SnapMsg),
+    GoPulls,
+    Palette(crate::palette::PaletteMsg),
+    /// Swallows clicks on a card so they do not close its backdrop.
+    Nothing,
+    HideFirstSteps,
+    HistoryLoaded(polaris_core::history::History),
+    PickFolder(PathBuf),
+    PickAll(bool),
+    ImportFolders,
+    SkillOpen(polaris_core::skills::Skill),
+    SkillFilter(String),
+    SkillSource(bool),
+    OpenPopup(PopupKind),
+    ClosePopup,
+    ModelQuery(String),
+    SetRail(Rail),
+    PickModel(String),
+    PickLevel(String),
+    PickAccess(Access),
+    ToggleFavorite(String),
+    QuickModel(usize),
+    /// A key nobody else took while a chat is open: focus the composer and type it there.
+    TypeAhead(String),
+    OpenSettings,
+    CloseSettings,
+    GoSection(Section),
+    Scale(f32),
+    Toggle(Flag),
+    GitLoaded(String, Option<GitInfo>),
+    ProvidersLoaded(ProviderInfo),
+    WindowResized(iced::Size),
+    Search(String),
+    OpenAdd,
+    CloseAdd,
+    AddPick(Option<AddSource>),
+    AddInput(String),
+    AddDest(String),
+    AddBrowse,
+    AddBrowsed(Option<PathBuf>),
+    AddSubmit,
+    AddFinished(Result<PathBuf, String>),
+    ToggleWork(String, usize),
+    ShowEarlier(String),
+    ShowDiff(String, Vec<FileChange>),
+    DiffLoaded(String),
+    CloseDiff,
+    TurnChanges(String, Vec<FileChange>),
+    DragWindow,
+    Minimize,
+    ToggleMaximize,
+    CloseWindow,
+    ResizeEdge(iced::window::Direction),
+    GoWorkspace,
+    GoTools,
+    GoSkills,
+    NewDoc,
+    OpenDoc(String),
+    DocEditor(text_editor::Action),
+    DocTitle(String),
+    DeleteDoc(String),
+    GoHome,
+    GoImport,
+    GoUsage,
+    Import(Vec<polaris_core::import::Source>),
+    ImportPick,
+    ImportPicked(Option<PathBuf>),
+    AntigravityLoaded(Result<Vec<polaris_core::usage::Window>, String>),
+    OpenCodeLoaded(Result<polaris_core::quota::OpenCode, String>),
+    Imported(Result<polaris_core::import::Report, String>),
+    SetDefaultProvider(ProviderKind),
+    TogglePathInput,
+    OpenPath(PathBuf),
+    /// Turns the bubblewrap sandbox on or off for a project.
+    Isolate(String, bool),
+    RefreshGit,
+    PillAt(PopupKind, iced::Rectangle),
+    RefreshUsage,
+    UsageLoaded(Result<polaris_core::usage::Usage, String>),
+    Shot(iced::window::Screenshot),
+    FreshOpen,
+    FreshClose,
+    FreshStart(Fresh),
+    PickFont,
+    FontPicked(Option<PathBuf>),
+    PickAttachments,
+    /// Files chosen or dropped; they are copied into the attachment store.
+    AttachPaths(Vec<PathBuf>),
+    Attached(Vec<Result<polaris_core::attachment::Attachment, String>>),
+    RemoveAttachment(usize),
+    /// A file is being dragged over the window.
+    DropHover(bool),
+    /// Ctrl+V in the composer: files or an image on the clipboard attach, text pastes.
+    Paste,
+    /// Shift+Enter in the composer: a new line that keeps a "- " list going.
+    NewLine,
+    Pasted(Result<Vec<polaris_core::attachment::Attachment>, String>),
+    PasteText(Option<String>),
+    ResetFont,
+    SetFont(String),
+    FontLoaded(Result<(), String>),
+    FamiliesLoaded(Vec<String>),
+    Tick,
+}
+
+/// How a new chat in the same project begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fresh {
+    /// Nothing carried over.
+    Blank,
+    /// The agent studies the project and writes it down (like `/init`).
+    Init,
+    /// A compressed summary of the current chat goes along with the first prompt.
+    Summary,
+}
+
+fn local_hour() -> u32 {
+    ((now_secs() as i64 + polaris_core::platform::local_offset()).rem_euclid(86_400) / 3600) as u32
+}
+
+impl App {
+    /// False only when we know the provider's CLI is not on this machine (a model list still loading is not locked).
+    pub fn provider_available(&self, p: ProviderKind) -> bool {
+        self.providers.is_empty() || self.providers.iter().any(|(k, f)| *k == p && f.is_some())
+    }
+}
+
+pub fn load_providers() -> Task<Msg> {
+    Task::perform(
+        async {
+            let mut out: ProviderInfo = vec![];
+            for p in ProviderKind::ALL {
+                let found = match provider::locate(p) {
+                    Some(path) => {
+                        let v = polaris_core::platform::acmd(&path).arg("--version").output().await;
+                        let v = v.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
+                        Some((path, v))
+                    }
+                    None => None,
+                };
+                if let (ProviderKind::OpenCode, Some((path, _))) = (p, &found) {
+                    // OpenCode knows which models this machine can use.
+                    if let Ok(o) = polaris_core::platform::acmd(path).arg("models").stdin(std::process::Stdio::null()).output().await {
+                        catalog::set_opencode_models(&String::from_utf8_lossy(&o.stdout));
+                    }
+                }
+                out.push((p, found));
+            }
+            out
+        },
+        Msg::ProvidersLoaded,
+    )
+}
+
+/// Native file dialog for a font, through whatever the desktop provides.
+async fn pick_font() -> Option<PathBuf> {
+    polaris_core::platform::pick(Pick::File, "Choose a font", &["ttf", "otf"]).await.into_iter().next()
+}
+
+/// Native multi-file dialog.
+async fn pick_files() -> Vec<PathBuf> {
+    polaris_core::platform::pick(Pick::Files, "Attach files", &[]).await
+}
+
+/// Native folder dialog.
+async fn pick_folder() -> Option<PathBuf> {
+    polaris_core::platform::pick(Pick::Folder, "Choose a folder", &[]).await.into_iter().next()
+}
+
+pub struct App {
+    pub store: Store,
+    pub dark: bool,
+    pub active_thread: Option<String>,
+    pub provider: ProviderKind,
+    pub path_input: String,
+    pub show_hidden: bool,
+    pub editor: text_editor::Content,
+    /// Files waiting to go with the next prompt.
+    pub attachments: Vec<polaris_core::attachment::Attachment>,
+    pub drop_hover: bool,
+    pub menu: Option<ProjectMenu>,
+    pub thread_menu: Option<ThreadMenu>,
+    /// The sidebar row under the pointer (it grows a Settle button).
+    pub hover_thread: Option<String>,
+    pub show_settled: bool,
+    pub show_snoozed: bool,
+    /// Whether the desktop is in dark mode, for "follow the system".
+    pub system_dark: bool,
+    /// Local time minus UTC, seconds (snooze times).
+    pub utc_offset: i64,
+    pub cursor: Point,
+    pub window: iced::Size,
+    pub page: Page,
+    pub add: Option<AddProject>,
+    pub popup: Option<Popup>,
+    pub model_query: String,
+    pub rail: Rail,
+    pub expanded: HashSet<(String, usize)>,
+    last_save: Instant,
+    pub limits: HashMap<String, usize>,
+    pub diff: Option<String>,
+    snapshots: HashMap<String, HashMap<String, (usize, usize)>>,
+    pub active_doc: Option<String>,
+    pub doc_editor: text_editor::Content,
+    pub skills: Vec<polaris_core::skills::Skill>,
+    pub hour: u32,
+    pub search: String,
+    pub path_open: bool,
+    pub git: HashMap<String, GitInfo>,
+    pub providers: ProviderInfo,
+    /// The text last copied with a Copy button (that button shows "Copied").
+    pub copied: Option<String>,
+    pub bwrap: bool,
+    started: HashMap<String, Instant>,
+    pub notice: Option<String>,
+    /// Running turns, so they can be stopped.
+    pub running: HashMap<String, iced::task::Handle>,
+    /// Markdown cache for assistant messages, parallel to each thread's messages.
+    pub md: HashMap<String, Vec<Option<markdown::Content>>>,
+    /// The composer card's bounds, for placing its pickers.
+    pub pill_at: HashMap<PopupKind, iced::Rectangle>,
+    /// Claude subscription usage (the composer's usage button).
+    pub usage: Option<polaris_core::usage::Usage>,
+    pub usage_error: Option<String>,
+    pub usage_loading: bool,
+    /// Antigravity's limits and OpenCode's statistics (`quota.rs`).
+    pub antigravity: Option<Result<Vec<polaris_core::usage::Window>, String>>,
+    pub opencode: Option<Result<polaris_core::quota::OpenCode, String>>,
+    pub quota_pending: u8,
+    quota_at: u64,
+    /// What the agent CLIs recorded on this computer (`None` until first read).
+    /// The scheduled task being edited.
+    pub draft: Option<crate::tasks::Draft>,
+    pub prs: crate::pulls_view::Pulls,
+    pub looks: crate::looks::Looks,
+    pub setup: crate::providers_view::Setup,
+    pub conn: crate::connections::Connections,
+    pub palette: Option<crate::palette::Palette>,
+    pub history: Option<polaris_core::history::History>,
+    history_loading: bool,
+    pub usage_tab: crate::pages::UsageTab,
+    pub usage_days: u32,
+    pub import_tab: crate::pages::ImportTab,
+    /// Folders with CLI sessions (`None` while scanning), and the ticked ones.
+    pub folders: Option<Vec<polaris_core::import::Folder>>,
+    pub picked: HashSet<PathBuf>,
+    pub reading: Option<crate::skills_view::Reading>,
+    pub skill_filter: String,
+    pub skill_source: bool,
+    /// What the Import page found on this machine.
+    pub sources: Vec<polaris_core::import::Source>,
+    pub importing: bool,
+    /// The "new chat" dialog is open.
+    pub fresh_open: bool,
+    /// Installed font families for the picker, read when Appearance opens.
+    pub font_families: Vec<String>,
+    /// Threads with a turn in flight, and what each is doing.
+    pub live: HashMap<String, Live>,
+    /// Tool calls so far in each running turn (a long, busy turn glows gold).
+    pub tool_calls: HashMap<String, usize>,
+    pub presence: polaris_core::discord::Presence,
+    pub started_at: u64,
+    ticks: u64,
+}
+
+impl App {
+    fn new() -> (Self, Task<Msg>) {
+        let (store, notice) = match Store::open_default() {
+            Ok(s) => (s, None),
+            Err(e) => (
+                Store::open(std::env::temp_dir().join("polaris-rust-state.json")).expect("temp state"),
+                Some(format!("Could not read saved state ({e:#}). Starting empty.")),
+            ),
+        };
+        // A run that was cut off by quitting did not finish.
+        let mut store = store;
+        for task in store.state.tasks.iter_mut().filter(|t| t.last_status == polaris_core::schedule::RunStatus::Running) {
+            task.last_status = polaris_core::schedule::RunStatus::Failed;
+            task.last_error = Some("Polaris closed during the run.".into());
+        }
+        let dark = match std::env::var("POLARIS_THEME").ok().as_deref() {
+            Some("light") => false,
+            Some("dark") => true,
+            _ => store.state.settings.dark,
+        };
+        let default_provider = store.state.settings.default_provider;
+        let client_id = if store.state.settings.discord_client_id.trim().is_empty() {
+            polaris_core::discord::DEFAULT_CLIENT_ID.to_owned()
+        } else {
+            store.state.settings.discord_client_id.trim().to_owned()
+        };
+        let mut app = Self {
+            store,
+            dark,
+            active_thread: None,
+            provider: default_provider,
+            path_input: String::new(),
+            show_hidden: false,
+            editor: text_editor::Content::new(),
+            attachments: vec![],
+            drop_hover: false,
+            menu: None,
+            thread_menu: None,
+            draft: None,
+            prs: Default::default(),
+            looks: Default::default(),
+            setup: Default::default(),
+            conn: Default::default(),
+            palette: None,
+            history: None,
+            history_loading: false,
+            usage_tab: crate::pages::UsageTab::Limits,
+            usage_days: 30,
+            import_tab: crate::pages::ImportTab::Sessions,
+            folders: None,
+            picked: HashSet::new(),
+            reading: None,
+            skill_filter: String::new(),
+            skill_source: false,
+            hover_thread: None,
+            show_settled: false,
+            show_snoozed: false,
+            system_dark: true,
+            utc_offset: polaris_core::settle::local_offset(),
+            cursor: Point::ORIGIN,
+            window: iced::Size::new(1280.0, 820.0),
+            page: Page::Dashboard,
+            add: None,
+            popup: None,
+            model_query: String::new(),
+            rail: Rail::Claude,
+            copied: None,
+            expanded: HashSet::new(),
+            last_save: Instant::now(),
+            limits: HashMap::new(),
+            diff: None,
+            snapshots: HashMap::new(),
+            active_doc: None,
+            doc_editor: text_editor::Content::new(),
+            skills: vec![],
+            hour: local_hour(),
+            search: String::new(),
+            path_open: false,
+            git: HashMap::new(),
+            providers: vec![],
+            bwrap: polaris_core::sandbox::bwrap_available(),
+            started: HashMap::new(),
+            notice,
+            running: HashMap::new(),
+            md: HashMap::new(),
+            pill_at: HashMap::new(),
+            usage: None,
+            usage_error: None,
+            usage_loading: false,
+            antigravity: None,
+            opencode: None,
+            quota_pending: 0,
+            quota_at: 0,
+            sources: vec![],
+            importing: false,
+            fresh_open: false,
+            font_families: vec![],
+            live: HashMap::new(),
+            tool_calls: HashMap::new(),
+            presence: polaris_core::discord::Presence::start(&client_id),
+            started_at: now_secs(),
+            ticks: 0,
+        };
+        crate::uifont::set(ui_family(app.settings()).as_deref());
+        // `polaris /path/to/repo` opens that folder as a project.
+        if let Some(arg) = std::env::args().nth(1) {
+            if let Ok(id) = app.store.add_project(&PathBuf::from(arg)) {
+                app.page = Page::Chat;
+                app.active_thread = app.latest_thread_of(&id).or_else(|| app.store.add_thread(&id, ProviderKind::Claude).ok());
+            }
+        }
+        match std::env::var("POLARIS_SHOT_PAGE").as_deref() {
+            Ok("chat") => app.page = Page::Chat,
+            Ok("usage") => app.page = Page::Usage,
+            Ok("appearance") => app.page = Page::Settings(Section::Appearance),
+            Ok("general") => app.page = Page::Settings(Section::General),
+            Ok("tools") => app.page = Page::Tools,
+            Ok("menu") => {
+                // The oldest thread settled, the newest with its snooze menu open.
+                if let Some(old) = app.store.state.threads.iter_mut().min_by_key(|t| t.updated_at) {
+                    old.settled = Some(true);
+                }
+                app.show_settled = true;
+                app.thread_menu = app.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| ThreadMenu { thread_id: t.id.clone(), at: Point::new(140.0, 120.0), snoozing: true });
+                app.page = Page::Chat;
+            }
+            Ok(page @ ("cost" | "tokens")) => {
+                app.page = Page::Usage;
+                app.usage_tab = if page == "cost" { crate::pages::UsageTab::Cost } else { crate::pages::UsageTab::Tokens };
+            }
+            Ok("tasks") => {
+                if let Some(p) = app.store.state.projects.first() {
+                    let task = |title: &str, schedule| polaris_core::schedule::Task {
+                        id: new_id("task"), title: title.into(), prompt: "Summarize what changed.".into(), enabled: true, schedule,
+                        project_id: p.id.clone(), provider: ProviderKind::Claude, model: None, access: Access::Auto, same_thread: false,
+                        thread_id: None, next_run_at: Some(now_secs() + 5000), last_run_at: None, last_status: Default::default(), last_error: None, run_count: 0,
+                    };
+                    app.store.state.tasks = vec![
+                        task("Morning summary", polaris_core::schedule::Schedule::FixedTime { minutes: 540, weekdays: vec![1, 2, 3, 4, 5] }),
+                        task("Check the build", polaris_core::schedule::Schedule::Interval { every_secs: 7200 }),
+                    ];
+                }
+                app.page = Page::Settings(Section::ScheduledTasks);
+            }
+            Ok("taskform") => {
+                app.page = Page::Settings(Section::ScheduledTasks);
+                let _ = app.task_update(crate::tasks::TaskMsg::New);
+            }
+            Ok("pulls" | "prdiff") => {
+                app.page = Page::PullRequests;
+            }
+            Ok("palette") => {
+                app.palette = Some(Default::default());
+            }
+            Ok("custom") => {
+                app.page = Page::Settings(Section::Appearance);
+                let _ = app.look_update(crate::looks::LookMsg::Customize);
+            }
+            Ok("snapshots") => {
+                app.store.state.settings.snapshots = true;
+                app.page = Page::Settings(Section::SnapShots);
+            }
+            Ok("connections") => app.page = Page::Settings(Section::Connections),
+            Ok("providers") => app.page = Page::Settings(Section::Providers),
+            Ok("providersask") => {
+                app.page = Page::Settings(Section::Providers);
+                let ask = crate::providers_view::SetupMsg::Ask(polaris_core::model::ProviderKind::Claude, polaris_core::setup::Action::Install);
+                let _ = app.setup_update(ask);
+            }
+            Ok("skills") => {
+                app.page = Page::Skills;
+                app.load_skills();
+            }
+            Ok("import") => {
+                app.page = Page::Import;
+                app.sources = polaris_core::import::discover();
+                app.folders = Some(polaris_core::import::scan_sessions());
+            }
+            _ => {}
+        }
+        if app.active_thread.is_none() && app.store.state.settings.open_last_thread {
+            app.active_thread = app
+                .store
+                .state
+                .threads
+                .iter()
+                .filter(|t| app.project(&t.project_id).is_some_and(|p| !p.hidden))
+                .max_by_key(|t| t.updated_at)
+                .map(|t| t.id.clone());
+        }
+        let all_git = app.git_all();
+        let first_run = app.store.state.projects.is_empty() && polaris_core::import::default_db().exists();
+        let import = if first_run {
+            let found = polaris_core::import::discover().into_iter().filter(|s| s.path == polaris_core::import::default_db()).collect();
+            vec![app.import_task(found)]
+        } else {
+            vec![]
+        };
+        if let Some(id) = app.active_thread.clone() {
+            app.markdown_for(&id);
+        }
+        let custom = app.settings().custom_font.as_ref().and_then(polaris_core::font::load).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
+        let open = app.load_pulls(Default::default(), Default::default());
+        let signed = if app.page == Page::Settings(Section::Providers) { app.setup_update(crate::providers_view::SetupMsg::Check) } else { Task::none() };
+        let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open, signed, app.load_backdrop()]);
+        app.sync_presence();
+        let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
+        (app, boot)
+    }
+
+    /// The smallest percent left across the limits Claude reports (`None` until usage is read).
+    pub fn usage_left(&self) -> Option<f32> {
+        self.usage.as_ref()?.windows.iter().map(|w| 100.0 - w.used).reduce(f32::min)
+    }
+
+    pub fn fetch_usage(&mut self) -> Task<Msg> {
+        if self.usage_loading {
+            return Task::none();
+        }
+        self.usage_loading = true;
+        Task::perform(async { polaris_core::usage::fetch().await.map_err(|e| format!("{e:#}")) }, Msg::UsageLoaded)
+    }
+
+    /// Antigravity and OpenCode, unless read within the last minute (or `force`).
+    pub fn fetch_quota(&mut self, force: bool) -> Task<Msg> {
+        if self.quota_pending > 0 || (!force && now_secs().saturating_sub(self.quota_at) < 60) {
+            return Task::none();
+        }
+        self.quota_pending = 2;
+        self.quota_at = now_secs();
+        Task::batch([
+            Task::perform(async { polaris_core::quota::antigravity().await.map_err(|e| format!("{e:#}")) }, Msg::AntigravityLoaded),
+            Task::perform(async { polaris_core::quota::opencode().await.map_err(|e| format!("{e:#}")) }, Msg::OpenCodeLoaded),
+        ])
+    }
+
+    /// Reads every project's branch and changes again.
+    pub fn git_all(&self) -> Task<Msg> {
+        Task::batch(self.store.state.projects.iter().map(|p| {
+            let (id, dir) = (p.id.clone(), p.path.clone());
+            Task::perform(
+                async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
+                move |g| Msg::GitLoaded(id.clone(), g),
+            )
+        }))
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.store.state.settings
+    }
+
+    fn import_task(&mut self, sources: Vec<polaris_core::import::Source>) -> Task<Msg> {
+        self.importing = true;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut store = Store::open_default().map_err(|e| format!("{e:#}"))?;
+                    polaris_core::import::run(&mut store, &sources).map_err(|e| format!("{e:#}"))
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            },
+            Msg::Imported,
+        )
+    }
+
+    fn refresh_git(&self) -> Task<Msg> {
+        let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) else { return Task::none() };
+        let Some(p) = self.project(&t.project_id) else { return Task::none() };
+        let (id, dir) = (p.id.clone(), p.path.clone());
+        Task::perform(
+            async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
+            move |g| Msg::GitLoaded(id.clone(), g),
+        )
+    }
+
+    pub fn tokens(&self) -> Tokens {
+        let settings = &self.store.state.settings;
+        let dark = if settings.follow_system { self.system_dark } else { self.dark };
+        let mut t = self.theme_tokens(&settings.theme, dark);
+        t.scale = self.store.state.settings.text_scale;
+        t
+    }
+
+    pub fn project(&self, id: &str) -> Option<&Project> {
+        self.store.state.projects.iter().find(|p| p.id == id)
+    }
+
+    pub fn thread(&self, id: &str) -> Option<&Thread> {
+        self.store.state.threads.iter().find(|t| t.id == id)
+    }
+
+    fn latest_thread_of(&self, project_id: &str) -> Option<String> {
+        self.store
+            .state
+            .threads
+            .iter()
+            .filter(|t| t.project_id == project_id)
+            .max_by_key(|t| t.updated_at)
+            .map(|t| t.id.clone())
+    }
+
+    fn subscription(&self) -> Subscription<Msg> {
+        Subscription::batch([
+            // The palette's keys work wherever focus is.
+            event::listen_with(|ev, _, _| match ev {
+                event::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => match key.as_ref() {
+                    iced::keyboard::Key::Character("k") if modifiers.control() => Some(Msg::Palette(crate::palette::PaletteMsg::Toggle)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Some(Msg::Palette(crate::palette::PaletteMsg::Close)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => Some(Msg::Palette(crate::palette::PaletteMsg::Move(1))),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => Some(Msg::Palette(crate::palette::PaletteMsg::Move(-1))),
+                    _ => None,
+                },
+                _ => None,
+            }),
+            event::listen_with(|ev, status, _window| match ev {
+                event::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Msg::CursorMoved(position)),
+                // Printable keys no focused widget used: they belong in the composer.
+                event::Event::Keyboard(iced::keyboard::Event::KeyPressed { text: Some(txt), modifiers, .. })
+                    if status == event::Status::Ignored
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && txt.chars().all(|c| !c.is_control()) =>
+                {
+                    Some(Msg::TypeAhead(txt.to_string()))
+                }
+                event::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. })
+                    if modifiers.control() =>
+                {
+                    c.as_str().parse::<usize>().ok().filter(|n| (1..=9).contains(n)).map(|n| Msg::QuickModel(n - 1))
+                }
+                event::Event::Window(iced::window::Event::FileDropped(path)) => Some(Msg::AttachPaths(vec![path])),
+                event::Event::Window(iced::window::Event::FileHovered(_)) => Some(Msg::DropHover(true)),
+                event::Event::Window(iced::window::Event::FilesHoveredLeft) => Some(Msg::DropHover(false)),
+                _ => None,
+            }),
+            iced::time::every(std::time::Duration::from_secs(5)).map(|_| Msg::Tick),
+            if self.settings().snapshots {
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Msg::Snap(crate::snapshots::SnapMsg::Poll))
+            } else {
+                Subscription::none()
+            },
+            iced::window::resize_events().map(|(_, size)| Msg::WindowResized(size)),
+            iced::system::theme_changes().map(Msg::SystemTheme),
+        ])
+    }
+
+    /// Markdown cache for a thread, built on first use.
+    pub fn markdown_for(&mut self, thread_id: &str) {
+        if self.md.contains_key(thread_id) {
+            return;
+        }
+        let cache = self
+            .thread(thread_id)
+            .map(|t| {
+                t.messages
+                    .iter()
+                    .map(|m| match m {
+                        Message::Assistant { text } => Some(markdown::Content::parse(text)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.md.insert(thread_id.to_owned(), cache);
+    }
+
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::SelectThread(id) => {
+                self.markdown_for(&id);
+                self.active_thread = Some(id);
+                self.menu = None;
+                self.page = Page::Chat;
+                return self.refresh_git();
+            }
+            Msg::GoImport => {
+                self.page = Page::Import;
+                self.notice = None;
+                self.sources = polaris_core::import::discover();
+                return scan_sessions();
+            }
+            Msg::Import(sources) => {
+                if !self.importing {
+                    self.notice = Some("Importing…".into());
+                    return self.import_task(sources);
+                }
+            }
+            Msg::ImportPick => return Task::perform(pick_folder(), Msg::ImportPicked),
+            Msg::ImportPicked(dir) => {
+                let Some(dir) = dir else { return Task::none() };
+                let found = polaris_core::import::in_folder(&dir);
+                if found.is_empty() {
+                    self.notice = Some(format!("Nothing to import in {}", dir.display()));
+                } else {
+                    for s in found {
+                        if !self.sources.iter().any(|x| x.path == s.path) {
+                            self.sources.insert(0, s);
+                        }
+                    }
+                    self.notice = None;
+                }
+            }
+            Msg::GoUsage => {
+                self.page = Page::Usage;
+                return Task::batch([self.fetch_usage(), self.fetch_quota(false), self.load_history()]);
+            }
+            Msg::AntigravityLoaded(r) => {
+                self.quota_pending = self.quota_pending.saturating_sub(1);
+                self.antigravity = Some(r);
+            }
+            Msg::OpenCodeLoaded(r) => {
+                self.quota_pending = self.quota_pending.saturating_sub(1);
+                self.opencode = Some(r);
+            }
+            Msg::Imported(r) => {
+                self.importing = false;
+                match r {
+                    Ok(n) => {
+                        self.notice = Some(n.to_string());
+                        // Reload from disk: the import ran on its own copy of the store.
+                        if let Ok(s) = Store::open_default() {
+                            self.store = s;
+                        }
+                        if self.active_thread.is_none() {
+                            self.active_thread = self.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| t.id.clone());
+                        }
+                        self.md.clear();
+                        if let Some(id) = self.active_thread.clone() {
+                            self.markdown_for(&id);
+                        }
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(format!("Import failed: {e}")),
+                }
+            }
+            Msg::GoHome => {
+                self.page = Page::Dashboard;
+                self.hour = local_hour();
+                return Task::batch([self.fetch_quota(false), self.load_history(), self.load_pulls(Default::default(), Default::default())]);
+            }
+            Msg::GoWorkspace => self.page = Page::Workspace,
+            Msg::GoTools => self.page = Page::Tools,
+            Msg::GoSkills => {
+                self.load_skills();
+                self.page = Page::Skills;
+            }
+            Msg::NewDoc => match self.store.add_doc() {
+                Ok(id) => {
+                    self.doc_editor = text_editor::Content::new();
+                    self.active_doc = Some(id);
+                }
+                Err(e) => self.notice = Some(format!("{e:#}")),
+            },
+            Msg::OpenDoc(id) => {
+                let text = self.store.state.docs.iter().find(|d| d.id == id).map(|d| d.text.clone()).unwrap_or_default();
+                self.doc_editor = text_editor::Content::with_text(&text);
+                self.active_doc = Some(id);
+            }
+            Msg::DocEditor(action) => {
+                let edit = action.is_edit();
+                self.doc_editor.perform(action);
+                if edit {
+                    if let Some(id) = self.active_doc.clone() {
+                        let text = self.doc_editor.text();
+                        if let Some(d) = self.store.doc_mut(&id) {
+                            d.text = text;
+                            d.updated_at = now_secs();
+                        }
+                        self.persist();
+                    }
+                }
+            }
+            Msg::DocTitle(title) => {
+                if let Some(id) = self.active_doc.clone() {
+                    if let Some(d) = self.store.doc_mut(&id) {
+                        d.title = title;
+                    }
+                    self.persist();
+                }
+            }
+            Msg::DeleteDoc(id) => {
+                self.active_doc = None;
+                let r = self.store.delete_doc(&id);
+                self.report(r);
+            }
+            Msg::DragWindow => return iced::window::latest().and_then(iced::window::drag),
+            Msg::Minimize => return iced::window::latest().and_then(|id| iced::window::minimize(id, true)),
+            Msg::ToggleMaximize => return iced::window::latest().and_then(iced::window::toggle_maximize),
+            Msg::CloseWindow => return iced::window::latest().and_then(iced::window::close),
+            Msg::ResizeEdge(dir) => return iced::window::latest().and_then(move |id| iced::window::drag_resize(id, dir)),
+            Msg::ToggleWork(id, idx) => {
+                let key = (id, idx);
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+            }
+            Msg::ShowEarlier(id) => *self.limits.entry(id).or_insert(60) += 60,
+            Msg::CloseDiff => self.diff = None,
+            Msg::DiffLoaded(text) => self.diff = Some(text),
+            Msg::ShowDiff(thread_id, files) => {
+                let Some(dir) = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone()) else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    async move { tokio::task::spawn_blocking(move || polaris_core::git::diff_text(&dir, &files)).await.unwrap_or_default() },
+                    Msg::DiffLoaded,
+                );
+            }
+            Msg::TurnChanges(id, files) => {
+                if !files.is_empty() {
+                    if let Some(t) = self.store.thread_mut(&id) {
+                        t.messages.push(Message::Changes { files });
+                        self.md.entry(id.clone()).or_default().push(None);
+                    }
+                    self.persist();
+                }
+            }
+            Msg::OpenPopup(kind) => {
+                self.popup = Some(Popup { kind });
+                if kind == PopupKind::Usage {
+                    let stale = self.usage.as_ref().is_none_or(|u| now_secs().saturating_sub(u.fetched_at) > 60);
+                    let claude = if stale { self.fetch_usage() } else { Task::none() };
+                    return Task::batch([claude, self.fetch_quota(false)]);
+                }
+                self.model_query.clear();
+                if kind == PopupKind::Model {
+                    if let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) {
+                        self.rail = match t.provider {
+                            ProviderKind::Codex => Rail::Codex,
+                            ProviderKind::OpenCode => Rail::OpenCode,
+                            ProviderKind::Claude => Rail::Claude,
+                        };
+                    }
+                    // Ask OpenCode again which models this PC has, so a new login or install shows up.
+                    return load_providers();
+                }
+            }
+            Msg::ClosePopup => self.popup = None,
+            Msg::ModelQuery(q) => self.model_query = q,
+            Msg::SetRail(r) => self.rail = r,
+            Msg::PickModel(id) => {
+                self.popup = None;
+                if let (Some(tid), Some(m)) = (self.active_thread.clone(), catalog::find_model(&id)) {
+                    if !self.provider_available(m.provider) {
+                        return Task::none();
+                    }
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        if t.provider != m.provider {
+                            t.provider = m.provider;
+                            t.session_id = None; // another provider cannot resume this session
+                        }
+                        t.model = Some(m.id.to_owned());
+                    }
+                    self.persist();
+                }
+            }
+            Msg::TypeAhead(txt) => {
+                let open = self.page == Page::Chat
+                    && self.active_thread.is_some()
+                    && self.popup.is_none()
+                    && self.add.is_none()
+                    && self.menu.is_none()
+;
+                if open {
+                    use text_editor::{Action, Edit, Motion};
+                    // Keep the draft and add to its end, as if the caret had been there.
+                    self.editor.perform(Action::Move(Motion::DocumentEnd));
+                    for c in txt.chars() {
+                        self.editor.perform(Action::Edit(Edit::Insert(c)));
+                    }
+                    return iced::widget::operation::focus(COMPOSER_ID);
+                }
+            }
+            Msg::QuickModel(n) => {
+                if self.page == Page::Chat {
+                    if let Some(m) = catalog::models().get(n).filter(|m| self.provider_available(m.provider)) {
+                        return self.update(Msg::PickModel(m.id.to_owned()));
+                    }
+                }
+            }
+            Msg::PickLevel(id) => {
+                self.popup = None;
+                if let Some(tid) = self.active_thread.clone() {
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        t.effort = Some(id);
+                    }
+                    self.persist();
+                }
+            }
+            Msg::PickAccess(a) => {
+                self.popup = None;
+                if let Some(tid) = self.active_thread.clone() {
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        t.access = a;
+                    }
+                    self.persist();
+                }
+            }
+            Msg::ToggleFavorite(id) => {
+                let f = &mut self.store.state.settings.favorites;
+                match f.iter().position(|x| *x == id) {
+                    Some(i) => {
+                        f.remove(i);
+                    }
+                    None => f.push(id),
+                }
+                self.persist();
+            }
+            Msg::OpenAdd => {
+                self.menu = None;
+                self.popup = None;
+                self.add = Some(AddProject::new());
+            }
+            Msg::CloseAdd => self.add = None,
+            Msg::AddPick(src) => {
+                if let Some(a) = &mut self.add {
+                    a.source = src;
+                    a.input.clear();
+                    a.error = None;
+                }
+            }
+            Msg::AddInput(s) => {
+                if let Some(a) = &mut self.add {
+                    a.input = s;
+                    a.error = None;
+                }
+            }
+            Msg::AddDest(s) => {
+                if let Some(a) = &mut self.add {
+                    a.dest = s;
+                }
+            }
+            Msg::AddBrowse => return Task::perform(pick_folder(), Msg::AddBrowsed),
+            Msg::AddBrowsed(Some(p)) => {
+                if let Some(a) = &mut self.add {
+                    if a.source == Some(AddSource::Folder) {
+                        a.input = p.to_string_lossy().into_owned();
+                    } else {
+                        a.dest = p.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            Msg::AddBrowsed(None) => {}
+            Msg::AddSubmit => {
+                let Some(a) = &mut self.add else { return Task::none() };
+                let Some(src) = a.source else { return Task::none() };
+                if a.busy {
+                    return Task::none();
+                }
+                let input = a.input.clone();
+                let parent = polaris_core::clone::expand_home(&a.dest);
+                a.error = None;
+                match src {
+                    AddSource::Folder => {
+                        let p = polaris_core::clone::expand_home(&input);
+                        if !p.is_dir() {
+                            a.error = Some("That folder does not exist".into());
+                            return Task::none();
+                        }
+                        return Task::done(Msg::AddFinished(Ok(p)));
+                    }
+                    AddSource::New => {
+                        return Task::done(Msg::AddFinished(polaris_core::clone::create_folder(&parent, &input, true).map_err(|e| format!("{e:#}"))));
+                    }
+                    AddSource::Clone(host) => {
+                        a.busy = true;
+                        return Task::perform(
+                            async move { polaris_core::clone::clone_repo(host, &input, &parent).await.map_err(|e| format!("{e:#}")) },
+                            Msg::AddFinished,
+                        );
+                    }
+                }
+            }
+            Msg::AddFinished(Err(e)) => {
+                if let Some(a) = &mut self.add {
+                    a.busy = false;
+                    a.error = Some(e);
+                }
+            }
+            Msg::AddFinished(Ok(path)) => {
+                self.add = None;
+                match self.store.add_project(&path) {
+                    Ok(id) => {
+                        self.page = Page::Chat;
+                        self.active_thread = self.latest_thread_of(&id).or_else(|| self.store.add_thread(&id, self.provider).ok());
+                        self.notice = None;
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(format!("Could not add project: {e:#}")),
+                }
+            }
+            Msg::Search(q) => self.search = q,
+            Msg::SetDefaultProvider(p) => {
+                self.store.state.settings.default_provider = p;
+                self.provider = p;
+                self.persist();
+            }
+            Msg::TogglePathInput => self.path_open = !self.path_open,
+            Msg::OpenPath(p) => {
+                // A path starting with "-" must not be read as an option.
+                let p = if p.to_string_lossy().starts_with('-') { PathBuf::from(".").join(p) } else { p };
+                polaris_core::platform::open_path(&p);
+            }
+            Msg::OpenSettings => {
+                self.page = Page::Settings(Section::General);
+                self.menu = None;
+            }
+            Msg::CloseSettings => self.page = Page::Dashboard,
+            Msg::GoSection(s) => {
+                self.popup = None;
+                self.page = Page::Settings(s);
+                self.draft = None;
+                if s == Section::Providers {
+                    return Task::batch([load_providers(), self.setup_update(crate::providers_view::SetupMsg::Check)]);
+                }
+                if s == Section::Appearance && self.font_families.is_empty() {
+                    return Task::perform(async { tokio::task::spawn_blocking(polaris_core::font::system_families).await.unwrap_or_default() }, Msg::FamiliesLoaded);
+                }
+            }
+            Msg::Scale(delta) => {
+                let s = &mut self.store.state.settings;
+                s.text_scale = ((s.text_scale + delta) * 100.0).round().clamp(80.0, 140.0) / 100.0;
+                self.persist();
+            }
+            Msg::Toggle(flag) => {
+                let s = &mut self.store.state.settings;
+                match flag {
+                    Flag::ConfirmDelete => s.confirm_delete = !s.confirm_delete,
+                    Flag::OpenLastThread => s.open_last_thread = !s.open_last_thread,
+                    Flag::RightPanel => s.show_right_panel = !s.show_right_panel,
+                    Flag::Calm => s.calm = !s.calm,
+                    Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
+                    Flag::IdleBeam => s.idle_beam = !s.idle_beam,
+                    Flag::UsageAlways => s.usage_always_show = !s.usage_always_show,
+                    Flag::IsolateNew => s.isolate_new_projects = !s.isolate_new_projects,
+                    Flag::SidebarArtwork => s.sidebar_artwork = !s.sidebar_artwork,
+                    Flag::Discord => s.discord = !s.discord,
+                    Flag::DiscordProject => s.discord_show_project = !s.discord_show_project,
+                }
+                self.persist();
+                self.sync_presence();
+            }
+            Msg::GitLoaded(id, g) => {
+                match g {
+                    Some(g) => self.git.insert(id, g),
+                    None => self.git.remove(&id),
+                };
+            }
+            Msg::ProvidersLoaded(p) => self.providers = p,
+            Msg::NewThread(project_id) => {
+                self.menu = None;
+                self.page = Page::Chat;
+                match self.store.add_thread(&project_id, self.provider) {
+                    Ok(id) => self.active_thread = Some(id),
+                    Err(e) => self.notice = Some(format!("{e:#}")),
+                }
+            }
+            Msg::PathInput(s) => self.path_input = s,
+            Msg::AddProject => {
+                let raw = self.path_input.trim().to_owned();
+                let path = match raw.strip_prefix("~/") {
+                    Some(rest) => polaris_core::platform::home().join(rest),
+                    None => PathBuf::from(&raw),
+                };
+                match self.store.add_project(&path) {
+                    Ok(id) => {
+                        self.path_input.clear();
+                        self.notice = None;
+                        match self.store.add_thread(&id, self.provider) {
+                            Ok(t) => self.active_thread = Some(t),
+                            Err(e) => self.notice = Some(format!("{e:#}")),
+                        }
+                    }
+                    Err(e) => self.notice = Some(format!("Could not add project: {e:#}")),
+                }
+            }
+            Msg::ToggleHiddenSection => self.show_hidden = !self.show_hidden,
+            Msg::Editor(action) => self.editor.perform(action),
+            Msg::CursorMoved(p) => self.cursor = p,
+            Msg::OpenMenu(project_id) => {
+                self.menu = Some(ProjectMenu { project_id, at: self.cursor, mode: Menu::Main });
+            }
+            Msg::CloseMenu => self.menu = None,
+            Msg::MenuMode(mode) => {
+                if let Some(m) = &mut self.menu {
+                    m.mode = mode;
+                }
+            }
+            Msg::RenameInput(s) => {
+                if let Some(ProjectMenu { mode: Menu::Rename(v), .. }) = &mut self.menu {
+                    *v = s;
+                }
+            }
+            Msg::RenameSubmit => {
+                if let Some(ProjectMenu { project_id, mode: Menu::Rename(name), .. }) = self.menu.take() {
+                    if !name.trim().is_empty() {
+                        let r = self.store.rename_project(&project_id, name.trim().to_owned()); self.report(r);
+                    }
+                }
+            }
+            Msg::SetHidden(id, hidden) => {
+                self.menu = None;
+                let r = self.store.set_hidden(&id, hidden); self.report(r);
+                if hidden {
+                    if let Some(t) = self.active_thread.clone() {
+                        if self.thread(&t).is_some_and(|t| t.project_id == id) {
+                            self.active_thread = None;
+                        }
+                    }
+                }
+            }
+            Msg::DeleteProject(id) => {
+                self.menu = None;
+                let doomed: Vec<String> = self
+                    .store
+                    .state
+                    .threads
+                    .iter()
+                    .filter(|t| t.project_id == id)
+                    .map(|t| t.id.clone())
+                    .collect();
+                for t in &doomed {
+                    if let Some(h) = self.running.remove(t) {
+                        h.abort();
+                    }
+                    self.md.remove(t);
+                }
+                if self.active_thread.as_ref().is_some_and(|a| doomed.contains(a)) {
+                    self.active_thread = None;
+                }
+                let r = self.store.delete_project(&id); self.report(r);
+            }
+            Msg::CopyText(s) => {
+                self.copied = Some(s.clone());
+                return iced::clipboard::write(s);
+            }
+            Msg::CopyPath(id) => {
+                self.menu = None;
+                if let Some(p) = self.project(&id) {
+                    return iced::clipboard::write(self.location(p));
+                }
+            }
+            Msg::OpenFolder(id) => {
+                self.menu = None;
+                match self.project(&id) {
+                    Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
+                    Some(p) => polaris_core::platform::open_path(&p.path),
+                    None => {}
+                }
+            }
+            Msg::LinkClicked(uri) => {
+                // Links come from model output: open web and mail links only, never
+                // file:// or app-specific schemes that could launch other programs.
+                let u = uri.as_str();
+                let lower = u.to_ascii_lowercase();
+                if ["https://", "http://", "mailto:"].iter().any(|s| lower.starts_with(s)) {
+                    polaris_core::platform::open_url(u);
+                } else {
+                    self.notice = Some("Polaris only opens http, https and mailto links.".into());
+                }
+            }
+            Msg::WindowResized(size) => self.window = size,
+            Msg::Hover(id) => self.hover_thread = Some(id),
+            Msg::Unhover(id) => {
+                if self.hover_thread.as_deref() == Some(id.as_str()) {
+                    self.hover_thread = None;
+                }
+            }
+            Msg::OpenThreadMenu(thread_id) => {
+                self.menu = None;
+                self.utc_offset = polaris_core::settle::local_offset();
+                self.thread_menu = Some(ThreadMenu { thread_id, at: self.cursor, snoozing: false });
+            }
+            Msg::ThreadSnoozeList => {
+                if let Some(m) = &mut self.thread_menu {
+                    m.snoozing = !m.snoozing;
+                }
+            }
+            Msg::CloseThreadMenu => self.thread_menu = None,
+            Msg::Settle(id, settled) => self.file_thread(&id, |t| {
+                t.revive();
+                t.settled = Some(settled);
+            }),
+            Msg::Snooze(id, until) => self.file_thread(&id, |t| {
+                t.revive();
+                (t.snoozed_at, t.snoozed_until) = (Some(now_secs().max(t.updated_at)), Some(until));
+            }),
+            Msg::Wake(id) => self.file_thread(&id, |t| (t.snoozed_at, t.snoozed_until) = (None, None)),
+            Msg::ProjectMenuFromThread(project_id) => {
+                let at = self.thread_menu.take().map(|m| m.at).unwrap_or(self.cursor);
+                self.menu = Some(ProjectMenu { project_id, at, mode: Menu::Main });
+            }
+            Msg::ToggleSettled => self.show_settled = !self.show_settled,
+            Msg::ToggleSnoozed => self.show_snoozed = !self.show_snoozed,
+            Msg::SetTheme(id) => {
+                self.store.state.settings.theme = id;
+                let r = self.store.save();
+                self.report(r);
+            }
+            Msg::SetScheme(scheme) => {
+                let s = &mut self.store.state.settings;
+                s.follow_system = scheme == Scheme::System;
+                if !s.follow_system {
+                    s.dark = scheme == Scheme::Dark;
+                    self.dark = s.dark;
+                }
+                let r = self.store.save();
+                self.report(r);
+                return iced::system::theme().map(Msg::SystemTheme);
+            }
+            Msg::SystemTheme(mode) => match mode {
+                iced::theme::Mode::Light => self.system_dark = false,
+                iced::theme::Mode::Dark => self.system_dark = true,
+                iced::theme::Mode::None => {}
+            },
+            Msg::HistoryLoaded(history) => {
+                self.history = Some(history);
+                self.history_loading = false;
+            }
+            Msg::Task(msg) => return self.task_update(msg),
+            Msg::Pr(msg) => return self.pr_update(msg),
+            Msg::Look(msg) => return self.look_update(msg),
+            Msg::Setup(msg) => return self.setup_update(msg),
+            Msg::Conn(msg) => return self.conn_update(msg),
+            Msg::Snap(msg) => return self.snap_update(msg),
+            Msg::GoPulls => return self.open_pulls_page(),
+            Msg::Palette(msg) => return self.palette_update(msg),
+            Msg::Nothing => {}
+            Msg::HideFirstSteps => {
+                self.store.state.settings.first_steps_hidden = true;
+                self.persist();
+            }
+            Msg::UsageTab(tab) => self.usage_tab = tab,
+            Msg::UsageDays(days) => self.usage_days = days,
+            Msg::ImportTab(tab) => self.import_tab = tab,
+            Msg::SessionsScanned(found) => {
+                self.picked.retain(|p| found.iter().any(|f| &f.path == p));
+                self.folders = Some(found);
+            }
+            Msg::PickFolder(path) => {
+                if !self.picked.remove(&path) {
+                    self.picked.insert(path);
+                }
+            }
+            Msg::PickAll(all) => {
+                self.picked = if all { self.folders.iter().flatten().map(|f| f.path.clone()).collect() } else { HashSet::new() };
+            }
+            Msg::ImportFolders => {
+                let chosen: Vec<_> = self.folders.iter().flatten().filter(|f| self.picked.contains(&f.path)).cloned().collect();
+                match polaris_core::import::import_folders(&mut self.store, chosen) {
+                    Ok(report) => {
+                        self.notice = Some(report.to_string());
+                        self.picked.clear();
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(format!("Import failed: {e:#}")),
+                }
+            }
+            Msg::SkillOpen(skill) => self.reading = Some(crate::skills_view::Reading::open(skill)),
+            Msg::SkillFilter(q) => self.skill_filter = q,
+            Msg::SkillSource(source) => self.skill_source = source,
+            Msg::SetAutoSettle(days) => {
+                self.store.state.settings.auto_settle_days = days;
+                let r = self.store.save();
+                self.report(r);
+            }
+            Msg::DeleteThread(id) => {
+                self.thread_menu = None;
+                if let Some(h) = self.running.remove(&id) {
+                    h.abort();
+                }
+                self.md.remove(&id);
+                if self.active_thread.as_deref() == Some(&id) {
+                    self.active_thread = None;
+                }
+                let r = self.store.delete_thread(&id);
+                self.report(r);
+            }
+            Msg::Stop => {
+                if let Some(id) = self.active_thread.clone() {
+                    if let Some(h) = self.running.remove(&id) {
+                        h.abort();
+                        self.task_stopped(&id, "Stopped.");
+                        self.finish_turn(&id);
+                    }
+                }
+            }
+            Msg::Send => return self.send(),
+            Msg::Isolate(project_id, on) => {
+                if on && self.project(&project_id).is_some_and(|p| p.remote.is_some()) {
+                    self.menu = None;
+                    self.notice = Some("Isolation only covers agents running on this computer.".into());
+                    return Task::none();
+                }
+                if on && !self.bwrap {
+                    self.notice = Some(if cfg!(target_os = "linux") { "Isolation needs bubblewrap (bwrap). Install it, then try again." } else { "Isolation is only available on Linux." }.into());
+                } else {
+                    let r = self.store.set_sandbox(&project_id, on);
+                    self.report(r);
+                    self.menu = None;
+                }
+            }
+            Msg::FreshOpen => self.fresh_open = true,
+            Msg::FreshClose => self.fresh_open = false,
+            Msg::FreshStart(mode) => return self.fresh_start(mode),
+            Msg::PickAttachments => {
+                if !polaris_core::platform::has_dialog() {
+                    self.notice = Some("No file dialog found. Install zenity or kdialog, or drop files onto the window.".into());
+                    return Task::none();
+                }
+                return Task::perform(pick_files(), Msg::AttachPaths);
+            }
+            Msg::DropHover(on) => self.drop_hover = on,
+            Msg::NewLine => {
+                use crate::composer_lists::{NewLine, on_new_line};
+                use text_editor::{Action, Edit, Motion};
+                let line_no = self.editor.cursor().position.line;
+                let line = self.editor.line(line_no).map(|l| l.text.into_owned()).unwrap_or_default();
+                match on_new_line(&line) {
+                    NewLine::Plain => self.editor.perform(Action::Edit(Edit::Enter)),
+                    NewLine::Continue(prefix) => {
+                        self.editor.perform(Action::Edit(Edit::Enter));
+                        self.editor.perform(Action::Edit(Edit::Paste(std::sync::Arc::new(prefix))));
+                    }
+                    NewLine::EndList => {
+                        self.editor.perform(Action::Move(Motion::End));
+                        self.editor.perform(Action::Select(Motion::Home));
+                        self.editor.perform(Action::Edit(Edit::Backspace));
+                    }
+                }
+            }
+            Msg::Paste => {
+                return Task::perform(
+                    async { polaris_core::attachment::from_clipboard().await.map_err(|e| format!("{e:#}")) },
+                    Msg::Pasted,
+                );
+            }
+            Msg::Pasted(Ok(found)) if found.is_empty() => return iced::clipboard::read().map(Msg::PasteText),
+            Msg::Pasted(Ok(found)) => self.attachments.extend(found),
+            Msg::Pasted(Err(e)) => self.notice = Some(e),
+            Msg::PasteText(text) => {
+                if let Some(s) = text.filter(|s| !s.is_empty()) {
+                    self.editor.perform(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(s))));
+                }
+            }
+            Msg::AttachPaths(paths) => {
+                self.drop_hover = false;
+                if paths.is_empty() || self.active_thread.is_none() || self.page != Page::Chat {
+                    return Task::none();
+                }
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            paths.iter().map(|p| polaris_core::attachment::import(p).map_err(|e| format!("{e:#}"))).collect()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    Msg::Attached,
+                );
+            }
+            Msg::Attached(results) => {
+                for r in results {
+                    match r {
+                        Ok(a) => self.attachments.push(a),
+                        Err(e) => self.notice = Some(e),
+                    }
+                }
+            }
+            Msg::RemoveAttachment(i) => {
+                if i < self.attachments.len() {
+                    self.attachments.remove(i);
+                }
+            }
+            Msg::PickFont => return Task::perform(pick_font(), Msg::FontPicked),
+            Msg::FontPicked(None) => {}
+            Msg::FontPicked(Some(path)) => match polaris_core::font::install(&path) {
+                Ok(f) => {
+                    let load = polaris_core::font::load(&f).map(|b| iced::font::load(b).map(|r| Msg::FontLoaded(r.map_err(|e| format!("{e:?}")))));
+                    crate::uifont::set(Some(&f.family));
+                    self.store.state.settings.custom_font = Some(f);
+                    self.store.state.settings.font_family = None;
+                    self.notice = None;
+                    self.persist();
+                    return load.unwrap_or_else(Task::none);
+                }
+                Err(e) => self.notice = Some(format!("{e:#}")),
+            },
+            Msg::SetFont(family) => {
+                // A system family replaces an uploaded font.
+                polaris_core::font::remove();
+                let st = &mut self.store.state.settings;
+                st.custom_font = None;
+                st.font_family = (family != DEFAULT_FONT_LABEL).then_some(family);
+                crate::uifont::set(st.font_family.as_deref());
+                self.persist();
+            }
+            Msg::ResetFont => {
+                polaris_core::font::remove();
+                let st = &mut self.store.state.settings;
+                st.custom_font = None;
+                st.font_family = None;
+                crate::uifont::set(None);
+                self.persist();
+            }
+            Msg::FontLoaded(Err(e)) => self.notice = Some(format!("Could not load the font ({e}).")),
+            Msg::FontLoaded(Ok(())) => {}
+            Msg::FamiliesLoaded(f) => self.font_families = f,
+            Msg::Tick => {
+                self.ticks += 1;
+                if self.ticks % 12 == 0 {
+                    self.hour = local_hour();
+                }
+                self.sync_presence();
+                let signing_in = if self.setup.tick() { self.setup_update(crate::providers_view::SetupMsg::Check) } else { Task::none() };
+                // Scheduled tasks are checked every 15 s.
+                let tasks = if self.ticks % 3 == 0 { self.run_due_tasks() } else { Task::none() };
+                // The composer glow and usage button need fresh limits without opening the popup.
+                if self.ticks % 60 == 0 {
+                    return Task::batch([tasks, signing_in, self.fetch_usage(), self.load_history()]);
+                }
+                return Task::batch([tasks, signing_in]);
+            }
+            Msg::RefreshGit => return self.git_all(),
+            Msg::PillAt(kind, r) => {
+                self.pill_at.insert(kind, r);
+            }
+            Msg::RefreshUsage => return Task::batch([self.fetch_usage(), self.fetch_quota(true), self.load_history()]),
+            Msg::UsageLoaded(r) => {
+                self.usage_loading = false;
+                match r {
+                    Ok(u) => {
+                        self.usage = Some(u);
+                        self.usage_error = None;
+                    }
+                    Err(e) => self.usage_error = Some(e),
+                }
+            }
+            Msg::Shot(s) => return crate::shot::save(s),
+            Msg::Agent(thread_id, ev) => {
+                let done = ev == AgentEvent::Done;
+                self.apply_event(&thread_id, ev);
+                // Save while the answer streams (at most twice a second), so a restart keeps it.
+                if !done && self.last_save.elapsed().as_millis() >= 500 {
+                    self.last_save = Instant::now();
+                    self.persist();
+                }
+                if done {
+                    let before = self.snapshots.remove(&thread_id);
+                    let dir = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone());
+                    let git = self.refresh_git();
+                    if let (Some(before), Some(dir)) = (before, dir) {
+                        let id = thread_id.clone();
+                        let changes = Task::perform(
+                            async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let after = polaris_core::git::snapshot(&dir);
+                                    polaris_core::git::delta(&before, &after)
+                                })
+                                .await
+                                .unwrap_or_default()
+                            },
+                            move |files| Msg::TurnChanges(id.clone(), files),
+                        );
+                        return Task::batch([git, changes]);
+                    }
+                    return git;
+                }
+            }
+        }
+        Task::none()
+    }
+
+    /// Changes where a thread sits in the sidebar, and saves.
+    fn file_thread(&mut self, id: &str, change: impl FnOnce(&mut Thread)) {
+        self.thread_menu = None;
+        self.hover_thread = None;
+        if let Some(t) = self.store.thread_mut(id) {
+            change(t);
+        }
+        let r = self.store.save();
+        self.report(r);
+    }
+
+    /// Where a thread belongs right now.
+    pub fn place(&self, t: &Thread, now: u64) -> polaris_core::settle::Place {
+        polaris_core::settle::place(t, now, self.settings().auto_settle_days, self.running.contains_key(&t.id))
+    }
+
+    fn report(&mut self, r: anyhow::Result<()>) {
+        if let Err(e) = r {
+            self.notice = Some(format!("{e:#}"));
+        }
+    }
+
+    fn send(&mut self) -> Task<Msg> {
+        let prompt = self.editor.text().trim().to_owned();
+        let Some(thread_id) = self.active_thread.clone() else { return Task::none() };
+        if (prompt.is_empty() && self.attachments.is_empty()) || self.running.contains_key(&thread_id) {
+            return Task::none();
+        }
+        let Some(project) = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)) else { return Task::none() };
+        if project.remote.is_some() && !self.attachments.is_empty() {
+            self.notice = Some("Attachments cannot be sent to a project on another machine yet. Remove them to send.".into());
+            return Task::none();
+        }
+        self.editor = text_editor::Content::new();
+        let attachments = std::mem::take(&mut self.attachments);
+        self.start_turn(thread_id, prompt, attachments)
+    }
+
+    /// Sends a prompt in a thread, whether or not it is the one on screen.
+    pub fn start_turn(&mut self, thread_id: String, prompt: String, attachments: Vec<polaris_core::attachment::Attachment>) -> Task<Msg> {
+        if self.running.contains_key(&thread_id) {
+            return Task::none();
+        }
+        let Some(thread) = self.thread(&thread_id).cloned() else { return Task::none() };
+        let Some(project) = self.project(&thread.project_id).cloned() else { return Task::none() };
+        let remote = match self.remote_of(&project) {
+            Ok(r) => r,
+            Err(e) => {
+                self.notice = Some(e);
+                return Task::none();
+            }
+        };
+
+        self.markdown_for(&thread_id);
+        // Compressed context from the chat this one replaced goes ahead of the first prompt, once.
+        let seed = self.store.thread_mut(&thread_id).and_then(|t| t.seed.take());
+        let sent = match &seed {
+            Some(s) => format!("{s}\n---\n{prompt}"),
+            None => prompt.clone(),
+        };
+        if let Some(t) = self.store.thread_mut(&thread_id) {
+            if t.messages.is_empty() {
+                t.title = if prompt.is_empty() { attachments.first().map(|a| a.name.clone()).unwrap_or_default() } else { provider_title(&prompt) };
+            }
+            t.revive();
+            t.messages.push(Message::User { text: prompt.clone(), attachments: attachments.clone() });
+            t.updated_at = now_secs();
+        }
+        self.md.entry(thread_id.clone()).or_default().push(None);
+        self.persist();
+
+        let req = TurnRequest {
+            provider: thread.provider,
+            project_dir: remote.as_ref().map_or_else(|| project.path.clone(), |(_, dir)| dir.into()),
+            prompt: sent,
+            attachments,
+            session_id: thread.session_id.clone(),
+            model: thread.model.clone(),
+            effort: thread.effort.clone(),
+            access: thread.access,
+            sandbox: project.isolated && remote.is_none(),
+            remote: remote.map(|(r, _)| r),
+        };
+        self.tool_calls.insert(thread_id.clone(), 0);
+        self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, since: now_secs(), model: thread.model.clone() });
+        self.started.insert(thread_id.clone(), Instant::now());
+        self.snapshots.insert(thread_id.clone(), polaris_core::git::snapshot(&project.path));
+        let id = thread_id.clone();
+        let stream = iced::stream::channel(64, async move |mut out: iced::futures::channel::mpsc::Sender<Msg>| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let forward = async {
+                while let Some(ev) = rx.recv().await {
+                    let _ = out.send(Msg::Agent(id.clone(), ev)).await;
+                }
+            };
+            future::join(provider::run_turn(req, tx), forward).await;
+        });
+        let (task, handle) = Task::run(stream, |m| m).abortable();
+        self.running.insert(thread_id, handle);
+        task
+    }
+
+    /// Opens a new chat in the same project with the old context dropped.
+    fn fresh_start(&mut self, mode: Fresh) -> Task<Msg> {
+        self.fresh_open = false;
+        let Some(old) = self.active_thread.as_deref().and_then(|id| self.thread(id)).cloned() else { return Task::none() };
+        let id = match self.store.add_thread(&old.project_id, old.provider) {
+            Ok(id) => id,
+            Err(e) => {
+                self.notice = Some(format!("{e:#}"));
+                return Task::none();
+            }
+        };
+        if let Some(t) = self.store.thread_mut(&id) {
+            t.model = old.model.clone();
+            t.effort = old.effort.clone();
+            t.access = old.access;
+            if mode == Fresh::Summary {
+                t.seed = Some(polaris_core::context::compact(&old));
+            }
+        }
+        self.persist();
+        self.page = Page::Chat;
+        self.active_thread = Some(id);
+        self.editor = text_editor::Content::new();
+        if mode == Fresh::Init {
+            self.editor = text_editor::Content::with_text(polaris_core::context::INIT_PROMPT);
+            return self.send();
+        }
+        Task::none()
+    }
+
+    /// Re-reads the CLI transcripts and prices them.
+    pub fn load_history(&mut self) -> Task<Msg> {
+        if std::mem::replace(&mut self.history_loading, true) {
+            return Task::none();
+        }
+        let projects = self.store.state.projects.iter().map(|p| (p.id.clone(), p.path.clone())).collect();
+        Task::perform(polaris_core::history::load(projects), Msg::HistoryLoaded)
+    }
+
+    /// What charts and totals count: the CLIs' history, or this app's own log
+    /// while that is still being read (or is empty).
+    pub fn records(&self) -> &[UsageRecord] {
+        match &self.history {
+            Some(h) if !h.records.is_empty() => &h.records,
+            _ => &self.store.state.usage_log,
+        }
+    }
+
+    /// Whether the look was ever changed (a "First steps" item).
+    pub fn look_changed(&self) -> bool {
+        self.settings().theme != "polaris" || self.settings().background.is_some()
+    }
+
+    pub fn persist(&mut self) {
+        let r = self.store.save();
+        self.report(r);
+    }
+
+    fn finish_turn(&mut self, thread_id: &str) {
+        self.task_turn_ended(thread_id);
+        self.running.remove(thread_id);
+        self.live.remove(thread_id);
+        self.tool_calls.remove(thread_id);
+        if let Some(start) = self.started.remove(thread_id) {
+            let secs = start.elapsed().as_secs();
+            if secs >= 1 {
+                if let Some(t) = self.store.thread_mut(thread_id) {
+                    t.messages.push(Message::Worked { secs });
+                    self.md.entry(thread_id.to_owned()).or_default().push(None);
+                }
+            }
+        }
+        self.persist();
+    }
+
+    /// Folds one agent event into the thread's messages and markdown cache.
+    fn apply_event(&mut self, thread_id: &str, ev: AgentEvent) {
+        match &ev {
+            AgentEvent::Model(m) => {
+                if let Some(l) = self.live.get_mut(thread_id) {
+                    l.model = Some(m.clone());
+                }
+                return;
+            }
+            AgentEvent::Cost { model, cost_usd, input_tokens, output_tokens } => {
+                if let Some((project_id, provider)) = self.thread(thread_id).map(|t| (t.project_id.clone(), t.provider)) {
+                    self.store.state.usage_log.push(UsageRecord {
+                        at: now_secs(),
+                        project_id,
+                        provider,
+                        model: model.clone(),
+                        cost_usd: *cost_usd,
+                        input_tokens: *input_tokens,
+                        output_tokens: *output_tokens,
+                    });
+                    self.persist();
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.track_live(thread_id, &ev);
+        self.markdown_for(thread_id);
+        let Some(t) = self.store.state.threads.iter_mut().find(|t| t.id == thread_id) else { return };
+        let cache = self.md.entry(thread_id.to_owned()).or_default();
+        while cache.len() < t.messages.len() {
+            cache.push(None);
+        }
+        t.updated_at = now_secs();
+        match ev {
+            AgentEvent::Session(id) => t.session_id = Some(id),
+            AgentEvent::Text(s) => match t.messages.last_mut() {
+                Some(Message::Assistant { text }) => {
+                    text.push_str(&s);
+                    if let Some(Some(c)) = cache.last_mut() {
+                        c.push_str(&s);
+                    }
+                }
+                _ => {
+                    t.messages.push(Message::Assistant { text: s.clone() });
+                    cache.push(Some(markdown::Content::parse(&s)));
+                }
+            },
+            AgentEvent::Thinking(s) => match t.messages.last_mut() {
+                Some(Message::Thinking { text }) => text.push_str(&s),
+                _ => {
+                    t.messages.push(Message::Thinking { text: s });
+                    cache.push(None);
+                }
+            },
+            AgentEvent::ToolUse { id, name, summary } => {
+                t.messages.push(Message::Tool { id, name, summary, output: None, is_error: false });
+                cache.push(None);
+            }
+            AgentEvent::ToolResult { id, output, is_error } => {
+                for m in t.messages.iter_mut().rev() {
+                    if let Message::Tool { id: tid, output: o, is_error: e, .. } = m {
+                        if *tid == id {
+                            *o = Some(output);
+                            *e = is_error;
+                            break;
+                        }
+                    }
+                }
+            }
+            AgentEvent::Error(text) => {
+                t.messages.push(Message::Error { text });
+                cache.push(None);
+            }
+            AgentEvent::Done => self.finish_turn(thread_id),
+            AgentEvent::Model(_) | AgentEvent::Cost { .. } => {}
+        }
+    }
+
+    /// Notes what a running turn is doing now (read by the Discord card).
+    fn track_live(&mut self, thread_id: &str, ev: &AgentEvent) {
+        let Some(l) = self.live.get_mut(thread_id) else { return };
+        match ev {
+            AgentEvent::ToolUse { name, .. } => {
+                *self.tool_calls.entry(thread_id.to_owned()).or_default() += 1;
+                *l = Live { thinking: false, tool: Some(name.clone()), since: now_secs(), model: l.model.clone() };
+            }
+            AgentEvent::Text(_) if l.tool.as_deref() != Some("Writing") => {
+                *l = Live { thinking: false, tool: Some("Writing".into()), since: now_secs(), model: l.model.clone() };
+            }
+            AgentEvent::Thinking(_) | AgentEvent::ToolResult { .. } if !l.thinking => {
+                *l = Live { thinking: true, tool: None, since: now_secs(), model: l.model.clone() };
+            }
+            _ => {}
+        }
+    }
+
+    /// The card Discord shows for the current state; sent on every tick (it dedups).
+    pub fn sync_presence(&self) {
+        use polaris_core::discord::{Snapshot, Status};
+        let st = self.settings();
+        if !st.discord {
+            self.presence.set(None);
+            return;
+        }
+        self.presence.set_client_id(&st.discord_client_id);
+        let live = self.live.iter().max_by_key(|(_, l)| l.since);
+        let focus = live.map(|(id, _)| id.clone()).or_else(|| (self.page == Page::Chat).then(|| self.active_thread.clone()).flatten());
+        let thread = focus.as_deref().and_then(|id| self.thread(id));
+        let project = thread.and_then(|t| self.project(&t.project_id));
+        let provider = thread.map(|t| t.provider).unwrap_or(self.provider);
+        // The running turn's model, else the thread's pick, else the model this agent last reported.
+        let chosen = live.and_then(|(_, l)| l.model.as_deref()).or_else(|| thread.and_then(|t| t.model.as_deref()));
+        let last_used = self.store.state.usage_log.iter().rev().find(|r| r.provider == provider).map(|r| r.model.as_str());
+        let model = catalog::model_name(provider, chosen.or(last_used));
+        let snap = Snapshot {
+            status: Some(match live {
+                Some((_, l)) if l.thinking => Status::Thinking,
+                Some(_) => Status::Working,
+                None => Status::Idle,
+            }),
+            model,
+            started: self.started_at,
+            github: if st.discord_show_project { project.and_then(|p| polaris_core::discord::github_url(&p.path)) } else { None },
+            show_project: st.discord_show_project,
+        };
+        self.presence.set(Some(polaris_core::discord::render(&snap)));
+    }
+}
+
+/// Reads the agent CLIs' transcripts off the UI thread.
+fn scan_sessions() -> Task<Msg> {
+    Task::perform(async { tokio::task::spawn_blocking(polaris_core::import::scan_sessions).await.unwrap_or_default() }, Msg::SessionsScanned)
+}
+
+/// First line of the prompt, shortened, as the thread title.
+fn provider_title(prompt: &str) -> String {
+    let line = prompt.lines().next().unwrap_or("New thread");
+    let mut s: String = line.chars().take(48).collect();
+    if line.chars().count() > 48 {
+        s.push('…');
+    }
+    s
+}
+
