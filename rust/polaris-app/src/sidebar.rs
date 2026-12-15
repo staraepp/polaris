@@ -92,7 +92,8 @@ impl App {
             .state
             .threads
             .iter()
-            .filter(|th| self.project(&th.project_id).is_some_and(|p| !p.hidden))
+            // Agents added to a thread show as its tabs, not as threads of their own.
+            .filter(|th| th.lead.is_none() && self.project(&th.project_id).is_some_and(|p| !p.hidden))
             .filter(|th| q.is_empty() || th.title.to_lowercase().contains(&q) || self.project(&th.project_id).is_some_and(|p| p.name.to_lowercase().contains(&q)))
             .collect();
         threads.sort_by_key(|th| std::cmp::Reverse(th.updated_at));
@@ -221,6 +222,29 @@ impl App {
         sidebar_frame(self, t, head.into(), column![search, body].spacing(10).into())
     }
 
+    /// The thread on screen, as the sidebar lists it (an added agent's lead).
+    pub fn active_lead(&self) -> Option<&str> {
+        self.active_thread.as_deref().map(|id| self.store.state.lead_of(id))
+    }
+
+    /// The agents of a thread as small marks, one per kind, with a count past one agent.
+    fn crew_glyphs<'a>(&'a self, t: Tokens, crew: &[&'a Thread]) -> El<'a> {
+        let mut kinds: Vec<ProviderKind> = vec![];
+        for a in crew {
+            if !kinds.contains(&a.provider) {
+                kinds.push(a.provider);
+            }
+        }
+        let mut r = iced::widget::Row::new().spacing(3).align_y(Alignment::Center);
+        if crew.len() > 1 {
+            r = r.push(text(format!("{}", crew.len())).size(t.s(10.0)).color(t.muted_foreground));
+        }
+        for k in kinds {
+            r = r.push(provider_glyph(t, k));
+        }
+        r.into()
+    }
+
     pub fn active_project_id(&self) -> Option<String> {
         self.active_thread
             .as_deref()
@@ -232,8 +256,9 @@ impl App {
     /// An inbox card: project and age (a Settle button under the pointer), title, branch and agent.
     fn thread_card<'a>(&'a self, t: Tokens, th: &'a Thread) -> El<'a> {
         let pname = self.project(&th.project_id).map(|p| p.name.as_str()).unwrap_or("?");
-        let active = self.page == Page::Chat && self.active_thread.as_deref() == Some(th.id.as_str());
-        let busy = self.running.contains_key(&th.id);
+        let active = self.page == Page::Chat && self.active_lead() == Some(th.id.as_str());
+        let crew = self.store.state.crew(&th.id);
+        let busy = crew.iter().any(|a| self.running.contains_key(&a.id));
         let hovered = self.hover_thread.as_deref() == Some(th.id.as_str());
         let branch = self.git.get(&th.project_id).and_then(|g| g.branch.clone()).unwrap_or_default();
         let corner: El<'a> = if hovered && !busy {
@@ -243,7 +268,8 @@ impl App {
                 .flat(Some(t.accent), t.primary_subtle, t.foreground, 6.0)
                 .into()
         } else if busy {
-            text("Working").size(t.s(11.0)).color(t.primary_text).into()
+            let n = crew.iter().filter(|a| self.running.contains_key(&a.id)).count();
+            text(if n > 1 { format!("{n} working") } else { "Working".into() }).size(t.s(11.0)).color(t.primary_text).into()
         } else {
             text(ago(th.updated_at)).size(t.s(11.0)).color(t.muted_foreground).into()
         };
@@ -256,7 +282,7 @@ impl App {
             .spacing(8)
             .align_y(Alignment::Center),
             text(ellipsize(&th.title, 34)).size(t.s(13.0)).color(t.foreground).wrapping(Wrapping::None),
-            row![text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None), provider_glyph(t, th.provider)].align_y(Alignment::Center),
+            row![text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None), self.crew_glyphs(t, &crew)].align_y(Alignment::Center),
         ]
         .spacing(5);
         let btn = button(card)
@@ -303,7 +329,7 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let active = self.page == Page::Chat && self.active_thread.as_deref() == Some(th.id.as_str());
+        let active = self.page == Page::Chat && self.active_lead() == Some(th.id.as_str());
         let btn = button(line).on_press(Msg::SelectThread(th.id.clone())).width(Length::Fill).padding([4, 10]).flat(active.then_some(t.accent), t.row_hover, t.foreground, 8.0);
         mouse_area(btn)
             .on_enter(Msg::Hover(th.id.clone()))

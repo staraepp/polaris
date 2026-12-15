@@ -324,7 +324,7 @@ impl App {
         let start_tile = tile(t, "Start", smooth(t, start, 14, false), ROW_LOW);
 
         // Threads: most recent first.
-        let mut recent: Vec<&Thread> = self.store.state.threads.iter().filter(|th| self.project(&th.project_id).is_some_and(|p| !p.hidden)).collect();
+        let mut recent: Vec<&Thread> = self.store.state.threads.iter().filter(|th| th.lead.is_none() && self.project(&th.project_id).is_some_and(|p| !p.hidden)).collect();
         recent.sort_by_key(|th| std::cmp::Reverse(th.updated_at));
         let mut list = Column::new().spacing(2);
         for th in recent.iter().take(8) {

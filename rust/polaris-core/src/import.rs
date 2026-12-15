@@ -477,7 +477,7 @@ fn has_table(db: &Connection, name: &str) -> bool {
 }
 
 fn thread(id: String, provider: ProviderKind, title: String, session_id: Option<String>, messages: Vec<Message>, updated_at: u64) -> Thread {
-    Thread { id, project_id: String::new(), provider, title, session_id, model: None, effort: None, access: Default::default(), messages, updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new() }
+    Thread { id, project_id: String::new(), provider, title, session_id, model: None, effort: None, access: Default::default(), messages, updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new(), lead: None }
 }
 
 fn message(role: &str, text: String) -> Option<Message> {

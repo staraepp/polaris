@@ -30,7 +30,7 @@ The screenshot above is an earlier home page, with real data from a running inst
 - **Models used** and **models by project**.
 - **Start, Threads and Activity**: jump into a new thread, pick up an old one, see the last 18 weeks as a heatmap.
 
-More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, a project panel with branch and changes, an import of your threads from the Electron Polaris, isolated projects, scheduled tasks, pull requests, SnapShots, your own themes and backgrounds, and your own font.
+More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, several agents in one thread as tabs, a project panel with branch, changed files, file search and context, an import of your threads from the Electron Polaris, isolated projects, scheduled tasks, pull requests, SnapShots, your own themes and backgrounds, and your own font.
 
 ## Downloads
 

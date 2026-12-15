@@ -51,7 +51,7 @@ impl App {
         all.extend(Section::ALL.map(|s| c("settings", format!("Settings: {}", s.label()), "Settings", Msg::GoSection(s))));
         let projects = self.store.state.projects.iter().filter(|p| !p.hidden);
         all.extend(projects.map(|p| c("square-pen", format!("New thread in {}", p.name), "Project", Msg::NewThread(p.id.clone()))));
-        let mut threads: Vec<_> = self.store.state.threads.iter().filter(|th| self.project(&th.project_id).is_some_and(|p| !p.hidden)).collect();
+        let mut threads: Vec<_> = self.store.state.threads.iter().filter(|th| th.lead.is_none() && self.project(&th.project_id).is_some_and(|p| !p.hidden)).collect();
         threads.sort_by_key(|th| std::cmp::Reverse(th.updated_at));
         all.extend(threads.into_iter().map(|th| c("message-square", th.title.clone(), "Thread", Msg::SelectThread(th.id.clone()))));
         let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();

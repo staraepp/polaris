@@ -146,12 +146,21 @@ pub struct Thread {
     /// What was typed in the composer and not sent yet.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub draft: String,
+    /// Set on an agent added to another thread: that thread's id. The thread then shows
+    /// this agent as one of its tabs, and lists (sidebar, palette, dashboard) leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<String>,
 }
 
 impl Thread {
     /// An empty thread.
     pub fn new(id: String, project_id: String, provider: ProviderKind, title: String, updated_at: u64) -> Thread {
-        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new() }
+        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new(), lead: None }
+    }
+
+    /// The reasoning level a turn runs with: the picked one, or the closest its model offers.
+    pub fn level(&self) -> &'static str {
+        crate::catalog::effective_level(self.provider, self.model.as_deref(), self.effort.as_deref())
     }
 
     /// New activity from the user brings the thread back to the inbox.
@@ -326,6 +335,20 @@ pub struct State {
     pub hosts: Vec<SshHost>,
     #[serde(default)]
     pub layout: Layout,
+}
+
+impl State {
+    /// The thread an agent belongs to: its lead's id, or its own when it leads.
+    pub fn lead_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.threads.iter().find(|t| t.id == id).and_then(|t| t.lead.as_deref()).unwrap_or(id)
+    }
+
+    /// Every agent of a thread, the lead first, then the others in the order they joined.
+    pub fn crew(&self, id: &str) -> Vec<&Thread> {
+        let lead = self.lead_of(id);
+        let first = self.threads.iter().filter(|t| t.id == lead);
+        first.chain(self.threads.iter().filter(|t| t.lead.as_deref() == Some(lead))).collect()
+    }
 }
 
 /// How the window was arranged when Polaris was last used, restored at the next start.

@@ -295,3 +295,46 @@ mod tests {
         assert!((w.r - 1.0).abs() < 0.01 && (w.g - 1.0).abs() < 0.01);
     }
 }
+
+/// A colour per agent of a thread, so their tabs and messages are easy to tell apart.
+/// The first is the theme's primary; the rest turn its hue by the golden angle, keeping
+/// its lightness and saturation, so every theme gets its own matching set.
+pub fn lane(t: Tokens, i: usize) -> Color {
+    if i == 0 {
+        return t.primary_text;
+    }
+    let (h, s, l) = to_hsl(t.primary_text);
+    crate::fx::hsl(h + i as f32 * 137.5, s.max(0.45), l.clamp(0.45, 0.7))
+}
+
+fn to_hsl(c: Color) -> (f32, f32, f32) {
+    let (max, min) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6);
+    let h = if max == c.r {
+        60.0 * ((c.g - c.b) / d).rem_euclid(6.0)
+    } else if max == c.g {
+        60.0 * ((c.b - c.r) / d + 2.0)
+    } else {
+        60.0 * ((c.r - c.g) / d + 4.0)
+    };
+    (h, s, l)
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+
+    #[test]
+    fn hsl_round_trips() {
+        for c in [Color::from_rgb(0.2, 0.7, 0.4), Color::from_rgb(0.9, 0.3, 0.1), Color::from_rgb(0.3, 0.3, 0.8)] {
+            let (h, s, l) = to_hsl(c);
+            let back = crate::fx::hsl(h, s, l);
+            assert!((back.r - c.r).abs() < 0.01 && (back.g - c.g).abs() < 0.01 && (back.b - c.b).abs() < 0.01, "{c:?} → {back:?}");
+        }
+    }
+}
