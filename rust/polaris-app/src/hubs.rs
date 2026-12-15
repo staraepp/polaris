@@ -41,7 +41,7 @@ impl App {
         let body = column![
             tool_card(t, "book-open", "Skills", "Browse the SKILL.md files Claude Code, Codex and OpenCode can use.", Some(Msg::GoSkills)),
             tool_card(t, "archive", "Import", "Projects and threads from other Polaris instances, T3 Code and OpenCode.", Some(Msg::GoImport)),
-            tool_card(t, "gauge", "Usage", "Claude, Antigravity and OpenCode limits and use.", Some(Msg::GoUsage)),
+            tool_card(t, "gauge", "Usage", "Claude, Codex, Antigravity and OpenCode limits and use.", Some(Msg::GoUsage)),
             tool_card(t, "git-pull-request", "Pull requests", "Read, review and merge your projects' GitHub pull requests.", Some(Msg::GoPulls)),
         ]
         .spacing(10);

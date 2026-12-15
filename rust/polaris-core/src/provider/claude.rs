@@ -136,6 +136,9 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         Some("result") if v["is_error"].as_bool() != Some(true) => {
             if let Some(models) = v["modelUsage"].as_object().filter(|m| !m.is_empty()) {
+                if let Some(window) = models.values().filter_map(|u| u["contextWindow"].as_u64()).max() {
+                    out.push(AgentEvent::Context { used: None, window: Some(window) });
+                }
                 for (model, u) in models {
                     out.push(AgentEvent::Cost {
                         model: model.clone(),
@@ -164,6 +167,12 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             }
         }
         Some("assistant") => {
+            // How full the context is after this message. Subagents have their own context: skip them.
+            let u = &v["message"]["usage"];
+            if v["parent_tool_use_id"].is_null() && u.is_object() {
+                let used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].iter().map(|k| u[*k].as_u64().unwrap_or(0)).sum();
+                out.push(AgentEvent::Context { used: Some(used), window: None });
+            }
             for block in v["message"]["content"].as_array().into_iter().flatten() {
                 if block["type"] == "tool_use" {
                     out.push(AgentEvent::ToolUse {
@@ -234,6 +243,16 @@ mod tests {
             parse_line(res),
             vec![AgentEvent::Cost { model: "claude-opus-5-5".into(), cost_usd: 0.5, input_tokens: 10, output_tokens: 20 }]
         );
+    }
+
+    #[test]
+    fn reads_context_use() {
+        let msg = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[],"usage":{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":20}}}"#;
+        assert_eq!(parse_line(msg), vec![AgentEvent::Context { used: Some(1125), window: None }]);
+        let sub = r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[],"usage":{"input_tokens":5}}}"#;
+        assert_eq!(parse_line(sub), vec![]);
+        let res = r#"{"type":"result","is_error":false,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"costUSD":0.1,"contextWindow":200000}}}"#;
+        assert_eq!(parse_line(res)[0], AgentEvent::Context { used: None, window: Some(200000) });
     }
 
     #[test]

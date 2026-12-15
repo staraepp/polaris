@@ -182,7 +182,12 @@ async fn forward(from: impl AsyncRead + Unpin, to: UnboundedSender<String>) {
     }
 }
 
-async fn stream(mut c: Command, lines: &UnboundedSender<String>) -> Result<()> {
+async fn stream(c: Command, lines: &UnboundedSender<String>) -> Result<()> {
+    stream_for(c, lines, LIMIT).await
+}
+
+/// Runs `c`, sending each output line, and stops it and what it started after `limit`.
+pub(crate) async fn stream_for(mut c: Command, lines: &UnboundedSender<String>, limit: Duration) -> Result<()> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     c.process_group(0);
@@ -205,7 +210,7 @@ async fn stream(mut c: Command, lines: &UnboundedSender<String>) -> Result<()> {
         );
         status
     };
-    match tokio::time::timeout(LIMIT, run).await {
+    match tokio::time::timeout(limit, run).await {
         Ok(status) => {
             let status = status?;
             if !status.success() {
@@ -218,7 +223,7 @@ async fn stream(mut c: Command, lines: &UnboundedSender<String>) -> Result<()> {
             if let Some(id) = group {
                 stop_tree(id).await;
             }
-            bail!("Stopped after ten minutes without finishing.");
+            bail!("Stopped after {} minutes without finishing.", limit.as_secs() / 60);
         }
     }
 }

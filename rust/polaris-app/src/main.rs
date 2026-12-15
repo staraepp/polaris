@@ -10,6 +10,7 @@ mod app;
 mod beam;
 mod orbs;
 mod pages;
+mod panel;
 mod palette;
 mod palettes;
 mod bot;
@@ -30,6 +31,7 @@ mod snapshots;
 mod tasks;
 mod theme;
 mod uifont;
+mod update_view;
 mod usage_view;
 mod view;
 

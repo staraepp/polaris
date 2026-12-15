@@ -156,9 +156,9 @@ impl App {
                 ..Default::default()
             });
         stack![
-            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.5), Color::TRANSPARENT, 0.0)))
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
                 .on_press(Msg::CloseAdd),
-            container(crate::anim::reveal(card, t.card, 16.0)).center(Length::Fill)
+            container(crate::anim::reveal(card, t.card, 16.0).pop()).center(Length::Fill)
         ]
         .into()
     }

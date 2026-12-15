@@ -15,6 +15,25 @@ use std::path::PathBuf;
 use std::time::Instant;
 use polaris_core::git::GitInfo;
 
+/// The backdrop of an open dialog.
+#[derive(Default)]
+pub enum Frost {
+    #[default]
+    None,
+    /// The window is being captured; the dialog waits one frame so it is not in the picture.
+    Capturing,
+    Open { since: Instant, picture: Option<(iced::widget::image::Handle, Instant)> },
+}
+
+/// A quarter-size, blurred copy of the window for behind a dialog.
+pub fn frost_picture(w: u32, h: u32, rgba: Vec<u8>) -> Option<iced::widget::image::Handle> {
+    let full = ::image::RgbaImage::from_raw(w, h, rgba)?;
+    let (sw, sh) = ((w / 4).max(1), (h / 4).max(1));
+    let small = ::image::imageops::resize(&full, sw, sh, ::image::imageops::FilterType::Triangle);
+    let blurred = ::image::imageops::fast_blur(&small, 6.0);
+    Some(iced::widget::image::Handle::from_rgba(sw, sh, blurred.into_raw()))
+}
+
 /// Widget id of the composer's editor (typing anywhere in a chat lands there).
 pub const COMPOSER_ID: &str = "composer";
 
@@ -37,12 +56,15 @@ pub struct Live {
 pub const DEFAULT_FONT_LABEL: &str = "System default";
 
 pub fn run() -> iced::Result {
+    // The window opens at the size it had last time (screenshots keep the fixed size).
+    let saved = if std::env::var_os("POLARIS_SHOT").is_some() { None } else { Store::open_default().ok().and_then(|s| s.state.layout.window) };
+    let (w, h) = saved.filter(|(w, h)| *w >= 480.0 && *h >= 360.0).unwrap_or((1280.0, 820.0));
     iced::application(App::new, App::update, App::view)
         .title("Polaris Rust")
         .theme(|app: &App| app.tokens().iced_theme())
         .subscription(App::subscription)
         .window(iced::window::Settings {
-            size: iced::Size::new(1280.0, 820.0),
+            size: iced::Size::new(w, h),
             decorations: false,
             transparent: true,
             icon: crate::desktop_entry::window_icon(),
@@ -79,11 +101,12 @@ pub enum Section {
     Storage,
     Connections,
     Archive,
+    Updates,
 }
 
 impl Section {
     /// Same order and labels as the web app's settings sidebar.
-    pub const ALL: [Section; 12] = [
+    pub const ALL: [Section; 13] = [
         Section::Project,
         Section::General,
         Section::Appearance,
@@ -96,6 +119,7 @@ impl Section {
         Section::Storage,
         Section::Connections,
         Section::Archive,
+        Section::Updates,
     ];
 
     pub fn label(self) -> &'static str {
@@ -112,6 +136,7 @@ impl Section {
             Section::Storage => "Storage",
             Section::Connections => "Connections",
             Section::Archive => "Archive",
+            Section::Updates => "Updates",
         }
     }
 }
@@ -157,6 +182,8 @@ pub enum Flag {
     UsageAlways,
     Discord,
     DiscordProject,
+    DiscordNames,
+    TeamBriefing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,6 +228,10 @@ pub struct ProjectMenu {
 pub enum Msg {
     SelectThread(String),
     NewThread(String),
+    /// A new thread in the "Computer" project (your home folder).
+    NewComputerThread,
+    /// Moves the open, still empty thread to the Computer (`true`) or back to its project.
+    ComputerThread(bool),
     PathInput(String),
     AddProject,
     ToggleHiddenSection,
@@ -217,6 +248,11 @@ pub enum Msg {
     SetHidden(String, bool),
     DeleteProject(String),
     CopyPath(String),
+    /// The window captured for a dialog's blurred backdrop, and the blurred result.
+    FrostShot(iced::window::Screenshot),
+    Frosted(Option<iced::widget::image::Handle>),
+    /// Hides the toast with this number.
+    ToastDone(u64),
     /// Copy a reply or a code block to the clipboard.
     CopyText(String),
     OpenFolder(String),
@@ -245,8 +281,11 @@ pub enum Msg {
     Pr(crate::pulls_view::PrMsg),
     Look(crate::looks::LookMsg),
     Setup(crate::providers_view::SetupMsg),
+    Update(crate::update_view::UpdMsg),
     Conn(crate::connections::ConnMsg),
     Snap(crate::snapshots::SnapMsg),
+    /// The project panel on the right (files, git, context, activity).
+    Panel(crate::panel::PanelMsg),
     GoPulls,
     Palette(crate::palette::PaletteMsg),
     /// Swallows clicks on a card so they do not close its backdrop.
@@ -315,6 +354,9 @@ pub enum Msg {
     ImportPicked(Option<PathBuf>),
     AntigravityLoaded(Result<Vec<polaris_core::usage::Window>, String>),
     OpenCodeLoaded(Result<polaris_core::quota::OpenCode, String>),
+    CodexLimitsLoaded(Result<Vec<polaris_core::usage::Window>, String>),
+    /// The usage limit cut a turn short: ask the agent to go on.
+    ContinueAfterLimit,
     Imported(Result<polaris_core::import::Report, String>),
     SetDefaultProvider(ProviderKind),
     TogglePathInput,
@@ -425,6 +467,12 @@ pub struct App {
     pub editor: text_editor::Content,
     /// Files waiting to go with the next prompt.
     pub attachments: Vec<polaris_core::attachment::Attachment>,
+    /// Attachments picked in other threads and not sent yet (kept until the app closes).
+    attachments_of: HashMap<String, Vec<polaris_core::attachment::Attachment>>,
+    /// A draft or the layout changed since the state was last saved (saved on the next tick).
+    save_soon: bool,
+    /// Empty threads turned into computer threads, and the project each came from.
+    pub computer_from: HashMap<String, String>,
     pub drop_hover: bool,
     pub menu: Option<ProjectMenu>,
     pub thread_menu: Option<ThreadMenu>,
@@ -444,6 +492,7 @@ pub struct App {
     pub model_query: String,
     pub rail: Rail,
     pub expanded: HashSet<(String, usize)>,
+    pub panel: crate::panel::Panel,
     last_save: Instant,
     pub limits: HashMap<String, usize>,
     pub diff: Option<String>,
@@ -458,6 +507,10 @@ pub struct App {
     pub providers: ProviderInfo,
     /// The text last copied with a Copy button (that button shows "Copied").
     pub copied: Option<String>,
+    /// A short message at the bottom of the window, and its number (so an older timer does not hide a newer one).
+    pub toast: Option<(String, u64)>,
+    /// The blurred window behind an open dialog.
+    pub frost: Frost,
     pub bwrap: bool,
     started: HashMap<String, Instant>,
     pub notice: Option<String>,
@@ -474,6 +527,8 @@ pub struct App {
     /// Antigravity's limits and OpenCode's statistics (`quota.rs`).
     pub antigravity: Option<Result<Vec<polaris_core::usage::Window>, String>>,
     pub opencode: Option<Result<polaris_core::quota::OpenCode, String>>,
+    /// Codex's limits from `codex app-server` (`quota::codex`).
+    pub codex_limits: Option<Result<Vec<polaris_core::usage::Window>, String>>,
     pub quota_pending: u8,
     quota_at: u64,
     /// What the agent CLIs recorded on this computer (`None` until first read).
@@ -482,6 +537,7 @@ pub struct App {
     pub prs: crate::pulls_view::Pulls,
     pub looks: crate::looks::Looks,
     pub setup: crate::providers_view::Setup,
+    pub updater: crate::update_view::Updater,
     pub conn: crate::connections::Connections,
     pub palette: Option<crate::palette::Palette>,
     pub history: Option<polaris_core::history::History>,
@@ -506,6 +562,8 @@ pub struct App {
     pub live: HashMap<String, Live>,
     /// Tool calls so far in each running turn (a long, busy turn glows gold).
     pub tool_calls: HashMap<String, usize>,
+    /// Running turns that shared their project folder with another running agent.
+    pub shared_turns: HashSet<String>,
     pub presence: polaris_core::discord::Presence,
     pub started_at: u64,
     ticks: u64,
@@ -546,11 +604,16 @@ impl App {
             show_hidden: false,
             editor: text_editor::Content::new(),
             attachments: vec![],
+            attachments_of: HashMap::new(),
+            save_soon: false,
+            computer_from: HashMap::new(),
             drop_hover: false,
             menu: None,
             thread_menu: None,
             draft: None,
             prs: Default::default(),
+            panel: Default::default(),
+            updater: Default::default(),
             looks: Default::default(),
             setup: Default::default(),
             conn: Default::default(),
@@ -578,6 +641,8 @@ impl App {
             model_query: String::new(),
             rail: Rail::Claude,
             copied: None,
+            toast: None,
+            frost: Frost::None,
             expanded: HashSet::new(),
             last_save: Instant::now(),
             limits: HashMap::new(),
@@ -602,6 +667,7 @@ impl App {
             usage_loading: false,
             antigravity: None,
             opencode: None,
+            codex_limits: None,
             quota_pending: 0,
             quota_at: 0,
             sources: vec![],
@@ -610,11 +676,14 @@ impl App {
             font_families: vec![],
             live: HashMap::new(),
             tool_calls: HashMap::new(),
+            shared_turns: HashSet::new(),
             presence: polaris_core::discord::Presence::start(&client_id),
             started_at: now_secs(),
             ticks: 0,
         };
         crate::uifont::set(ui_family(app.settings()).as_deref());
+        let layout = app.store.state.layout.clone();
+        app.restore_layout(&layout);
         // `polaris /path/to/repo` opens that folder as a project.
         if let Some(arg) = std::env::args().nth(1) {
             if let Ok(id) = app.store.add_project(&PathBuf::from(arg)) {
@@ -701,7 +770,7 @@ impl App {
                 .max_by_key(|t| t.updated_at)
                 .map(|t| t.id.clone());
         }
-        let all_git = app.git_all();
+        let all_git = Task::batch([app.git_all(), app.refresh_git()]);
         let first_run = app.store.state.projects.is_empty() && polaris_core::import::default_db().exists();
         let import = if first_run {
             let found = polaris_core::import::discover().into_iter().filter(|s| s.path == polaris_core::import::default_db()).collect();
@@ -716,14 +785,41 @@ impl App {
         let open = app.load_pulls(Default::default(), Default::default());
         let signed = if app.page == Page::Settings(Section::Providers) { app.setup_update(crate::providers_view::SetupMsg::Check) } else { Task::none() };
         let usage = Task::batch([app.fetch_usage(), app.fetch_quota(false), app.load_history(), open, signed, app.load_backdrop()]);
+        if let Some(t) = app.active_thread.as_deref().and_then(|id| app.thread(id)) {
+            app.editor = text_editor::Content::with_text(&t.draft);
+        }
         app.sync_presence();
         let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
     }
 
-    /// The smallest percent left across the limits Claude reports (`None` until usage is read).
+    /// The smallest percent left for the open thread's model (`None` while unknown or without limits).
     pub fn usage_left(&self) -> Option<f32> {
-        self.usage.as_ref()?.windows.iter().map(|w| 100.0 - w.used).reduce(f32::min)
+        let t = self.thread(self.active_thread.as_deref()?)?;
+        self.usage_left_for(t.provider, t.model.as_deref())
+    }
+
+    pub fn usage_left_for(&self, p: ProviderKind, model: Option<&str>) -> Option<f32> {
+        self.limits_for(p, model).iter().map(|w| 100.0 - w.used).reduce(f32::min)
+    }
+
+    /// The limits a model runs into: Claude's session and weekly (and the Opus or Sonnet weekly only
+    /// for that model), Codex's, and OpenCode Go's for Go models. OpenCode's free models have none.
+    pub fn limits_for(&self, p: ProviderKind, model: Option<&str>) -> Vec<&polaris_core::usage::Window> {
+        let model = model.unwrap_or(catalog::default_model(p).id).to_ascii_lowercase();
+        match p {
+            ProviderKind::Claude => self.usage.iter().flat_map(|u| &u.windows).filter(|w| limit_applies(&w.label, &model)).collect(),
+            ProviderKind::Codex => self.codex_limits.iter().flatten().flatten().collect(),
+            ProviderKind::OpenCode if model.starts_with("opencode-go/") => self.opencode.iter().flatten().flat_map(|o| &o.go).collect(),
+            ProviderKind::OpenCode => vec![],
+        }
+    }
+
+    /// The open thread ran out of usage: its limit is at 0 %, or its last turn ended on a limit error.
+    pub fn out_of_usage(&self) -> bool {
+        let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) else { return false };
+        let hit = matches!(t.messages.last(), Some(Message::Error { text }) if is_limit_error(text));
+        hit || self.usage_left_for(t.provider, t.model.as_deref()).is_some_and(|l| l <= 0.0)
     }
 
     pub fn fetch_usage(&mut self) -> Task<Msg> {
@@ -739,11 +835,12 @@ impl App {
         if self.quota_pending > 0 || (!force && now_secs().saturating_sub(self.quota_at) < 60) {
             return Task::none();
         }
-        self.quota_pending = 2;
+        self.quota_pending = 3;
         self.quota_at = now_secs();
         Task::batch([
             Task::perform(async { polaris_core::quota::antigravity().await.map_err(|e| format!("{e:#}")) }, Msg::AntigravityLoaded),
             Task::perform(async { polaris_core::quota::opencode().await.map_err(|e| format!("{e:#}")) }, Msg::OpenCodeLoaded),
+            Task::perform(async { polaris_core::quota::codex().await.map_err(|e| format!("{e:#}")) }, Msg::CodexLimitsLoaded),
         ])
     }
 
@@ -756,6 +853,13 @@ impl App {
                 move |g| Msg::GitLoaded(id.clone(), g),
             )
         }))
+    }
+
+    /// Shows a short message at the bottom of the window for a moment.
+    pub fn show_toast(&mut self, text: String) -> Task<Msg> {
+        let n = self.toast.as_ref().map_or(1, |(_, id)| id + 1);
+        self.toast = Some((text, n));
+        Task::perform(tokio::time::sleep(std::time::Duration::from_millis(1800)), move |_| Msg::ToastDone(n))
     }
 
     pub fn settings(&self) -> &Settings {
@@ -781,10 +885,13 @@ impl App {
         let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) else { return Task::none() };
         let Some(p) = self.project(&t.project_id) else { return Task::none() };
         let (id, dir) = (p.id.clone(), p.path.clone());
-        Task::perform(
-            async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
-            move |g| Msg::GitLoaded(id.clone(), g),
-        )
+        Task::batch([
+            Task::perform(
+                async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
+                move |g| Msg::GitLoaded(id.clone(), g),
+            ),
+            self.panel_load(p),
+        ])
     }
 
     pub fn tokens(&self) -> Tokens {
@@ -879,9 +986,150 @@ impl App {
         self.md.insert(thread_id.to_owned(), cache);
     }
 
+    /// A dialog (new chat, add project, diff, palette) is open.
+    pub fn modal_open(&self) -> bool {
+        self.fresh_open || self.add.is_some() || self.diff.is_some() || self.palette.is_some()
+    }
+
+    /// Every message goes through here: when a dialog opens, the window is
+    /// captured first (the dialog hidden for that frame) and blurred behind it.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        let was = self.modal_open();
+        let (thread_before, text_before) = (self.active_thread.clone(), self.editor.text());
+        let task = self.update_inner(msg);
+        self.swap_draft(thread_before, text_before);
+        self.keep_layout();
+        match (was, self.modal_open()) {
+            (false, true) => {
+                self.frost = Frost::Capturing;
+                let shot = iced::window::latest().and_then(iced::window::screenshot).map(Msg::FrostShot);
+                // A window that cannot be captured (minimised, say) still opens the dialog.
+                let fallback = Task::perform(tokio::time::sleep(std::time::Duration::from_millis(250)), |_| Msg::Frosted(None));
+                Task::batch([task, shot, fallback])
+            }
+            (true, false) => {
+                self.frost = Frost::None;
+                task
+            }
+            _ => task,
+        }
+    }
+
+    /// The arrangement as it is now, in the form the state file keeps.
+    fn layout(&self) -> Layout {
+        use crate::pages::{ImportTab, UsageTab};
+        let mut panel_closed: Vec<String> = crate::panel::Section::ALL.iter().filter(|s| self.panel.closed.contains(s)).map(|s| s.key().to_owned()).collect();
+        panel_closed.sort();
+        let mut open_dirs: Vec<PathBuf> = self.panel.open_dirs.iter().cloned().collect();
+        open_dirs.sort();
+        Layout {
+            window: (self.window.width > 0.0 && self.window.height > 0.0).then_some((self.window.width, self.window.height)),
+            panel_closed,
+            open_dirs,
+            show_settled: self.show_settled,
+            show_snoozed: self.show_snoozed,
+            usage_tab: match self.usage_tab {
+                UsageTab::Cost => "cost",
+                UsageTab::Tokens => "tokens",
+                UsageTab::Limits => "limits",
+            }
+            .into(),
+            usage_days: self.usage_days,
+            import_tab: match self.import_tab {
+                ImportTab::Sessions => "sessions",
+                ImportTab::Apps => "apps",
+            }
+            .into(),
+        }
+    }
+
+    /// Puts a saved arrangement back (at startup).
+    fn restore_layout(&mut self, l: &Layout) {
+        use crate::pages::{ImportTab, UsageTab};
+        self.panel.closed = crate::panel::Section::ALL.into_iter().filter(|s| l.panel_closed.iter().any(|k| k == s.key())).collect();
+        self.panel.open_dirs = l.open_dirs.iter().filter(|d| d.is_dir()).cloned().collect();
+        self.show_settled |= l.show_settled;
+        self.show_snoozed |= l.show_snoozed;
+        match l.usage_tab.as_str() {
+            "cost" => self.usage_tab = UsageTab::Cost,
+            "tokens" => self.usage_tab = UsageTab::Tokens,
+            "limits" => self.usage_tab = UsageTab::Limits,
+            _ => {}
+        }
+        if l.usage_days > 0 {
+            self.usage_days = l.usage_days;
+        }
+        match l.import_tab.as_str() {
+            "sessions" => self.import_tab = ImportTab::Sessions,
+            "apps" => self.import_tab = ImportTab::Apps,
+            _ => {}
+        }
+        if let Some((w, h)) = l.window {
+            self.window = iced::Size::new(w, h);
+        }
+    }
+
+    /// Notes a changed arrangement; it is written with the next save.
+    fn keep_layout(&mut self) {
+        let now = self.layout();
+        if now != self.store.state.layout {
+            self.store.state.layout = now;
+            self.save_soon = true;
+        }
+    }
+
+    /// Each thread keeps its own unsent text and attachments: leaving a thread stores them with it,
+    /// opening one brings its own back. A message that both switched threads and filled the
+    /// composer (a pull request review, a fresh chat) keeps what it filled in.
+    fn swap_draft(&mut self, before: Option<String>, text_before: String) {
+        let text_now = self.editor.text();
+        if self.active_thread == before {
+            if text_now != text_before
+                && let Some(t) = before.as_deref().and_then(|id| self.store.thread_mut(id))
+            {
+                t.draft = draft_of(&text_now);
+                self.save_soon = true;
+            }
+            return;
+        }
+        let filled = text_now != text_before;
+        if let Some(old) = before {
+            if let Some(t) = self.store.thread_mut(&old) {
+                t.draft = draft_of(&text_before);
+            }
+            let held = std::mem::take(&mut self.attachments);
+            if !held.is_empty() {
+                self.attachments_of.insert(old, held);
+            }
+        }
+        if let Some(new) = self.active_thread.clone() {
+            self.attachments = self.attachments_of.remove(&new).unwrap_or_default();
+            if !filled {
+                let draft = self.thread(&new).map(|t| t.draft.clone()).unwrap_or_default();
+                self.editor = text_editor::Content::with_text(&draft);
+            } else if let Some(t) = self.store.thread_mut(&new) {
+                t.draft = draft_of(&text_now);
+            }
+        }
+        self.save_soon = true;
+    }
+
+    fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::FrostShot(shot) => {
+                if matches!(self.frost, Frost::Capturing) {
+                    self.frost = Frost::Open { since: Instant::now(), picture: None };
+                    let (w, h, rgba) = (shot.size.width, shot.size.height, shot.rgba.to_vec());
+                    return Task::perform(async move { tokio::task::spawn_blocking(move || frost_picture(w, h, rgba)).await.ok().flatten() }, Msg::Frosted);
+                }
+            }
+            Msg::Frosted(picture) => match &mut self.frost {
+                Frost::Capturing => self.frost = Frost::Open { since: Instant::now(), picture: None },
+                Frost::Open { picture: slot @ None, .. } => *slot = picture.map(|p| (p, Instant::now())),
+                _ => {}
+            },
             Msg::SelectThread(id) => {
+                (self.panel.note, self.panel.picking) = (None, false);
                 self.markdown_for(&id);
                 self.active_thread = Some(id);
                 self.menu = None;
@@ -926,6 +1174,14 @@ impl App {
             Msg::OpenCodeLoaded(r) => {
                 self.quota_pending = self.quota_pending.saturating_sub(1);
                 self.opencode = Some(r);
+            }
+            Msg::CodexLimitsLoaded(r) => {
+                self.quota_pending = self.quota_pending.saturating_sub(1);
+                self.codex_limits = Some(r);
+            }
+            Msg::ContinueAfterLimit => {
+                let Some(id) = self.active_thread.clone() else { return Task::none() };
+                return self.start_turn(id, CONTINUE_PROMPT.to_owned(), vec![]);
             }
             Msg::Imported(r) => {
                 self.importing = false;
@@ -1001,7 +1257,14 @@ impl App {
             Msg::DragWindow => return iced::window::latest().and_then(iced::window::drag),
             Msg::Minimize => return iced::window::latest().and_then(|id| iced::window::minimize(id, true)),
             Msg::ToggleMaximize => return iced::window::latest().and_then(iced::window::toggle_maximize),
-            Msg::CloseWindow => return iced::window::latest().and_then(iced::window::close),
+            Msg::CloseWindow => {
+                // The draft typed last is saved on the way out.
+                if let Some(t) = self.active_thread.clone().and_then(|id| self.store.thread_mut(&id)) {
+                    t.draft = draft_of(&self.editor.text());
+                }
+                self.persist();
+                return iced::window::latest().and_then(iced::window::close);
+            }
             Msg::ResizeEdge(dir) => return iced::window::latest().and_then(move |id| iced::window::drag_resize(id, dir)),
             Msg::ToggleWork(id, idx) => {
                 let key = (id, idx);
@@ -1022,6 +1285,16 @@ impl App {
                 );
             }
             Msg::TurnChanges(id, files) => {
+                // With other agents in the folder at the same time, keep the files this turn's own tool calls touched.
+                let shared = self.shared_turns.remove(&id);
+                let files = match self.thread(&id) {
+                    Some(t) => {
+                        let turn = t.messages.iter().rposition(|m| matches!(m, Message::User { .. })).map_or(&t.messages[..], |i| &t.messages[i..]);
+                        let summaries: Vec<&str> = turn.iter().filter_map(|m| if let Message::Tool { summary, .. } = m { Some(summary.as_str()) } else { None }).collect();
+                        polaris_core::team::own_changes(files, &summaries, shared)
+                    }
+                    None => files,
+                };
                 if !files.is_empty() {
                     if let Some(t) = self.store.thread_mut(&id) {
                         t.messages.push(Message::Changes { files });
@@ -1250,7 +1523,9 @@ impl App {
                     Flag::IsolateNew => s.isolate_new_projects = !s.isolate_new_projects,
                     Flag::SidebarArtwork => s.sidebar_artwork = !s.sidebar_artwork,
                     Flag::Discord => s.discord = !s.discord,
+                    Flag::TeamBriefing => s.team_briefing = !s.team_briefing,
                     Flag::DiscordProject => s.discord_show_project = !s.discord_show_project,
+                    Flag::DiscordNames => s.discord_show_names = !s.discord_show_names,
                 }
                 self.persist();
                 self.sync_presence();
@@ -1268,6 +1543,38 @@ impl App {
                 match self.store.add_thread(&project_id, self.provider) {
                     Ok(id) => self.active_thread = Some(id),
                     Err(e) => self.notice = Some(format!("{e:#}")),
+                }
+            }
+            Msg::NewComputerThread => {
+                self.menu = None;
+                self.page = Page::Chat;
+                match self.store.computer_project().and_then(|p| self.store.add_thread(&p, self.provider)) {
+                    Ok(id) => self.active_thread = Some(id),
+                    Err(e) => self.notice = Some(format!("{e:#}")),
+                }
+            }
+            Msg::ComputerThread(on) => {
+                let Some(id) = self.active_thread.clone() else { return Task::none() };
+                if self.thread(&id).is_none_or(|t| !t.messages.is_empty()) {
+                    return Task::none();
+                }
+                let target = if on {
+                    match self.store.computer_project() {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            self.notice = Some(format!("{e:#}"));
+                            None
+                        }
+                    }
+                } else {
+                    self.computer_from.remove(&id)
+                };
+                if let Some(target) = target {
+                    let from = self.store.thread_mut(&id).map(|t| std::mem::replace(&mut t.project_id, target));
+                    if let (true, Some(from)) = (on, from) {
+                        self.computer_from.insert(id, from);
+                    }
+                    self.persist();
                 }
             }
             Msg::PathInput(s) => self.path_input = s,
@@ -1347,19 +1654,27 @@ impl App {
             }
             Msg::CopyText(s) => {
                 self.copied = Some(s.clone());
-                return iced::clipboard::write(s);
+                let shown = crate::view::clip_chars(s.lines().next().unwrap_or(""), 48);
+                return Task::batch([iced::clipboard::write(s), self.show_toast(format!("Copied {shown}"))]);
+            }
+            Msg::ToastDone(n) => {
+                if self.toast.as_ref().is_some_and(|(_, id)| *id == n) {
+                    self.toast = None;
+                }
             }
             Msg::CopyPath(id) => {
                 self.menu = None;
                 if let Some(p) = self.project(&id) {
-                    return iced::clipboard::write(self.location(p));
+                    let path = self.location(p);
+                    self.panel.note = Some((format!("Copied {path}"), false));
+                    return iced::clipboard::write(path);
                 }
             }
             Msg::OpenFolder(id) => {
                 self.menu = None;
                 match self.project(&id) {
                     Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
-                    Some(p) => polaris_core::platform::open_path(&p.path),
+                    Some(p) => return self.open_in_system(p.path.clone()),
                     None => {}
                 }
             }
@@ -1436,8 +1751,10 @@ impl App {
             Msg::Pr(msg) => return self.pr_update(msg),
             Msg::Look(msg) => return self.look_update(msg),
             Msg::Setup(msg) => return self.setup_update(msg),
+            Msg::Update(msg) => return self.update_update(msg),
             Msg::Conn(msg) => return self.conn_update(msg),
             Msg::Snap(msg) => return self.snap_update(msg),
+            Msg::Panel(msg) => return self.panel_update(msg),
             Msg::GoPulls => return self.open_pulls_page(),
             Msg::Palette(msg) => return self.palette_update(msg),
             Msg::Nothing => {}
@@ -1623,6 +1940,9 @@ impl App {
             Msg::FamiliesLoaded(f) => self.font_families = f,
             Msg::Tick => {
                 self.ticks += 1;
+                if std::mem::take(&mut self.save_soon) {
+                    self.persist();
+                }
                 if self.ticks % 12 == 0 {
                     self.hour = local_hour();
                 }
@@ -1632,7 +1952,7 @@ impl App {
                 let tasks = if self.ticks % 3 == 0 { self.run_due_tasks() } else { Task::none() };
                 // The composer glow and usage button need fresh limits without opening the popup.
                 if self.ticks % 60 == 0 {
-                    return Task::batch([tasks, signing_in, self.fetch_usage(), self.load_history()]);
+                    return Task::batch([tasks, signing_in, self.fetch_usage(), self.fetch_quota(false), self.load_history()]);
                 }
                 return Task::batch([tasks, signing_in]);
             }
@@ -1740,12 +2060,21 @@ impl App {
         };
 
         self.markdown_for(&thread_id);
+        // Other agents in this folder: a briefing goes ahead of the prompt so they keep out of each other's way.
+        let briefing = if self.settings().team_briefing { polaris_core::team::briefing(&self.teammates(&thread)) } else { None };
+        for other in self.running_in(&project.id) {
+            self.shared_turns.insert(other);
+            self.shared_turns.insert(thread_id.clone());
+        }
         // Compressed context from the chat this one replaced goes ahead of the first prompt, once.
         let seed = self.store.thread_mut(&thread_id).and_then(|t| t.seed.take());
-        let sent = match &seed {
+        let mut sent = match &seed {
             Some(s) => format!("{s}\n---\n{prompt}"),
             None => prompt.clone(),
         };
+        if let Some(b) = briefing {
+            sent = format!("{b}---\n{sent}");
+        }
         if let Some(t) = self.store.thread_mut(&thread_id) {
             if t.messages.is_empty() {
                 t.title = if prompt.is_empty() { attachments.first().map(|a| a.name.clone()).unwrap_or_default() } else { provider_title(&prompt) };
@@ -1786,6 +2115,33 @@ impl App {
         let (task, handle) = Task::run(stream, |m| m).abortable();
         self.running.insert(thread_id, handle);
         task
+    }
+
+    /// Running threads in a project.
+    pub fn running_in(&self, project_id: &str) -> Vec<String> {
+        self.running.keys().filter(|id| self.thread(id).is_some_and(|t| t.project_id == project_id)).cloned().collect()
+    }
+
+    /// The other agents in a thread's project: running now, or active in the last two hours.
+    pub fn teammates<'a>(&'a self, me: &Thread) -> Vec<polaris_core::team::Mate<'a>> {
+        let now = now_secs();
+        let mut mates: Vec<polaris_core::team::Mate<'a>> = self
+            .store
+            .state
+            .threads
+            .iter()
+            .filter(|t| t.project_id == me.project_id && t.id != me.id && !t.messages.is_empty())
+            .filter_map(|t| {
+                let running = self.running.contains_key(&t.id);
+                let recent = now.saturating_sub(t.updated_at) <= polaris_core::team::RECENT_SECS;
+                (running || recent).then(|| {
+                    let doing = self.live.get(&t.id).map(|l| if l.thinking { "thinking".to_owned() } else { l.tool.clone().unwrap_or_else(|| "working".into()) });
+                    polaris_core::team::Mate { thread: t, running, doing: if running { doing } else { None } }
+                })
+            })
+            .collect();
+        mates.sort_by_key(|m| (!m.running, std::cmp::Reverse(m.thread.updated_at)));
+        mates
     }
 
     /// Opens a new chat in the same project with the old context dropped.
@@ -1872,6 +2228,12 @@ impl App {
                 }
                 return;
             }
+            AgentEvent::Context { used, window } => {
+                let c = self.panel.context.entry(thread_id.to_owned()).or_default();
+                c.0 = used.or(c.0);
+                c.1 = window.or(c.1);
+                return;
+            }
             AgentEvent::Cost { model, cost_usd, input_tokens, output_tokens } => {
                 if let Some((project_id, provider)) = self.thread(thread_id).map(|t| (t.project_id.clone(), t.provider)) {
                     self.store.state.usage_log.push(UsageRecord {
@@ -1938,7 +2300,7 @@ impl App {
                 cache.push(None);
             }
             AgentEvent::Done => self.finish_turn(thread_id),
-            AgentEvent::Model(_) | AgentEvent::Cost { .. } => {}
+            AgentEvent::Model(_) | AgentEvent::Cost { .. } | AgentEvent::Context { .. } => {}
         }
     }
 
@@ -1988,6 +2350,11 @@ impl App {
             started: self.started_at,
             github: if st.discord_show_project { project.and_then(|p| polaris_core::discord::github_url(&p.path)) } else { None },
             show_project: st.discord_show_project,
+            place: match (st.discord_show_names, project, thread) {
+                (true, Some(p), Some(t)) => Some(format!("{} / {}", p.name, t.title)),
+                (true, Some(p), None) => Some(p.name.clone()),
+                _ => None,
+            },
         };
         self.presence.set(Some(polaris_core::discord::render(&snap)));
     }
@@ -1996,6 +2363,27 @@ impl App {
 /// Reads the agent CLIs' transcripts off the UI thread.
 fn scan_sessions() -> Task<Msg> {
     Task::perform(async { tokio::task::spawn_blocking(polaris_core::import::scan_sessions).await.unwrap_or_default() }, Msg::SessionsScanned)
+}
+
+/// A composer's text as a stored draft: nothing when it is only blank lines.
+/// (`text_editor` always ends its text with a line break.)
+fn draft_of(text: &str) -> String {
+    if text.trim().is_empty() { String::new() } else { text.strip_suffix('\n').unwrap_or(text).to_owned() }
+}
+
+/// What "Continue" sends after a usage limit cut a turn short.
+pub const CONTINUE_PROMPT: &str = "Continue where you left off.";
+
+/// Whether a Claude limit window counts for `model`: the Opus and Sonnet weeklies only for their own models.
+fn limit_applies(label: &str, model: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    ["opus", "sonnet"].iter().all(|family| !label.contains(family) || model.contains(family))
+}
+
+/// An agent's error that means the plan's usage ran out (Claude, Codex and OpenCode word it differently).
+pub fn is_limit_error(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    ["usage limit", "rate limit", "limit reached", "hit your limit", "out of usage", "quota", "limit will reset"].iter().any(|k| t.contains(k))
 }
 
 /// First line of the prompt, shortened, as the thread title.
@@ -2008,3 +2396,31 @@ fn provider_title(prompt: &str) -> String {
     s
 }
 
+
+#[cfg(test)]
+mod frost_tests {
+    use super::*;
+
+    #[test]
+    fn drafts_drop_blank_text() {
+        assert_eq!(draft_of("  \n\n"), "");
+        assert_eq!(draft_of("hello\nworld\n"), "hello\nworld");
+    }
+
+    #[test]
+    fn limits_follow_the_model() {
+        assert!(limit_applies("Weekly", "claude-sonnet-5-5"));
+        assert!(limit_applies("Weekly · Sonnet", "claude-sonnet-5-5"));
+        assert!(!limit_applies("Weekly · Opus", "claude-sonnet-5-5"));
+        assert!(limit_applies("Weekly · Opus", "claude-opus-5-5"));
+        assert!(is_limit_error("Claude AI usage limit reached|1765000000"));
+        assert!(is_limit_error("You've hit your usage limit. Try again later."));
+        assert!(!is_limit_error("command not found"));
+    }
+
+    #[test]
+    fn frost_is_a_quarter_size() {
+        assert!(frost_picture(8, 8, vec![0; 8 * 8 * 4]).is_some());
+        assert!(frost_picture(8, 8, vec![0; 3]).is_none());
+    }
+}

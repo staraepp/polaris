@@ -21,8 +21,22 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo { id: "gpt-6-luna", name: "GPT-6 Luna", provider: ProviderKind::Codex },
     ModelInfo { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue", provider: ProviderKind::Codex },
     ModelInfo { id: "gpt-daybreak-red-latest", name: "GPT Daybreak Red", provider: ProviderKind::Codex },
-    // Whatever the user's own OpenCode is configured to use; the rest come from `opencode models`.
-    ModelInfo { id: "default", name: "OpenCode default", provider: ProviderKind::OpenCode },
+];
+
+/// OpenCode's own models (OpenCode Zen), which every OpenCode offers without setup. Listed even
+/// without the CLI (locked then); `opencode models` adds what the user's OpenCode has on top.
+pub const OPENCODE_MODELS: &[ModelInfo] = &[
+    ModelInfo { id: "opencode/big-pickle", name: "Big Pickle", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/flint-v1.1-free", name: "Flint V1.1", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/hy4-flash-free", name: "HY4 Flash", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/iceman-free", name: "Iceman", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/mimo-v2.6-flash-free", name: "MiMo V2.6 Flash", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/muse-ember-1.1-free", name: "Muse Ember 1.1", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/nemotron-3.5-lightning-free", name: "Nemotron 3.5 Lightning", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/nemotron-3.5-super-vl-free", name: "Nemotron 3.5 Super VL", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/subq-savant-1.4-free", name: "SubQ Savant 1.4", provider: ProviderKind::OpenCode },
+    ModelInfo { id: "opencode/tidepool-alpha-free", name: "Tidepool Alpha", provider: ProviderKind::OpenCode },
 ];
 
 static DISCOVERED: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
@@ -71,18 +85,67 @@ pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every model the pickers offer: the built-in ones plus what OpenCode reported.
+/// Every model the pickers offer: the built-in ones, OpenCode's own, then what else OpenCode reported.
 pub fn models() -> Vec<ModelInfo> {
     let mut v = MODELS.to_vec();
+    v.extend_from_slice(OPENCODE_MODELS);
     let found = DISCOVERED.read().unwrap();
-    if found.is_empty() {
-        drop(found);
-        static KNOWN: std::sync::OnceLock<Vec<ModelInfo>> = std::sync::OnceLock::new();
-        v.extend(KNOWN.get_or_init(|| opencode_list("")).iter().copied());
-    } else {
-        v.extend(found.iter().copied());
-    }
+    v.extend(found.iter().filter(|m| !OPENCODE_MODELS.iter().any(|k| k.id == m.id)).copied());
     v
+}
+
+/// Which maker's logo an OpenCode model gets (`polaris-app/assets/models/`), from the model's
+/// name first (`openrouter/google/gemini-…` is Gemini), then the provider before the `/`.
+/// `None`: OpenCode's own logo.
+pub fn model_logo(id: &str) -> Option<&'static str> {
+    let id = id.to_ascii_lowercase();
+    let model = id.rsplit('/').next().unwrap_or(&id);
+    const BY_MODEL: &[(&str, &str)] = &[
+        ("gemini", "gemini"),
+        ("gemma", "gemma"),
+        ("deepseek", "deepseek"),
+        ("grok", "grok"),
+        ("mistral", "mistral"),
+        ("codestral", "mistral"),
+        ("devstral", "mistral"),
+        ("magistral", "mistral"),
+        ("qwen", "qwen"),
+        ("qwq", "qwen"),
+        ("kimi", "kimi"),
+        ("glm", "zhipu"),
+        ("llama", "meta"),
+        ("nemotron", "nvidia"),
+        ("minimax", "minimax"),
+        ("mimo", "xiaomimimo"),
+        ("hunyuan", "hunyuan"),
+        ("hy4", "hunyuan"),
+        ("command", "cohere"),
+        ("sonar", "perplexity"),
+    ];
+    const BY_PROVIDER: &[(&str, &str)] = &[
+        ("google", "gemini"),
+        ("xai", "grok"),
+        ("mistral", "mistral"),
+        ("deepseek", "deepseek"),
+        ("moonshot", "kimi"),
+        ("zhipu", "zhipu"),
+        ("zai", "zhipu"),
+        ("alibaba", "qwen"),
+        ("meta", "meta"),
+        ("nvidia", "nvidia"),
+        ("minimax", "minimax"),
+        ("xiaomi", "xiaomimimo"),
+        ("openrouter", "openrouter"),
+        ("ollama", "ollama"),
+        ("groq", "groq"),
+        ("cohere", "cohere"),
+        ("perplexity", "perplexity"),
+    ];
+    if let Some((_, logo)) = BY_MODEL.iter().find(|(k, _)| model.starts_with(k) || model.contains(&format!("-{k}"))) {
+        return Some(logo);
+    }
+    let prov = id.split('/').next().unwrap_or("");
+    BY_PROVIDER.iter().find(|(k, _)| prov.starts_with(k)).map(|(_, l)| *l)
 }
 
 pub fn find_model(id: &str) -> Option<ModelInfo> {
@@ -91,11 +154,13 @@ pub fn find_model(id: &str) -> Option<ModelInfo> {
 
 /// The model shown when a thread has none picked.
 pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
-    MODELS.iter().find(|m| m.provider == p).expect("every provider has a model")
+    MODELS.iter().chain(OPENCODE_MODELS).find(|m| m.provider == p).expect("every provider has a model")
 }
 
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
     match id {
+        // Threads from before OpenCode's models were listed used "default": OpenCode's own choice.
+        Some("default") if p == ProviderKind::OpenCode => "OpenCode".into(),
         Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| id.to_owned()),
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
@@ -230,6 +295,21 @@ mod tests {
         let ids: Vec<_> = models().iter().filter(|m| m.provider == ProviderKind::OpenCode).map(|m| m.id).collect();
         assert!(ids.contains(&"opencode/big-pickle") && ids.contains(&"openrouter/foo/bar"));
         assert!(!ids.iter().any(|i| i.starts_with("anthropic/") || i.starts_with("openai/")));
+        assert_eq!(ids.iter().filter(|i| **i == "opencode/big-pickle").count(), 1, "a default model found again is listed once");
+        assert!(!ids.contains(&"default"), "no \"OpenCode default\" entry");
+        assert_eq!(find_model("opencode/big-pickle").unwrap().name, "Big Pickle");
+    }
+
+    #[test]
+    fn model_logos() {
+        assert_eq!(model_logo("google/gemini-3.6-flash"), Some("gemini"));
+        assert_eq!(model_logo("openrouter/google/gemma-4-31b-it"), Some("gemma"));
+        assert_eq!(model_logo("opencode/deepseek-v4.1-flash-free"), Some("deepseek"));
+        assert_eq!(model_logo("opencode/nemotron-3.5-lightning-free"), Some("nvidia"));
+        assert_eq!(model_logo("opencode/mimo-v2.6-flash-free"), Some("xiaomimimo"));
+        assert_eq!(model_logo("xai/some-new-model"), Some("grok"));
+        assert_eq!(model_logo("openrouter/acme/thing"), Some("openrouter"));
+        assert_eq!(model_logo("opencode/big-pickle"), None);
     }
 
     #[test]

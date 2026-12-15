@@ -82,6 +82,43 @@ pub fn open_path(path: &Path) {
     start(program, &[path.as_os_str()]);
 }
 
+/// Like `open_path`, but says when nothing could open it. On Linux `xdg-open`
+/// is tried first, then `gio open`; an opener still running after two seconds
+/// has started a program and counts as success.
+pub async fn open_path_checked(path: PathBuf) -> Result<(), String> {
+    let tries: &[(&str, &[&str])] = if cfg!(windows) {
+        &[("explorer", &[])]
+    } else if cfg!(target_os = "macos") {
+        &[("open", &[])]
+    } else {
+        &[("xdg-open", &[]), ("gio", &["open"])]
+    };
+    let mut last = String::from("no program to open folders was found");
+    for (program, pre) in tries {
+        let mut c = acmd(program);
+        c.args(*pre).arg(&path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let Ok(mut child) = c.spawn() else { continue };
+        let mut err = child.stderr.take();
+        match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
+            Err(_) => {
+                // Still running: it found something to open with. Let it finish on its own.
+                tokio::spawn(async move { child.wait().await });
+                return Ok(());
+            }
+            // Explorer exits 1 even when it opened the folder.
+            Ok(Ok(status)) if status.success() || cfg!(windows) => return Ok(()),
+            Ok(_) => {
+                let mut s = String::new();
+                if let Some(e) = err.as_mut() {
+                    let _ = tokio::io::AsyncReadExt::read_to_string(e, &mut s).await;
+                }
+                last = format!("{program}: {}", s.trim().lines().last().unwrap_or("failed"));
+            }
+        }
+    }
+    Err(last)
+}
+
 /// Opens a link. Callers check the scheme first.
 pub fn open_url(url: &str) {
     if cfg!(windows) {

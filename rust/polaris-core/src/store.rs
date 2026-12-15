@@ -87,6 +87,7 @@ impl Store {
             isolated: self.state.settings.isolate_new_projects,
             remote: None,
             created_at: now_secs(),
+            computer: false,
         });
         self.save()?;
         Ok(id)
@@ -112,6 +113,7 @@ impl Store {
             isolated: false,
             created_at: now_secs(),
             remote: Some(at),
+            computer: false,
         });
         self.save()?;
         Ok(id)
@@ -147,6 +149,28 @@ impl Store {
         self.state.projects.retain(|p| p.id != id);
         self.state.threads.retain(|t| t.project_id != id);
         self.save()
+    }
+
+    /// The "Computer" project (your home folder), made the first time a computer thread is asked for.
+    pub fn computer_project(&mut self) -> Result<String> {
+        if let Some(p) = self.state.projects.iter_mut().find(|p| p.computer) {
+            p.hidden = false;
+            return Ok(p.id.clone());
+        }
+        let home = crate::platform::home();
+        let id = new_id("project");
+        self.state.projects.push(Project {
+            id: id.clone(),
+            name: "Computer".into(),
+            path: home.canonicalize().unwrap_or(home),
+            hidden: false,
+            isolated: self.state.settings.isolate_new_projects,
+            remote: None,
+            created_at: now_secs(),
+            computer: true,
+        });
+        self.save()?;
+        Ok(id)
     }
 
     pub fn add_thread(&mut self, project_id: &str, provider: ProviderKind) -> Result<String> {
@@ -198,6 +222,18 @@ mod tests {
         assert!(s.state.projects.is_empty() && s.state.threads.is_empty());
         assert!(s.thread_mut(&t).is_none());
         assert!(proj.exists(), "deleting never touches the folder");
+    }
+
+    #[test]
+    fn one_computer_project() {
+        let dir = tmp("computer");
+        let mut s = Store::open(dir.join("s.json")).unwrap();
+        let a = s.computer_project().unwrap();
+        assert_eq!(s.computer_project().unwrap(), a, "made once");
+        let p = &s.state.projects[0];
+        assert!(p.computer && p.name == "Computer" && p.remote.is_none());
+        let s2 = Store::open(dir.join("s.json")).unwrap();
+        assert!(s2.state.projects[0].computer, "kept in the state file");
     }
 }
 
