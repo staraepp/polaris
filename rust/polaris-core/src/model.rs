@@ -62,6 +62,9 @@ pub struct Project {
     /// so nothing that works on local files can touch the wrong folder.
     #[serde(default)]
     pub remote: Option<RemoteDir>,
+    /// The built-in "Computer" project: threads that work in your home folder, not in a project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer: bool,
 }
 
 fn yes() -> bool {
@@ -140,12 +143,15 @@ pub struct Thread {
     pub snoozed_until: Option<u64>,
     #[serde(default)]
     pub snoozed_at: Option<u64>,
+    /// What was typed in the composer and not sent yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft: String,
 }
 
 impl Thread {
     /// An empty thread.
     pub fn new(id: String, project_id: String, provider: ProviderKind, title: String, updated_at: u64) -> Thread {
-        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None }
+        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new() }
     }
 
     /// New activity from the user brings the thread back to the inbox.
@@ -195,9 +201,12 @@ pub struct Settings {
     /// Discord Rich Presence while Polaris is open.
     #[serde(default = "yes")]
     pub discord: bool,
-    /// Put the project name on the Discord card.
+    /// The GitHub button on the Discord card.
     #[serde(default = "yes")]
     pub discord_show_project: bool,
+    /// "In <project> / <thread>" on the Discord card. Off: "In a project".
+    #[serde(default)]
+    pub discord_show_names: bool,
     /// Color theme id ("polaris" or one of the built-ins).
     #[serde(default = "polaris_theme")]
     pub theme: String,
@@ -232,6 +241,12 @@ pub struct Settings {
     /// Discord application id for the card; empty uses the built-in one.
     #[serde(default)]
     pub discord_client_id: String,
+    /// Tell each agent which other agents work in the same project (`team.rs`).
+    #[serde(default = "yes")]
+    pub team_briefing: bool,
+    /// Your own picture at the top of the sidebar (a file in the data folder), instead of the artwork.
+    #[serde(default)]
+    pub banner: Option<String>,
 }
 
 /// What one turn cost, per model (Claude reports this; Codex records zero).
@@ -309,6 +324,34 @@ pub struct State {
     pub themes: Vec<crate::themes::CustomTheme>,
     #[serde(default)]
     pub hosts: Vec<SshHost>,
+    #[serde(default)]
+    pub layout: Layout,
+}
+
+/// How the window was arranged when Polaris was last used, restored at the next start.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    /// Window size in logical pixels.
+    #[serde(default)]
+    pub window: Option<(f32, f32)>,
+    /// Project panel sections that are folded ("agents", "files", ...).
+    #[serde(default)]
+    pub panel_closed: Vec<String>,
+    /// Folders open in the panel's file tree.
+    #[serde(default)]
+    pub open_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub show_settled: bool,
+    #[serde(default)]
+    pub show_snoozed: bool,
+    /// Tools → Usage: the tab ("cost", "tokens", "limits") and the range in days.
+    #[serde(default)]
+    pub usage_tab: String,
+    #[serde(default)]
+    pub usage_days: u32,
+    /// Tools → Import: "sessions" or "apps".
+    #[serde(default)]
+    pub import_tab: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -347,4 +390,23 @@ pub fn new_id(prefix: &str) -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{prefix}-{nanos:x}-{:x}", N.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn layout_and_drafts_round_trip() {
+        let l = Layout { panel_closed: vec!["files".into()], show_settled: true, usage_tab: "limits".into(), usage_days: 7, import_tab: "apps".into(), window: Some((900.0, 700.0)), ..Default::default() };
+        let back: Layout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        assert_eq!(back, l);
+        let old: State = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.layout, Layout::default(), "state files from before keep working");
+        let mut th = Thread::new("t".into(), "p".into(), ProviderKind::Claude, "x".into(), 0);
+        assert!(!serde_json::to_string(&th).unwrap().contains("draft"), "no draft, no field");
+        th.draft = "half a thought".into();
+        let back: Thread = serde_json::from_str(&serde_json::to_string(&th).unwrap()).unwrap();
+        assert_eq!(back.draft, "half a thought");
+    }
 }

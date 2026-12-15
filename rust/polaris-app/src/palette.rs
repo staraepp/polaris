@@ -6,7 +6,7 @@ use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
 use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text_input};
-use iced::{Alignment, Color, Length, Task};
+use iced::{Alignment, Length, Task};
 
 pub const INPUT_ID: &str = "palette";
 const ROWS: usize = 9;
@@ -45,6 +45,7 @@ impl App {
             c("archive", "Import".into(), "Page", Msg::GoImport),
             c("notebook", "Workspace".into(), "Page", Msg::GoWorkspace),
             c("folder-plus", "Add project".into(), "Action", Msg::OpenAdd),
+            c("monitor", "New computer thread".into(), "Action", Msg::NewComputerThread),
             c("palette", "Switch between light and dark".into(), "Action", Msg::SetScheme(if self.tokens().dark { Scheme::Light } else { Scheme::Dark })),
         ];
         all.extend(Section::ALL.map(|s| c("settings", format!("Settings: {}", s.label()), "Settings", Msg::GoSection(s))));
@@ -120,8 +121,8 @@ impl App {
         }
         let card = container(column![input, list].spacing(8)).padding(10).width(560).style(move |_| surface(t.card, t.input, 14.0));
         stack![
-            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0))).on_press(Msg::Palette(PaletteMsg::Close)),
-            container(mouse_area(card).on_press(Msg::Nothing)).center_x(Length::Fill).padding(iced::Padding { top: 90.0, right: 0.0, bottom: 0.0, left: 0.0 })
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Msg::Palette(PaletteMsg::Close)),
+            container(crate::anim::reveal(mouse_area(card).on_press(Msg::Nothing), t.card, 14.0).pop()).center_x(Length::Fill).padding(iced::Padding { top: 90.0, right: 0.0, bottom: 0.0, left: 0.0 })
         ]
         .into()
     }

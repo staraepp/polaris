@@ -249,7 +249,7 @@ impl App {
     }
 }
 
-fn code<'a>(t: Tokens, words: String) -> El<'a> {
+pub fn code<'a>(t: Tokens, words: String) -> El<'a> {
     container(text(words).size(t.s(11.5)).font(iced::Font::MONOSPACE))
         .padding([8, 10])
         .width(Length::Fill)

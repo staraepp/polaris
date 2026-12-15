@@ -262,14 +262,16 @@ impl App {
         let page_bg = if backdrop.is_some() { Color::TRANSPARENT } else { t.background };
         // One rounded window, the sidebar and the main area side by side with a
         // hairline between them, as in the Electron app.
-        let side_bg = if backdrop.is_some() { Color { a: 0.72, ..t.sidebar } } else { t.sidebar };
+        let side_bg = self.sidebar_bg(t);
+        // Still a bar along the window's left edge, with a rounded inner edge and a soft shadow instead of a hairline.
         let side_panel = container(side).width(SIDEBAR_WIDTH).height(Length::Fill).style(move |_| container::Style {
             background: Some(Background::Color(side_bg)),
-            border: Border { radius: iced::border::left(11.0), ..Default::default() },
+            border: Border { radius: iced::border::Radius { top_left: 11.0, bottom_left: 11.0, top_right: 20.0, bottom_right: 20.0 }, ..Default::default() },
+            shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.45 } else { 0.10 }), offset: Vector::new(3.0, 0.0), blur_radius: 18.0 },
             text_color: Some(t.foreground),
             ..Default::default()
         });
-        let divider = container(space().width(1).height(Length::Fill)).style(move |_| surface(crate::theme::edge(t.background, t.border), Color::TRANSPARENT, 0.0));
+        let divider = space().width(2);
         let main_panel = container(main).width(Length::Fill).height(Length::Fill);
         let _ = frame_bg;
         let base = container(row![side_panel, divider, main_panel])
@@ -297,25 +299,48 @@ impl App {
         if let Some(menu) = &self.thread_menu {
             layers = layers.push(self.thread_menu_overlay(t, menu));
         }
-        if let Some(a) = &self.add {
+        // Dialogs: hidden for the one frame the window is captured, then over a blurred copy of it.
+        let capturing = matches!(self.frost, Frost::Capturing);
+        if let Frost::Open { since, picture } = &self.frost {
+            let dim = Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.38 } else { 0.22 });
+            layers = layers.push(crate::anim::scrim(dim, picture.clone(), *since));
+        }
+        if let Some(a) = self.add.as_ref().filter(|_| !capturing) {
             layers = layers.push(self.add_project_overlay(t, a));
         }
         if let Some(pop) = &self.popup {
             layers = layers.push(self.popup_overlay(t, pop));
         }
-        if let Some(d) = &self.diff {
+        if let Some(d) = self.diff.as_ref().filter(|_| !capturing) {
             layers = layers.push(self.diff_overlay(t, d));
         }
-        if self.fresh_open {
+        if self.fresh_open && !capturing {
             layers = layers.push(self.fresh_overlay(t));
         }
         if self.drop_hover && self.page == Page::Chat && self.active_thread.is_some() {
             layers = layers.push(self.drop_overlay(t));
         }
-        if let Some(p) = &self.palette {
+        if let Some(p) = self.palette.as_ref().filter(|_| !capturing) {
             layers = layers.push(self.palette_overlay(t, p));
         }
+        if let Some((note, n)) = &self.toast {
+            let pill = container(row![icon("check", t.s(13.0), t.success), text(note.clone()).size(t.s(12.0)).wrapping(Wrapping::None)].spacing(8).align_y(Alignment::Center))
+                .padding([8, 14])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(popup_bg(t))),
+                    border: Border { color: crate::theme::edge(popup_bg(t), t.border), width: 1.0, radius: 99.0.into() },
+                    shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.3), offset: Vector::new(0.0, 6.0), blur_radius: 18.0 },
+                    ..Default::default()
+                });
+            let pill = crate::anim::reveal(pill, popup_bg(t), 99.0).rise(10.0).key(*n);
+            layers = layers.push(container(pill).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: 28.0, ..Padding::ZERO }));
+        }
         layers.push(resize_edges()).into()
+    }
+
+    /// The sidebar's color (see-through over a background picture).
+    pub fn sidebar_bg(&self, t: Tokens) -> Color {
+        if self.backdrop().is_some() { Color { a: 0.72, ..t.sidebar } } else { t.sidebar }
     }
 
     /// The title bar: left content, right content and the window buttons. Drags the window.
@@ -421,9 +446,8 @@ impl App {
             ..Default::default()
         });
         stack![
-            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.45), Color::TRANSPARENT, 0.0)))
-                .on_press(Msg::FreshClose),
-            container(crate::anim::reveal(card, popup_bg(t), 16.0).rise(12.0)).center(Length::Fill)
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Msg::FreshClose),
+            container(crate::anim::reveal(card, popup_bg(t), 16.0).pop()).center(Length::Fill)
         ]
         .into()
     }
@@ -460,8 +484,8 @@ impl App {
             ..Default::default()
         });
         stack![
-            mouse_area(container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(Color::from_rgba(0.0, 0.0, 0.0, 0.5), Color::TRANSPARENT, 0.0))).on_press(Msg::CloseDiff),
-            container(crate::anim::reveal(card, t.card, 14.0)).center(Length::Fill).padding(40)
+            mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Msg::CloseDiff),
+            container(crate::anim::reveal(card, t.card, 14.0).pop()).center(Length::Fill).padding(40)
         ]
         .into()
     }
@@ -624,16 +648,26 @@ impl App {
         }
         if thread.messages.is_empty() {
             // A new thread: the question and the composer sit together in the middle.
-            let heading = column![
-                row![
-                    text("What should we build in ").size(t.s(26.0)),
-                    text(pname).size(t.s(26.0)),
-                    text("?").size(t.s(26.0)),
-                ],
-                text(if thread.seed.is_some() { "A summary of the earlier chat goes with your first message" } else { "or start without a project" })
-                    .size(t.s(13.0))
-                    .color(t.muted_foreground),
-            ]
+            let computer = project.is_some_and(|p| p.computer);
+            let question: El<'_> = if computer {
+                text("What should we do on this computer?").size(t.s(26.0)).into()
+            } else {
+                row![text("What should we build in ").size(t.s(26.0)), text(pname).size(t.s(26.0)), text("?").size(t.s(26.0))].into()
+            };
+            // Before the first message the thread can still move between its project and the Computer.
+            let link = |label: String, msg: Msg| -> El<'_> {
+                button(text(label).size(t.s(13.0)).color(t.muted_foreground)).on_press(msg).padding([2, 8]).flat(None, t.accent, t.foreground, 8.0)
+            };
+            let below: El<'_> = if thread.seed.is_some() {
+                text("A summary of the earlier chat goes with your first message").size(t.s(13.0)).color(t.muted_foreground).into()
+            } else if !computer {
+                link("or start a computer thread, outside any project".into(), Msg::ComputerThread(true))
+            } else if let Some(from) = self.computer_from.get(&thread.id).and_then(|p| self.project(p)) {
+                link(format!("or work in {} instead", from.name), Msg::ComputerThread(false))
+            } else {
+                text("Works in your home folder").size(t.s(13.0)).color(t.muted_foreground).into()
+            };
+            let heading = column![question, below]
             .spacing(8)
             .align_x(Alignment::Center);
             let center = column![
@@ -642,18 +676,8 @@ impl App {
             ]
             .spacing(22)
             .align_x(Alignment::Center);
-            let body = column![top, container(center).center(Length::Fill).padding(Padding { bottom: 60.0, ..Padding::ZERO })];
-            let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill)];
-            if self.settings().show_right_panel {
-                if let Some(p) = project {
-                    layers = layers.push(
-                        container(crate::anim::reveal(self.project_panel(t, p), t.card, 16.0).rise(6.0))
-                            .align_right(Length::Fill)
-                            .padding(Padding { top: 52.0, right: 16.0, bottom: 0.0, left: 0.0 }),
-                    );
-                }
-            }
-            return layers.into();
+            let main: El<'_> = container(center).center(Length::Fill).padding(Padding { bottom: 60.0, ..Padding::ZERO }).into();
+            return column![top, self.beside_panel(t, thread, project, main)].into();
         }
         let feed = container(smooth(
             t,
@@ -663,76 +687,29 @@ impl App {
         ))
         .height(Length::Fill);
 
-        let body = column![top, feed, self.composer(t, thread, project, running)];
-        let mut layers = stack![container(body).width(Length::Fill).height(Length::Fill)];
-        if self.settings().show_right_panel {
-            if let Some(p) = project {
-                layers = layers.push(
-                    container(crate::anim::reveal(self.project_panel(t, p), t.card, 16.0).rise(6.0))
-                        .align_right(Length::Fill)
-                        .padding(Padding { top: 52.0, right: 16.0, bottom: 0.0, left: 0.0 }),
-                );
-            }
-        }
-        layers.into()
+        let main: El<'_> = column![feed, self.composer(t, thread, project, running)].into();
+        column![top, self.beside_panel(t, thread, project, main)].into()
     }
 
-    /// The floating card at the top right: project, branch and changes, laid
-    /// out like the Electron app's (rows with a split chevron, a divider).
-    fn project_panel<'a>(&'a self, t: Tokens, p: &'a Project) -> El<'a> {
-        let chevron = move || -> El<'a> {
-            row![
-                container(space().width(1).height(16)).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)),
-                icon("chevron-down", t.s(13.0), t.muted_foreground),
+    /// Roughly how wide the chat column is, beside the sidebar and the project panel.
+    fn chat_width(&self) -> f32 {
+        let panel = if self.settings().show_right_panel { crate::panel::WIDTH + 14.0 } else { 0.0 };
+        self.window.width - SIDEBAR_WIDTH - panel
+    }
+
+    /// The chat with the project panel docked on its right, when the panel is on.
+    fn beside_panel<'a>(&'a self, t: Tokens, thread: &'a Thread, project: Option<&'a Project>, main: El<'a>) -> El<'a> {
+        let main = container(main).width(Length::Fill).height(Length::Fill);
+        match project.filter(|_| self.settings().show_right_panel) {
+            Some(p) => row![
+                main,
+                container(crate::anim::reveal(self.project_panel(t, p, thread), t.card, 16.0).rise(6.0))
+                    .height(Length::Fill)
+                    .padding(Padding { top: 4.0, right: 14.0, bottom: 14.0, left: 0.0 }),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let rowi = |ic: &'static str, label: String, strong: bool, msg: Option<Msg>, extra: Option<El<'a>>| -> El<'a> {
-            let mut r = row![
-                icon(ic, t.s(15.0), t.muted_foreground),
-                text(label).size(t.s(13.0)).color(if strong { t.foreground } else { t.muted_foreground }).width(Length::Fill).wrapping(Wrapping::None),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center);
-            if let Some(e) = extra {
-                r = r.push(e);
-            }
-            button(r).on_press_maybe(msg).width(Length::Fill).padding([7, 10]).flat(None, t.accent, t.foreground, 10.0)
-        };
-        let sep = || -> El<'a> {
-            container(container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)))
-                .padding([4, 0])
-                .into()
-        };
-        let mut col = column![
-            rowi("folder", ellipsize(&p.name, 22), true, Some(Msg::OpenFolder(p.id.clone())), Some(chevron())),
-            rowi("code", "Open folder".into(), true, Some(Msg::OpenFolder(p.id.clone())), Some(chevron())),
-            rowi("plus", "Copy path".into(), true, Some(Msg::CopyPath(p.id.clone())), None),
-        ]
-        .spacing(1);
-        col = col.push(sep());
-        let g = self.git.get(&p.id);
-        col = col.push(rowi("git-branch", g.and_then(|g| g.branch.clone()).unwrap_or_else(|| "Select ref".into()), true, None, Some(chevron())));
-        col = col.push(rowi("git-commit", "Commit".into(), false, None, Some(chevron())));
-        let (added, removed) = g.map(|g| (g.added, g.removed)).unwrap_or((0, 0));
-        let diff: El<'a> = row![
-            text(format!("+{added}")).size(t.s(11.0)).font(Font::MONOSPACE).color(t.success),
-            text(format!("-{removed}")).size(t.s(11.0)).font(Font::MONOSPACE).color(t.error)
-        ]
-        .spacing(5)
-        .into();
-        col = col.push(rowi("file-plus-minus", "Changes".into(), false, None, Some(diff)));
-        container(col.width(Length::Fixed(222.0)))
-            .padding(6)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(t.card)),
-                border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: 16.0.into() },
-                shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.28), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
-                ..Default::default()
-            })
-            .into()
+            .into(),
+            None => main.into(),
+        }
     }
 
     /// The message list: older turns' tool calls fold under "Worked for …", file changes get a card.
@@ -817,7 +794,7 @@ impl App {
             container(
                 row![
                     icon(ic, t.s(14.0), t.muted_foreground),
-                    text(label).size(t.s(13.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                    text(label).size(t.s(13.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
                     text(format!("{} step{}", items.len(), if items.len() == 1 { "" } else { "s" })).size(t.s(11.0)).color(Color { a: 0.7, ..t.muted_foreground }),
                     icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground),
                 ]
@@ -846,16 +823,18 @@ impl App {
             _ => ("wrench", "Working".to_owned(), String::new()),
         };
         let more = items.len().saturating_sub(1);
+        // Long commands and thoughts go on to the next lines instead of running under the counter.
+        let detail = clip_chars(&detail, 600);
         button(
             row![
                 icon(ic, t.s(11.0), dim),
                 text(what).size(t.s(11.0)).color(dim),
-                text(detail).size(t.s(11.0)).font(Font::MONOSPACE).color(Color { a: dim.a * 0.85, ..dim }).width(Length::Fill).wrapping(Wrapping::None),
+                text(detail).size(t.s(11.0)).font(Font::MONOSPACE).color(Color { a: dim.a * 0.85, ..dim }).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
                 text(if more > 0 { format!("+{more}") } else { String::new() }).size(t.s(10.0)).color(dim),
                 icon(if open { "chevron-down" } else { "chevron-right" }, t.s(10.0), dim),
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Start),
         )
         .on_press(toggle)
         .padding([2, 8])
@@ -878,11 +857,11 @@ impl App {
                     row![
                         icon(tool_kind(name).0, t.s(12.0), t.muted_foreground),
                         text(name.as_str()).size(t.s(12.0)).color(t.foreground),
-                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
                         status,
                     ]
                     .spacing(8)
-                    .align_y(Alignment::Center)
+                    .align_y(Alignment::Start)
                     .padding([3, 8])
                     .into()
                 }
@@ -902,10 +881,10 @@ impl App {
             row![
                 icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground),
                 text("Thinking").size(t.s(12.0)).color(t.muted_foreground),
-                text(if open { String::new() } else { preview }).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                text(if open { String::new() } else { clip_chars(&preview, 240) }).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Start),
         )
         .on_press(Msg::ToggleWork(thread_id.to_owned(), THINK_KEY + idx))
         .padding([3, 8])
@@ -1077,23 +1056,25 @@ impl App {
 
         let model_pill = crate::popups::pill(
             t,
-            crate::popups::provider_mark(t, thread.provider),
+            crate::popups::model_mark(t, thread.provider, thread.model.as_deref()),
             polaris_core::catalog::model_name(thread.provider, thread.model.as_deref()),
             PopupKind::Model,
             false,
         );
         let level = thread.effort.as_deref().unwrap_or(polaris_core::catalog::DEFAULT_LEVEL);
+        // A narrow chat (the project panel is open) keeps the icons and drops labels, so Send stays in view.
+        let width = self.chat_width();
         let effort_pill = crate::popups::pill(
             t,
             icon("brain", t.s(14.0), t.muted_foreground).into(),
-            polaris_core::catalog::level_label(level).to_owned(),
+            if width < 640.0 { String::new() } else { polaris_core::catalog::level_label(level).to_owned() },
             PopupKind::Effort,
             false,
         );
         let access_pill = crate::popups::pill(
             t,
             icon(crate::popups::access_icon_name(thread.access), t.s(14.0), t.muted_foreground).into(),
-            thread.access.label().to_owned(),
+            if width < 780.0 { String::new() } else { thread.access.label().to_owned() },
             PopupKind::Access,
             false,
         );
@@ -1101,7 +1082,11 @@ impl App {
         let elsewhere = project.filter(|p| p.remote.is_some()).map(|p| self.location(p));
         let ink = if isolated { t.primary_text } else { t.muted_foreground };
         let mut isolation = button(
-            row![icon("shield", t.s(14.0), ink), text(if isolated { "Isolated" } else { "Not isolated" }).size(t.s(13.0)).color(ink)].spacing(6).align_y(Alignment::Center),
+            // With the project panel open the chat gets narrow: then only the shield shows.
+            row![icon("shield", t.s(14.0), ink)]
+                .push((width >= 900.0).then(|| text(if isolated { "Isolated" } else { "Not isolated" }).size(t.s(13.0)).color(ink).wrapping(Wrapping::None)))
+                .spacing(6)
+                .align_y(Alignment::Center),
         )
         .padding([6, 10]);
         if let Some(p) = project {
@@ -1233,10 +1218,39 @@ impl App {
             border: Border { color: crate::theme::edge(strip_bg, t.border), width: 1.0, radius: iced::border::bottom(14.0) },
             ..Default::default()
         });
-        let with_strip = column![card, container(strip).padding([0, 16])];
+        let mut with_strip = column![card, container(strip).padding([0, 16])];
+        if !running && self.out_of_usage() {
+            with_strip = column![self.limit_bar(t, thread), space().height(8), with_strip];
+        }
         container(container(with_strip).max_width(CONTENT_WIDTH))
             .center_x(Length::Fill)
             .padding(Padding { top: 8.0, right: 20.0, bottom: 16.0, left: 20.0 })
+            .into()
+    }
+}
+
+impl App {
+    /// Over the composer once the thread's usage ran out: when it resets, and Continue.
+    fn limit_bar<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
+        let reset = self
+            .limits_for(thread.provider, thread.model.as_deref())
+            .into_iter()
+            .filter(|w| w.used >= 100.0)
+            .filter_map(|w| w.resets_at)
+            .max()
+            .filter(|at| *at > now_secs());
+        let line = match reset {
+            Some(at) => format!("Usage limit reached · resets in {}", crate::popups::ago_long(at - now_secs())),
+            None => "Usage limit reached. Continue once it has reset.".to_owned(),
+        };
+        let go = button(row![icon("play", t.s(13.0), t.primary_foreground), text("Continue").size(t.s(12.0)).color(t.primary_foreground)].spacing(6).align_y(Alignment::Center))
+            .on_press(Msg::ContinueAfterLimit)
+            .padding([5, 12])
+            .flat(Some(t.primary), t.primary, t.primary_foreground, 99.0);
+        container(row![icon("gauge", t.s(14.0), t.warning), text(line).size(t.s(12.0)).width(Length::Fill), go].spacing(10).align_y(Alignment::Center))
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_| surface(t.card, t.border, 14.0))
             .into()
     }
 }
@@ -1267,6 +1281,35 @@ fn attachment_chip<'a>(t: Tokens, a: &'a polaris_core::attachment::Attachment, r
 }
 
 /// Icon and summary words for a tool: (icon, verb, one, many).
+/// Gives every inline code span (it has a highlight) a link that copies its text, and keeps its own colour.
+fn copyable_spans(spans: &[iced::advanced::text::Span<'static, markdown::Uri>], code_ink: Color) -> Vec<iced::advanced::text::Span<'static, markdown::Uri>> {
+    spans
+        .iter()
+        .cloned()
+        .map(|mut s| {
+            if s.highlight.is_some() && s.link.is_none() {
+                s.link = Some(format!("{COPY_LINK}{}", s.text));
+                s.color = Some(code_ink);
+            }
+            s
+        })
+        .collect()
+}
+
+/// The icon for a tool call (terminal for commands, pencil for edits, ...).
+pub fn tool_icon(name: &str) -> &'static str {
+    tool_kind(name).0
+}
+
+/// At most `max` characters, with "…" when cut.
+pub fn clip_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let cut: String = s.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
 fn tool_kind(name: &str) -> (&'static str, &'static str, &'static str, &'static str) {
     let n = name.to_ascii_lowercase();
     match n.as_str() {
@@ -1352,9 +1395,23 @@ pub(crate) struct CopyViewer<'b> {
     pub copied: Option<&'b str>,
 }
 
+/// Links with this prefix copy the rest instead of opening anything.
+const COPY_LINK: &str = "polaris-copy:";
+
 impl<'a, 'b: 'a> markdown::Viewer<'a, Msg> for CopyViewer<'b> {
     fn on_link_click(url: markdown::Uri) -> Msg {
-        Msg::LinkClicked(url)
+        match url.strip_prefix(COPY_LINK) {
+            Some(code) => Msg::CopyText(code.to_owned()),
+            None => Msg::LinkClicked(url),
+        }
+    }
+
+    /// Inline `code` copies itself when clicked (just that text, nothing around it).
+    fn paragraph(&self, settings: markdown::Settings, text: &markdown::Text) -> El<'a> {
+        iced::widget::rich_text(copyable_spans(&text.spans(settings.style), self.t.foreground))
+            .size(settings.text_size)
+            .on_link_click(Self::on_link_click)
+            .into()
     }
 
     /// Pictures on this machine are shown; anything remote stays a link, so
@@ -1379,5 +1436,21 @@ impl<'a, 'b: 'a> markdown::Viewer<'a, Msg> for CopyViewer<'b> {
         ]
         .align_y(Alignment::Center);
         column![head, markdown::code_block(settings, lines, Self::on_link_click)].spacing(2).into()
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn inline_code_copies_itself() {
+        let mut code = iced::advanced::text::Span::<'static, markdown::Uri>::new("cargo test");
+        code.highlight = Some(iced::advanced::text::Highlight { background: Background::Color(Color::BLACK), border: Border::default() });
+        let plain = iced::advanced::text::Span::<'static, markdown::Uri>::new("run ");
+        let out = copyable_spans(&[plain, code], Color::WHITE);
+        assert_eq!(out[0].link, None);
+        assert_eq!(out[1].link.as_deref(), Some("polaris-copy:cargo test"));
+        assert!(matches!(<CopyViewer as markdown::Viewer<'_, Msg>>::on_link_click(out[1].link.clone().unwrap()), Msg::CopyText(c) if c == "cargo test"));
     }
 }

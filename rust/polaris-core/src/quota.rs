@@ -4,6 +4,8 @@
 //! - OpenCode: `opencode stats --json` for the last 30 days of tokens, cost and
 //!   models, and, when an OpenCode Go API key is stored, the Go plan's limits
 //!   from the endpoint the Electron app uses (`openCodeUsageLimits.ts`).
+//! - Codex: `codex app-server`'s `account/rateLimits/read`, as the Electron app's
+//!   provider probe does (`CodexProvider.ts`); Codex asks OpenAI itself.
 
 use crate::usage::{Window, get_with_token, parse_iso};
 use anyhow::{Context, Result, bail};
@@ -144,6 +146,73 @@ pub async fn opencode() -> Result<OpenCode> {
     Ok(usage)
 }
 
+/// "Session (5 h)", "Weekly", or the window's length.
+fn span_label(mins: u64) -> String {
+    match mins {
+        300 => "Session (5 h)".into(),
+        10_080 => "Weekly".into(),
+        m if m % 1440 == 0 => format!("{} d", m / 1440),
+        m if m % 60 == 0 => format!("{} h", m / 60),
+        m => format!("{m} min"),
+    }
+}
+
+/// The `rateLimits` of `account/rateLimits/read` (or `account/rateLimits/updated`).
+pub fn parse_codex(v: &Value) -> Vec<Window> {
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| {
+            let w = &v[*k];
+            Some(Window {
+                label: w["windowDurationMins"].as_u64().map(span_label).unwrap_or_else(|| if *k == "primary" { "Session".into() } else { "Weekly".into() }),
+                used: w["usedPercent"].as_f64()?.clamp(0.0, 100.0) as f32,
+                resets_at: w["resetsAt"].as_u64().filter(|t| *t > 0),
+            })
+        })
+        .collect()
+}
+
+pub async fn codex() -> Result<Vec<Window>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let program = crate::provider::locate(crate::model::ProviderKind::Codex).context("The `codex` CLI was not found")?;
+    let mut child = crate::platform::acmd(program)
+        .arg("app-server")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("could not start codex")?;
+    let mut stdin = child.stdin.take().context("codex stdin")?;
+    let mut lines = BufReader::new(child.stdout.take().context("codex stdout")?).lines();
+    let init = serde_json::json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"polaris","title":"Polaris","version":env!("CARGO_PKG_VERSION")}}});
+    stdin.write_all(format!("{init}\n").as_bytes()).await?;
+    let talk = async {
+        while let Some(line) = lines.next_line().await? {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            match msg["id"].as_u64() {
+                Some(1) => {
+                    stdin.write_all(b"{\"method\":\"initialized\"}\n{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":null}\n").await?;
+                }
+                Some(2) => {
+                    if let Some(e) = msg.get("error") {
+                        bail!("Codex: {}", e["message"].as_str().unwrap_or("usage request failed"));
+                    }
+                    return Ok(parse_codex(&msg["result"]["rateLimits"]));
+                }
+                _ => {}
+            }
+        }
+        bail!("Codex closed before it answered")
+    };
+    let windows = tokio::time::timeout(Duration::from_secs(20), talk).await.context("Codex did not answer the usage request")??;
+    let _ = child.kill().await;
+    if windows.is_empty() {
+        bail!("Codex reported no limits. Sign in with a ChatGPT plan to see them.");
+    }
+    Ok(windows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +228,17 @@ mod tests {
         assert!((w[0].used - 51.0).abs() < 0.01 && w[0].resets_at.is_some());
         assert_eq!((w[1].used, w[1].resets_at), (0.0, None));
         assert!(parse_antigravity(&json!({})).is_err());
+    }
+
+    #[test]
+    fn codex_rate_limits() {
+        let v = json!({"limitId":"codex","primary":{"usedPercent":61,"windowDurationMins":300,"resetsAt":1777429830},
+            "secondary":{"usedPercent":23,"windowDurationMins":10080,"resetsAt":1777959590},"credits":null});
+        let w = parse_codex(&v);
+        assert_eq!(w.len(), 2);
+        assert_eq!((w[0].label.as_str(), w[0].used, w[0].resets_at), ("Session (5 h)", 61.0, Some(1777429830)));
+        assert_eq!((w[1].label.as_str(), w[1].used), ("Weekly", 23.0));
+        assert!(parse_codex(&json!({"primary":null})).is_empty());
     }
 
     #[test]

@@ -167,10 +167,47 @@ pub fn provider_logo<'a, M: 'a>(provider: &str, size: f32, t: crate::theme::Toke
     }
 }
 
+/// A model maker's logo (`catalog::model_logo`, files from Lobe Icons: `assets/models/NOTICE.md`).
+/// One-colour logos take the text colour.
+pub fn model_logo<'a, M: 'a>(logo: &str, size: f32, t: crate::theme::Tokens) -> Option<iced::Element<'a, M>> {
+    let (doc, mono): (&'static [u8], bool) = match logo {
+        "gemini" => (include_bytes!("../assets/models/gemini-color.svg"), false),
+        "gemma" => (include_bytes!("../assets/models/gemma-color.svg"), false),
+        "deepseek" => (include_bytes!("../assets/models/deepseek-color.svg"), false),
+        "grok" => (include_bytes!("../assets/models/grok.svg"), true),
+        "mistral" => (include_bytes!("../assets/models/mistral-color.svg"), false),
+        "qwen" => (include_bytes!("../assets/models/qwen-color.svg"), false),
+        "kimi" => (include_bytes!("../assets/models/kimi-color.svg"), false),
+        "zhipu" => (include_bytes!("../assets/models/zhipu-color.svg"), false),
+        "meta" => (include_bytes!("../assets/models/meta-color.svg"), false),
+        "nvidia" => (include_bytes!("../assets/models/nvidia-color.svg"), false),
+        "minimax" => (include_bytes!("../assets/models/minimax-color.svg"), false),
+        "xiaomimimo" => (include_bytes!("../assets/models/xiaomimimo.svg"), true),
+        "hunyuan" => (include_bytes!("../assets/models/hunyuan-color.svg"), false),
+        "openrouter" => (include_bytes!("../assets/models/openrouter.svg"), true),
+        "ollama" => (include_bytes!("../assets/models/ollama.svg"), true),
+        "groq" => (include_bytes!("../assets/models/groq.svg"), true),
+        "cohere" => (include_bytes!("../assets/models/cohere-color.svg"), false),
+        "perplexity" => (include_bytes!("../assets/models/perplexity-color.svg"), false),
+        _ => return None,
+    };
+    let v = svg(svg::Handle::from_memory(doc)).width(Length::Fixed(size)).height(Length::Fixed(size));
+    Some(if mono { v.style(move |_, _| svg::Style { color: Some(t.foreground) }).into() } else { v.into() })
+}
+
 /// An icon of `size` px tinted `color`.
 pub fn icon<'a>(name: &str, size: f32, color: Color) -> Svg<'a> {
+    drawn(name, size, color, "none")
+}
+
+/// Like `icon`, but filled inside too (a starred star).
+pub fn icon_filled<'a>(name: &str, size: f32, color: Color) -> Svg<'a> {
+    drawn(name, size, color, "currentColor")
+}
+
+fn drawn<'a>(name: &str, size: f32, color: Color, fill: &str) -> Svg<'a> {
     let doc = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="{fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
         body(name)
     );
     svg(svg::Handle::from_memory(doc.into_bytes()))

@@ -21,8 +21,10 @@ impl App {
         list.iter().fold(Column::new().spacing(10), |c, w| c.push(usage_bar(t, w))).into()
     }
 
-    /// Claude, Antigravity and OpenCode, one section each.
-    pub fn usage_sections(&self, t: Tokens) -> El<'_> {
+    /// Claude, Codex, Antigravity and OpenCode, one section each; with `only`, just that agent's
+    /// (the composer's pop-up shows the agent of the open thread).
+    pub fn usage_sections(&self, t: Tokens, only: Option<polaris_core::model::ProviderKind>) -> El<'_> {
+        use polaris_core::model::ProviderKind;
         let note = |s: String, c: Color| -> El<'_> { text(s).size(t.s(12.0)).color(c).into() };
         let claude_title = match self.usage.as_ref().and_then(|u| u.plan.as_deref()) {
             Some(p) => format!("Claude · {}", p.to_uppercase()),
@@ -36,6 +38,13 @@ impl App {
         }
         if let Some(e) = &self.usage_error {
             claude = claude.push(note(e.clone(), t.error));
+        }
+
+        let mut codex = column![self.heading(t, "Codex")].spacing(8);
+        match &self.codex_limits {
+            Some(Ok(w)) => codex = codex.push(self.windows(t, w)),
+            Some(Err(e)) => codex = codex.push(note(e.clone(), t.muted_foreground)),
+            None => codex = codex.push(note("Asking codex…".into(), t.muted_foreground)),
         }
 
         let mut agy = column![self.heading(t, "Antigravity")].spacing(8);
@@ -68,7 +77,12 @@ impl App {
             Some(Err(e)) => oc = oc.push(note(e.clone(), t.muted_foreground)),
             None => oc = oc.push(note("Asking opencode…".into(), t.muted_foreground)),
         }
-        column![claude, agy, oc].spacing(18).into()
+        match only {
+            Some(ProviderKind::Claude) => claude.into(),
+            Some(ProviderKind::Codex) => codex.into(),
+            Some(ProviderKind::OpenCode) => oc.into(),
+            None => column![claude, codex, agy, oc].spacing(18).into(),
+        }
     }
 
     /// How tall the dashboard's usage row has to be to show every limit.
@@ -77,6 +91,7 @@ impl App {
         let opencode = self.opencode.as_ref().and_then(|o| o.as_ref().ok());
         let rows = self.usage.as_ref().map_or(0, |u| count(&u.windows))
             + self.antigravity.as_ref().and_then(|a| a.as_ref().ok()).map_or(0, |w| count(w))
+            + self.codex_limits.as_ref().and_then(|a| a.as_ref().ok()).map_or(0, |w| count(w))
             + opencode.map_or(0, |u| count(&u.go) + 1);
         (110.0 + rows.max(1) as f32 * (t.s(11.0) * 1.35 + 6.0)).max(250.0)
     }
@@ -87,6 +102,9 @@ impl App {
         let mut groups: Vec<(&str, Color, &[Window])> = vec![];
         if let Some(u) = &self.usage {
             groups.push(("Claude", claude, &u.windows));
+        }
+        if let Some(Ok(w)) = &self.codex_limits {
+            groups.push(("Codex", t.foreground, w));
         }
         if let Some(Ok(w)) = &self.antigravity {
             groups.push(("Antigravity", t.foreground, w));

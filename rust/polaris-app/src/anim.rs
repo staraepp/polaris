@@ -22,6 +22,12 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+/// Ends a touch past 1 and settles back: a soft "pop".
+fn ease_out_back(t: f32) -> f32 {
+    let (c1, t) = (1.3f32, t.clamp(0.0, 1.0) - 1.0);
+    1.0 + (c1 + 1.0) * t * t * t + c1 * t * t
+}
+
 fn ease_in_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
@@ -530,6 +536,8 @@ pub struct Reveal<'a, M, T, R> {
     rise: f32,
     duration: f32,
     key: u64,
+    /// Grows from a little smaller, with a soft overshoot (dialogs).
+    pop: bool,
 }
 
 struct RevealState {
@@ -551,7 +559,7 @@ pub fn reveal<'a, M: 'a, T: 'a, R: iced::advanced::Renderer + 'a>(
     radius: f32,
 ) -> Reveal<'a, M, T, R> {
     let veil = if VEILS.load(std::sync::atomic::Ordering::Relaxed) { veil } else { Color::TRANSPARENT };
-    Reveal { content: content.into(), veil, radius, rise: 8.0, duration: 0.2, key: 0 }
+    Reveal { content: content.into(), veil, radius, rise: 8.0, duration: 0.2, key: 0, pop: false }
 }
 
 impl<'a, M, T, R> Reveal<'a, M, T, R> {
@@ -561,6 +569,13 @@ impl<'a, M, T, R> Reveal<'a, M, T, R> {
     }
     pub fn duration(mut self, secs: f32) -> Self {
         self.duration = secs;
+        self
+    }
+    /// Dialogs: scale up from 94 % with a slight overshoot while fading in, a little slower.
+    pub fn pop(mut self) -> Self {
+        self.pop = true;
+        self.duration = 0.32;
+        self.rise = 6.0;
         self
     }
     /// Play again whenever this changes (a page or thread switch).
@@ -644,6 +659,23 @@ impl<M, T, R: iced::advanced::Renderer> Widget<M, T, R> for Reveal<'_, M, T, R> 
             return;
         }
         let bounds = layout.bounds();
+        if self.pop {
+            let raw = (st.start.elapsed().as_secs_f32() / self.duration).clamp(0.0, 1.0);
+            let s = 0.94 + 0.06 * ease_out_back(raw);
+            let c = bounds.center();
+            let grow = iced::Transformation::translate(c.x * (1.0 - s), c.y * (1.0 - s) + (1.0 - f) * self.rise) * iced::Transformation::scale(s);
+            let room = Rectangle { x: bounds.x - 40.0, y: bounds.y - 40.0, width: bounds.width + 80.0, height: bounds.height + 80.0 + self.rise };
+            renderer.with_layer(room, |renderer| {
+                renderer.with_transformation(grow, |renderer| {
+                    self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+                    renderer.fill_quad(
+                        Quad { bounds, border: Border { radius: self.radius.into(), ..Default::default() }, snap: false, ..Default::default() },
+                        Color { a: self.veil.a * (1.0 - f), ..self.veil },
+                    );
+                });
+            });
+            return;
+        }
         renderer.with_layer(Rectangle { y: bounds.y - 1.0, height: bounds.height + self.rise + 2.0, ..bounds }, |renderer| {
             renderer.with_translation(Vector::new(0.0, (1.0 - f) * self.rise), |renderer| {
                 self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
@@ -1006,5 +1038,52 @@ impl<M, T, R: iced::advanced::Renderer> Widget<M, T, R> for Probe<'_, M, T, R> {
     }
     fn draw(&self, tree: &Tree, renderer: &mut R, theme: &T, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+}
+
+// -------------------------------------------------------------------------- Scrim
+
+/// What sits behind a dialog: a dim that fades in and, once ready, a blurred
+/// picture of the window that fades in over it. Clicks pass through to the
+/// dialog's own close area.
+pub struct Scrim {
+    dim: Color,
+    frost: Option<(iced::widget::image::Handle, Instant)>,
+    since: Instant,
+}
+
+/// `since`: when the dialog opened; `frost`: the blurred window and when it arrived.
+pub fn scrim<'a, M: 'a>(dim: Color, frost: Option<(iced::widget::image::Handle, Instant)>, since: Instant) -> Element<'a, M, iced::Theme, iced::Renderer> {
+    Element::new(Scrim { dim, frost, since })
+}
+
+const SCRIM_IN: f32 = 0.24;
+
+impl<M> Widget<M, iced::Theme, iced::Renderer> for Scrim {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(&mut self, _: &mut Tree, _: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+    fn update(&mut self, _: &mut Tree, event: &Event, _: Layout<'_>, _: mouse::Cursor, _: &iced::Renderer, _: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _: &Rectangle) {
+        let busy = self.since.elapsed().as_secs_f32() < SCRIM_IN + 0.05 || self.frost.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs_f32() < SCRIM_IN + 0.05);
+        if busy && is_redraw(event) {
+            shell.request_redraw();
+        }
+    }
+    fn draw(&self, _: &Tree, renderer: &mut iced::Renderer, _: &iced::Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, _: &Rectangle) {
+        use iced::advanced::Renderer as _;
+        use iced::advanced::image::Renderer as _;
+        let bounds = layout.bounds();
+        if let Some((handle, at)) = &self.frost {
+            let f = ease_out(at.elapsed().as_secs_f32() / SCRIM_IN);
+            let mut picture = iced::advanced::image::Image::new(handle.clone());
+            picture.opacity = f;
+            picture.border_radius = 12.0.into();
+            renderer.draw_image(picture, bounds, bounds);
+        }
+        let f = ease_out(self.since.elapsed().as_secs_f32() / SCRIM_IN);
+        renderer.fill_quad(Quad { bounds, border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() }, Color { a: self.dim.a * f, ..self.dim });
     }
 }

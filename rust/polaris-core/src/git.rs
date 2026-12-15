@@ -93,9 +93,76 @@ pub fn diff_text(dir: &Path, files: &[FileChange]) -> String {
     out
 }
 
+/// One commit for the project panel's history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    pub when: String,
+}
+
+const SEP: char = '\u{1f}';
+
+/// The last `n` commits on the current branch, newest first.
+pub fn commits(dir: &Path, n: usize) -> Vec<Commit> {
+    let format = format!("--format=%h{SEP}%s{SEP}%an{SEP}%cr");
+    parse_commits(&git(dir, &["log", "-n", &n.to_string(), &format]).unwrap_or_default())
+}
+
+fn parse_commits(out: &str) -> Vec<Commit> {
+    out.lines()
+        .filter_map(|line| {
+            let mut it = line.split(SEP);
+            Some(Commit { hash: it.next()?.to_owned(), subject: it.next()?.to_owned(), author: it.next()?.to_owned(), when: it.next()?.to_owned() })
+        })
+        .collect()
+}
+
+/// Local branches, the most recently committed first.
+pub fn branches(dir: &Path) -> Vec<String> {
+    git(dir, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Switches to a local branch. Git refuses when uncommitted work would be overwritten; its message is returned.
+pub fn switch(dir: &Path, branch: &str) -> Result<(), String> {
+    if !branches(dir).iter().any(|b| b == branch) {
+        return Err(format!("No local branch named {branch}."));
+    }
+    let out = crate::platform::cmd("git").arg("-C").arg(dir).args(["switch", "--no-guess", branch]).output().map_err(|e| format!("git: {e}"))?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+}
+
+/// One commit's message, file list and patch. Only hex hashes are accepted.
+pub fn show(dir: &Path, hash: &str) -> String {
+    if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return String::new();
+    }
+    git(dir, &["show", "--stat", "--patch", "--format=commit %H%nAuthor: %an%nDate:   %ad%n%n    %s%n", hash]).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commits_parse_and_skip_broken_lines() {
+        let out = format!("abc123{SEP}Fix it{SEP}Ann{SEP}2 hours ago\nbroken line\n");
+        let c = parse_commits(&out);
+        assert_eq!(c.len(), 1);
+        assert_eq!((c[0].hash.as_str(), c[0].subject.as_str(), c[0].when.as_str()), ("abc123", "Fix it", "2 hours ago"));
+    }
+
+    #[test]
+    fn show_refuses_anything_but_a_hash() {
+        let dir = std::env::temp_dir();
+        assert_eq!(show(&dir, "--output=/tmp/x"), "");
+        assert_eq!(show(&dir, ""), "");
+    }
 
     #[test]
     fn delta_only_reports_new_work() {

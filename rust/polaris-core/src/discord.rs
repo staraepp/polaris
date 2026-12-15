@@ -549,6 +549,8 @@ pub struct Snapshot {
     pub started: u64,
     pub github: Option<String>,
     pub show_project: bool,
+    /// "Project / thread", only when the user turned names on (`Settings.discord_show_names`).
+    pub place: Option<String>,
 }
 
 /// Polaris's star, awake and asleep (`polaris-app/assets/discord`). Discord
@@ -568,9 +570,9 @@ pub fn fmt_cost(c: f64) -> String {
     if c < 10.0 { format!("${c:.2}") } else { format!("${c:.0}") }
 }
 
-/// The card for a snapshot: "Working with <model>", "in Polaris", and the star,
-/// awake while a turn runs and asleep otherwise. Nothing about the project is on
-/// it except the optional GitHub button.
+/// The card for a snapshot: "Working with <model>", "In <project / thread>" (or
+/// "In a project" while names are off; the card's title already says Polaris), and
+/// the star, awake while a turn runs and asleep otherwise.
 pub fn render(s: &Snapshot) -> Card {
     let (verb, image) = match s.status.unwrap_or(Status::Idle) {
         Status::Working | Status::Thinking => ("Working", WORKING_IMG),
@@ -582,7 +584,10 @@ pub fn render(s: &Snapshot) -> Card {
     }
     Card {
         details: format!("{verb} with {}", s.model),
-        state: "in Polaris".into(),
+        state: match s.place.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => format!("In {p}"),
+            None => "In a project".into(),
+        },
         large_image: image.into(),
         large_text: "Polaris".into(),
         start: (s.started > 0).then_some(s.started),
@@ -631,9 +636,11 @@ mod tests {
 
     #[test]
     fn card_says_what_it_works_with() {
-        let mut s = Snapshot { status: Some(Status::Working), model: "Claude Opus 5.5".into(), started: 100, github: Some("https://github.com/a/b".into()), show_project: true };
+        let mut s = Snapshot { status: Some(Status::Working), model: "Claude Opus 5.5".into(), started: 100, github: Some("https://github.com/a/b".into()), show_project: true, place: None };
         let c = render(&s);
-        assert_eq!((c.details.as_str(), c.state.as_str()), ("Working with Claude Opus 5.5", "in Polaris"));
+        assert_eq!((c.details.as_str(), c.state.as_str()), ("Working with Claude Opus 5.5", "In a project"));
+        s.place = Some("polaris / Fix the sidebar".into());
+        assert_eq!(render(&s).state, "In polaris / Fix the sidebar");
         assert!(c.large_image.ends_with("/working.gif") && c.buttons.len() == 1);
         s.status = Some(Status::Idle);
         s.show_project = false;

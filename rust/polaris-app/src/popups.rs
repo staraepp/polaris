@@ -12,7 +12,7 @@ use polaris_core::model::*;
 
 /// A composer pill: icon, label, chevron. Opens `kind`.
 pub fn pill<'a>(t: Tokens, lead: El<'a>, label: String, kind: PopupKind, active: bool) -> El<'a> {
-    let b = button(row![lead, text(label).size(t.s(13.0)), icon("chevron-down", t.s(12.0), t.muted_foreground)].spacing(6).align_y(Alignment::Center))
+    let b = button(row![lead, text(label).size(t.s(13.0)).wrapping(crate::uifont::Wrapping::None), icon("chevron-down", t.s(12.0), t.muted_foreground)].spacing(6).align_y(Alignment::Center))
         .on_press(Msg::OpenPopup(kind))
         .padding([6, 10])
         .flat(active.then_some(t.accent), t.accent, t.foreground, 10.0);
@@ -22,6 +22,16 @@ pub fn pill<'a>(t: Tokens, lead: El<'a>, label: String, kind: PopupKind, active:
 
 pub fn provider_mark<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
     crate::icons::provider_logo(crate::pages::logo_id(p), t.s(15.0), t)
+}
+
+/// A model's logo: its maker's for OpenCode models (Gemini, DeepSeek, ...), else the agent's.
+pub fn model_mark<'a>(t: Tokens, p: ProviderKind, model: Option<&str>) -> El<'a> {
+    if p == ProviderKind::OpenCode
+        && let Some(el) = model.and_then(catalog::model_logo).and_then(|l| crate::icons::model_logo(l, t.s(15.0), t))
+    {
+        return el;
+    }
+    provider_mark(t, p)
 }
 
 fn access_icon(a: Access) -> &'static str {
@@ -55,7 +65,7 @@ impl App {
             PopupKind::Access => (self.access_popup(t, thread), 340.0),
             PopupKind::Effort => (self.effort_popup(t, thread), 270.0),
             PopupKind::Model => (self.model_popup(t, thread), 430.0),
-            PopupKind::Usage => (self.usage_popup(t), 340.0),
+            PopupKind::Usage => (self.usage_popup(t, thread), 340.0),
         };
         let bg = popup_bg(t);
         let boxed = crate::anim::reveal(container(content).width(w).padding(6).style(popup_surface(t)), bg, 14.0);
@@ -179,7 +189,10 @@ impl App {
 
         let mut list = Column::new().spacing(2);
         let mut any = false;
-        for (i, m) in catalog::models().into_iter().enumerate() {
+        // Starred models are pinned to the top of every list; `i` stays the Ctrl+N shortcut.
+        let mut all: Vec<_> = catalog::models().into_iter().enumerate().collect();
+        all.sort_by_key(|(_, m)| !fav.iter().any(|f| f == m.id));
+        for (i, m) in all {
             let in_rail = match self.rail {
                 Rail::Starred => fav.iter().any(|f| f == m.id),
                 Rail::Codex => m.provider == ProviderKind::Codex,
@@ -198,7 +211,7 @@ impl App {
                 row![
                     column![
                         text(m.name).size(t.s(13.0)).color(if locked { t.muted_foreground } else { t.foreground }),
-                        row![provider_mark(t, m.provider), text(if locked { format!("{} is not installed: set it up", m.provider.label()) } else { m.provider.label().split(' ').next().unwrap_or("").to_owned() }).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center),
+                        row![model_mark(t, m.provider, Some(m.id)), text(if locked { format!("{} is not installed: set it up", m.provider.label()) } else { m.provider.label().split(' ').next().unwrap_or("").to_owned() }).size(t.s(11.0)).color(t.muted_foreground)].spacing(4).align_y(Alignment::Center),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -218,7 +231,7 @@ impl App {
             .width(Length::Fill)
             .padding([7, 10])
             .flat(selected.then_some(t.accent), t.accent, t.foreground, 8.0);
-            let star = button(icon("star", t.s(14.0), if starred { t.warning } else { t.muted_foreground }))
+            let star = button(if starred { crate::icons::icon_filled("star", t.s(14.0), t.warning) } else { icon("star", t.s(14.0), t.muted_foreground) })
                 .on_press(Msg::ToggleFavorite(m.id.to_owned()))
                 .padding(6)
                 .flat(None, t.accent, t.muted_foreground, 6.0);
@@ -230,11 +243,12 @@ impl App {
         row![container(rail).padding([8, 2]), column![search, container(smooth(t, list, key_of(&self.rail), false)).height(250)].spacing(8).width(Length::Fill)].spacing(8).into()
     }
 
-    /// Every agent's usage and a refresh button.
-    fn usage_popup<'a>(&'a self, t: Tokens) -> El<'a> {
+    /// The usage of the open thread's agent and a refresh button.
+    fn usage_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
         let top = row![text("Usage").size(t.s(13.0)), space::horizontal(), self.refresh_button(t)].align_y(Alignment::Center);
-        let body = container(smooth(t, self.usage_sections(t), 17, false)).height(Length::Fixed((self.window.height - 220.0).clamp(180.0, 440.0)));
-        column![top, body, text(self.updated_line()).size(t.s(11.0)).color(t.muted_foreground)].spacing(12).padding([8, 10]).into()
+        let body = container(smooth(t, self.usage_sections(t, Some(thread.provider)), 17, false)).height(Length::Fixed((self.window.height - 220.0).clamp(180.0, 440.0)));
+        let updated = if thread.provider == ProviderKind::Claude { self.updated_line() } else { String::new() };
+        column![top, body, text(updated).size(t.s(11.0)).color(t.muted_foreground)].spacing(12).padding([8, 10]).into()
     }
 }
 

@@ -78,7 +78,7 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 - **Claude Code**: `claude -p --output-format stream-json --include-partial-messages`, prompt over stdin, one process per turn, continued with `--resume <session>`.
 - **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; started against a real Codex inside isolation, but **a complete turn is not yet confirmed** (the test account was out of usage). Approvals are off (`approvalPolicy: never`).
-- **OpenCode**: the OpenCode tab has "OpenCode default" and nothing else built in (locked until the CLI is found) (no `--model`, so OpenCode uses what it has chosen); a pick in Polaris is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and lists the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant` (1.x) or `model#variant` (2.x, which also gets `--standalone`); the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Checked with real turns on OpenCode 2.4.5.
+- **OpenCode**: the OpenCode tab always lists OpenCode's own models (`opencode/…`: Big Pickle and the free ones, `catalog::OPENCODE_MODELS`; locked until the CLI is found); a thread with no pick runs without `--model`, so OpenCode uses what it has chosen, and a pick is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and adds the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant` (1.x) or `model#variant` (2.x, which also gets `--standalone`); the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Checked with real turns on OpenCode 2.4.5.
 
 ## Project menu (right-click a project)
 
@@ -91,6 +91,23 @@ Settings → Providers (`polaris-core/src/setup.rs`) shows each CLI's version an
 ## Isolation
 
 Off unless you turn it on: per project (the composer's button, the project menu or Settings) or for new projects (Settings → General). An isolated turn runs in bubblewrap (`polaris-core/src/sandbox.rs`): a read-only system, an empty home, a private `/tmp` and the project folder (read-only too under Supervised access). Limits: the network stays on; the agents' own data (`~/.claude`, `~/.claude.json`, `~/.codex`, OpenCode's) stays writable so login and history work, except the files that make a CLI run something (settings, hooks, plugins, skills, commands, agents), which are read-only. Polaris creates missing ones of those as empty files so they can be locked. Inside the sandbox Codex runs without its own sandbox, which cannot nest.
+
+## Project panel
+
+The panel-right button in a chat's header shows or hides a tall panel beside the chat (`polaris-app/src/panel.rs`). Each section folds:
+
+- **Agents**: every agent in the project (this chat, the others working now or in the last two hours, with what each is doing); a click switches to it, **Add** starts another agent (any installed CLI) in the same folder. With _Tell each agent what the others are doing_ on (default), each prompt starts with a short briefing (`polaris-core/src/team.rs`): who else works in the folder, what they were asked, which files they changed, and to leave their work alone (no reverting, no discarding git commands). When agents ran at the same time, a turn's changed-files card keeps only the files its own tool calls named.
+- **Top**: the project's path, **Open folder** (the system's file manager: `xdg-open`, then `gio open`; a failure is shown) and **Copy path** (says "Copied").
+- **Files**: the folder as a tree (folders first, `.git` left out, read in the background and again after each turn). A click opens a file with its default program; launchers, scripts and executables open their folder instead, so nothing runs by accident.
+- **Git**: the branch, with a list of local branches to switch to (`git switch`; refused while an agent works in the project, and git's own message is shown when it refuses), uncommitted changes (a click shows the diff), and the last 25 commits (a click shows the commit).
+- **Context**: how full the context window is (Claude Code reports it on each message; other agents do not yet), the model, whether the session continues, messages, tool calls and files changed, and a button for a new chat with fresh context.
+- **Activity**: every command and tool call of the thread, newest first, updated live; running, done or failed; a click shows its output.
+
+A narrow chat (the panel open on a small window) shows the composer's access and effort as icons only.
+
+## Updates
+
+Settings → Updates (`polaris-core/src/update.rs`) checks GitHub (`https://github.com/staraepp/polaris.git`) when you press _Check for updates_: a private clone in `<home>/source` (no file history) is fetched and compared with the commit this build came from (`polaris-core/build.rs` records it as `POLARIS_COMMIT`). _Update_ asks first, then resets that clone to `origin/main`, builds it with your `cargo` (output on the card, up to 40 minutes), and moves the new `polaris` over the running one (Windows moves the old one aside first). _Restart now_ saves, starts the new program with the same arguments and quits; it waits while an agent works. The AppImage and the macOS app are not replaced: download those again.
 
 ## Pull requests
 
@@ -110,7 +127,7 @@ Settings → Connections adds SSH hosts and projects on them (`polaris-core/src/
 
 ## Look
 
-Modeled on the Electron app and checked against a screenshot of it (dark): one rounded window with the sidebar (#0c0c0c) and the page (#121212) split by a hairline, a green glow with faint blueprint art over the sidebar header, borderless thread cards (selected = soft fill), the header bot, a centered "What should we build in …?" with the composer for new threads, the composer card (#171717, model · effort · access separated by hairlines, a gray "Isolated" button) with the checkout / ref strip under it, the floating project panel (split chevrons, branch, Commit, Changes) and the footer icons (Settings, Home, Workspace, Tools, refresh). `icons.rs` has Lucide icons as inline SVGs (ISC, `assets/lucide-NOTICE.md`). Settings has the Electron app's sections; what a section leaves out is said above or below.
+Modeled on the Electron app and checked against a screenshot of it (dark): one rounded window with the sidebar (#0c0c0c) and the page (#121212) split by a hairline, a green glow with faint blueprint art over the sidebar header, borderless thread cards (selected = soft fill), the header bot, a centered "What should we build in …?" with the composer for new threads, the composer card (#171717, model · effort · access separated by hairlines, a gray "Isolated" button) with the checkout / ref strip under it, the project panel docked on the right (see below) and the footer icons (Settings, Home, Workspace, Tools, refresh). `icons.rs` has Lucide icons as inline SVGs (ISC, `assets/lucide-NOTICE.md`). Settings has the Electron app's sections; what a section leaves out is said above or below.
 
 ## Motion
 
@@ -122,7 +139,13 @@ For screenshots without a screen grabber: `POLARIS_HOME=/tmp/copy POLARIS_SHOT=/
 
 ## Composer pop-ups and usage
 
-Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened, on **Refresh**, at startup and every 5 minutes, so the composer knows the limits without the pop-up open (still read-only, and only the usage endpoint is called). Under 20 % left the composer shows "NN% left" in place of the gauge (amber under 20 %, red under 5 %); Settings → Appearance → _Always show usage left_ shows it all the time. The same pop-up, the dashboard and **Tools → Usage** also show Antigravity (`agy usage --json`) and OpenCode (`opencode stats` for the last 30 days, plus the Go plan limits when an OpenCode Go API key is stored); see `polaris-core/src/quota.rs`. Codex usage is not shown yet.
+Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened, on **Refresh**, at startup and every 5 minutes, so the composer knows the limits without the pop-up open (still read-only, and only the usage endpoint is called). Under 20 % left the composer shows "NN% left" in place of the gauge (amber under 20 %, red under 5 %); Settings → Appearance → _Always show usage left_ shows it all the time. The same pop-up, the dashboard and **Tools → Usage** also show Antigravity (`agy usage --json`) and OpenCode (`opencode stats` for the last 30 days, plus the Go plan limits when an OpenCode Go API key is stored); see `polaris-core/src/quota.rs`. Codex's limits come from `codex app-server`'s `account/rateLimits/read` (as the Electron app's probe; Codex asks OpenAI itself), read with the others. In a thread, the pop-up shows only that thread's agent, and the "NN% left" warning counts only the limits its model runs into: Claude's session and weekly plus the Opus or Sonnet weekly for that model, Codex's, and OpenCode Go's for `opencode-go/` models (OpenCode's free models have none). When the thread's limit is at 0 % or its last turn ended on a limit error, a bar over the composer says when it resets and has **Continue**, which sends "Continue where you left off." in the same session.
+
+**Model picker**: a filled star pins a model to the Starred tab and to the top of its agent's tab. OpenCode models show their maker's logo (Gemini, DeepSeek, Grok, Qwen, ...: `catalog::model_logo`, the SVGs in `assets/models/` from [Lobe Icons](https://github.com/lobehub/lobe-icons), MIT, notice next to them), also on the composer's model button.
+
+**Drafts and layout**: what you type and do not send stays with its thread (attachments too, until the app closes); switching threads swaps it, and drafts are saved in the state file (`Thread.draft`), so they are back after a restart. The window size, folded panel sections, open folders in the file tree, the Snoozed and Settled sections and the Usage and Import tabs are saved as `layout` in the state file and restored at start.
+
+**Computer threads**: a new thread's "or start a computer thread" moves it, before the first message, to the built-in _Computer_ project (your home folder, `Project.computer`); Ctrl+K → _New computer thread_ makes one directly.
 
 ## Added later
 
@@ -141,8 +164,16 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Work steps and typing
 
+- Click `inline code` in a reply to copy just that text (a toast says so); code blocks keep their Copy button.
+- Long commands and thinking previews wrap onto the next lines instead of running under the step's status.
 - A finished turn shows "Worked for …", a hairline and one bordered summary row ("Ran 5 commands and read 1 file"); a click lists every step. While a turn runs, its steps fold to one small, dim line with the current step; a click lists them all.
 - Printable keys that no focused widget takes, in an open chat with no dialog or pop-up, focus the composer and are typed at the end of the draft (`Msg::TypeAhead`).
+
+## Sidebar and dialogs
+
+- The sidebar is a bar along the left edge with a rounded inner edge and a soft shadow; the search field, thread cards (the open one outlined), section rows and the footer tray are rounded.
+- **Banner**: Settings → Appearance → Sidebar takes your own picture (copied to `<home>/banner-<time>.<ext>`) in place of the theme's artwork, 132 px tall and fading into the sidebar over its lower half. _Sidebar artwork_ and Calm mode hide it.
+- **Dialogs** (New chat, Add project, a diff, the command palette) open with a pop: they grow from 94 % with a slight overshoot while fading in. Behind them the window is blurred: for one frame the dialog is held back while the window is captured (`iced::window::screenshot`), a quarter-size copy is blurred off the UI thread (`app::frost_picture`) and fades in under a dim (`anim::Scrim`). If the capture does not come within 250 ms the dialog opens over the dim alone.
 
 ## New chat and custom font
 
@@ -151,7 +182,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Not ported yet
 
-Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, calm palette, pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), Codex usage limits, terminal, worktrees.
+Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, calm palette, pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), terminal, worktrees.
 
 ## Composer lists and copying
 
@@ -163,6 +194,6 @@ The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one t
 
 ## Discord Rich Presence
 
-Built in (`polaris-core/src/discord.rs`, after [claude-rpc](https://github.com/rar-file/claude-rpc), MIT): a background thread talks to Discord's local IPC socket, reconnects whenever Discord restarts and re-sends the card every 15 s. The card reads **Working with <model>** / **in Polaris** with Polaris's star awake, and **Idle with <model>** with the star asleep. The art is the two GIFs in `polaris-app/assets/discord/`, which Discord fetches by URL from this repository (pinned to a commit). It uses claude-rpc's Discord application (`Settings.discord_client_id` overrides the id; the name at the top of the card comes from that application). A _View on GitHub →_ button appears when the project's `origin` is on GitHub; Settings → Integrations can turn it, or the whole card, off.
+Built in (`polaris-core/src/discord.rs`, after [claude-rpc](https://github.com/rar-file/claude-rpc), MIT): a background thread talks to Discord's local IPC socket, reconnects whenever Discord restarts and re-sends the card every 15 s. The card reads **Working with <model>** / **In a project** (or **In <project> / <thread>** with _Show project and thread_ on, off by default) with Polaris's star awake, and **Idle with <model>** with the star asleep. The art is the two GIFs in `polaris-app/assets/discord/`, which Discord fetches by URL from this repository (pinned to a commit). It uses claude-rpc's Discord application (`Settings.discord_client_id` overrides the id; the name at the top of the card comes from that application). A _View on GitHub →_ button appears when the project's `origin` is on GitHub; Settings → Integrations can turn it, or the whole card, off.
 
 Discord's profile shows one card, so while Polaris shows its own it snoozes a running claude-rpc daemon with claude-rpc's pause marker (`$TMPDIR/claude-rpc/pause.json`, a 60 s lease refreshed every 15 s). `POLARIS_DISCORD_DEBUG=1` prints the IPC conversation to stderr.

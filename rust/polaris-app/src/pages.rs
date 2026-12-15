@@ -172,6 +172,11 @@ impl App {
             Some(Err(e)) => vec![note(t, e.clone())],
             None => vec![note(t, "Asking agy…")],
         };
+        let codex = match &self.codex_limits {
+            Some(Ok(w)) => cards(w, grey),
+            Some(Err(e)) => vec![note(t, e.clone())],
+            None => vec![note(t, "Asking codex…")],
+        };
         let opencode = match &self.opencode {
             Some(Ok(u)) => {
                 let mut list = cards(&u.go, grey);
@@ -190,6 +195,7 @@ impl App {
         };
         column![
             provider_block(t, "claude", plan.unwrap_or_else(|| "Claude".into()), claude),
+            provider_block(t, "codex", "Codex".into(), codex),
             provider_block(t, "antigravity", "Antigravity".into(), agy),
             provider_block(t, "opencode", "OpenCode".into(), opencode),
         ]

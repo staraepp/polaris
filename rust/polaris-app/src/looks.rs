@@ -46,6 +46,10 @@ pub enum LookMsg {
     Blur(u32),
     ApplyBlur,
     Ready(Option<image::Handle>),
+    /// Your own sidebar banner.
+    PickBanner,
+    BannerFile(Option<PathBuf>),
+    RemoveBanner,
 }
 
 #[derive(Default)]
@@ -230,7 +234,21 @@ impl App {
                 }
                 self.looks.backdrop = handle;
             }
-            LookMsg::ThemeFile(None) | LookMsg::ImageFile(None) => {}
+            LookMsg::PickBanner => {
+                return Task::perform(dialog("Choose a sidebar banner", &["png", "jpg", "jpeg", "webp", "gif"]), |p| Msg::Look(LookMsg::BannerFile(p)));
+            }
+            LookMsg::BannerFile(Some(path)) => {
+                if let Err(e) = self.keep_banner(&path) {
+                    self.looks.note = Some(format!("{e:#}"));
+                }
+            }
+            LookMsg::RemoveBanner => {
+                if let Some(name) = self.store.state.settings.banner.take() {
+                    std::fs::remove_file(background_path(&name)).ok();
+                }
+                self.persist();
+            }
+            LookMsg::ThemeFile(None) | LookMsg::ImageFile(None) | LookMsg::BannerFile(None) => {}
         }
         Task::none()
     }
@@ -253,6 +271,45 @@ impl App {
         self.store.state.settings.background_enabled = true;
         self.persist();
         Ok(())
+    }
+
+    /// Copies the picked banner into Polaris's folder. A new name each time, so the picture is not served from cache.
+    fn keep_banner(&mut self, from: &Path) -> anyhow::Result<()> {
+        let ext = from.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
+        anyhow::ensure!(["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.as_str()), "Pick a PNG, JPEG, WebP or GIF picture.");
+        let size = std::fs::metadata(from)?.len();
+        anyhow::ensure!(size > 0 && size <= IMAGE_MAX_BYTES, "The picture must be under 25 MB.");
+        let home = polaris_core::store::home_dir();
+        polaris_core::store::private_dir(&home)?;
+        let name = format!("banner-{}.{ext}", polaris_core::model::now_secs());
+        polaris_core::store::write_private(&home.join(&name), &std::fs::read(from)?)?;
+        if let Some(old) = self.store.state.settings.banner.replace(name) {
+            std::fs::remove_file(background_path(&old)).ok();
+        }
+        self.store.state.settings.sidebar_artwork = true;
+        self.persist();
+        Ok(())
+    }
+
+    pub fn s_banner(&self, t: Tokens) -> El<'_> {
+        let st = self.settings();
+        let small = |label: &'static str, msg: LookMsg, danger: bool| crate::settings_view::small_button(t, label, Msg::Look(msg), danger);
+        let mut buttons = row![small(if st.banner.is_some() { "Change…" } else { "Choose picture…" }, LookMsg::PickBanner, false)].spacing(8);
+        if st.banner.is_some() {
+            buttons = buttons.push(small("Remove", LookMsg::RemoveBanner, true));
+        }
+        let rows = vec![crate::settings_view::setting_row(
+            t,
+            "Banner",
+            "Your own picture at the top of the sidebar, fading into it. Without one the theme's artwork shows. It stays on this computer; Sidebar artwork below turns it off, and so does Calm mode.",
+            buttons.into(),
+        )];
+        crate::settings_view::card(t, Some("Sidebar"), rows)
+    }
+
+    /// The sidebar banner: your picture if you chose one.
+    pub fn banner_path(&self) -> Option<PathBuf> {
+        self.settings().banner.as_ref().map(|n| background_path(n)).filter(|p| p.is_file())
     }
 
     pub fn s_custom_themes(&self, t: Tokens) -> El<'_> {

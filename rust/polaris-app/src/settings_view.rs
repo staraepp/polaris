@@ -23,6 +23,7 @@ fn section_icon(s: Section) -> &'static str {
         Section::Storage => "hard-drive",
         Section::Connections => "link",
         Section::Archive => "archive",
+        Section::Updates => "download",
     }
 }
 
@@ -82,6 +83,7 @@ impl App {
             Section::ScheduledTasks => self.s_tasks(t),
             Section::SnapShots => self.s_snapshots(t),
             Section::Connections => self.s_connections(t),
+            Section::Updates => self.s_updates(t),
         };
         let page = container(body.spacing(26)).padding(Padding { top: 22.0, right: 24.0, bottom: 40.0, left: 24.0 });
         smooth(t, container(container(page).max_width(896)).center_x(Length::Fill), key_of(&s.label()), false)
@@ -211,6 +213,7 @@ impl App {
             self.themes(t),
             self.s_custom_themes(t),
             self.s_background(t),
+            self.s_banner(t),
             card(
                 t,
                 Some("Interface"),
@@ -258,7 +261,7 @@ impl App {
                 setting_row(
                     t,
                     "Rich Presence",
-                    "Shows \"Working with <model>, in Polaris\" and the Polaris star on your Discord profile. Needs the Discord desktop app; it connects by itself whenever Discord is running, and pauses claude-rpc's card while Polaris is open.",
+                    "Shows \"Working with <model>\" and the Polaris star on your Discord profile. Needs the Discord desktop app; it connects by itself whenever Discord is running, and pauses claude-rpc's card while Polaris is open.",
                     sw(t, st.discord, |_| Msg::Toggle(Flag::Discord)),
                 ),
                 setting_row(
@@ -266,6 +269,12 @@ impl App {
                     "Show the GitHub button",
                     "Links the project's GitHub repository on the card when it has one.",
                     sw(t, st.discord_show_project, |_| Msg::Toggle(Flag::DiscordProject)),
+                ),
+                setting_row(
+                    t,
+                    "Show project and thread",
+                    "The card says \"In <project> / <thread>\" instead of \"In a project\". Anyone who can see your Discord profile sees the names.",
+                    sw(t, st.discord_show_names, |_| Msg::Toggle(Flag::DiscordNames)),
                 ),
             ]
         )]

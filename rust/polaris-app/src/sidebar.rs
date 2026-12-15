@@ -75,8 +75,15 @@ impl App {
             tool("square-pen", new_thread),
         ]
         .spacing(8)
-        .align_y(Alignment::Center)
-        .padding([2, 12]);
+        .align_y(Alignment::Center);
+        // A rounded field, like the composer and the cards.
+        let field_bg = Color { a: (t.sidebar_control.a * 1.6).min(1.0), ..t.sidebar_control };
+        let search = container(container(search).padding(Padding { top: 4.0, right: 4.0, bottom: 4.0, left: 11.0 }).style(move |_| container::Style {
+            background: Some(Background::Color(field_bg)),
+            border: Border { color: crate::theme::edge(field_bg, t.border), width: 1.0, radius: 12.0.into() },
+            ..Default::default()
+        }))
+        .padding([0, 10]);
 
         let now = now_secs();
         let q = self.search.to_lowercase();
@@ -99,7 +106,7 @@ impl App {
         }
         snoozed.sort_by_key(|th| th.snoozed_until);
 
-        let mut cards = Column::new().spacing(4).padding([0, 8]);
+        let mut cards = Column::new().spacing(5).padding([0, 10]);
         if self.path_open {
             cards = cards.push(
                 text_input("Project folder path, then Enter", &self.path_input)
@@ -154,8 +161,8 @@ impl App {
             )
             .on_press(msg)
             .width(Length::Fill)
-            .padding([6, 18])
-            .flat(None, t.row_hover, t.muted_foreground, 8.0)
+            .padding([6, 12])
+            .flat(None, t.row_hover, t.muted_foreground, 12.0)
             .into()
         };
         let mut bottom = Column::new().spacing(1);
@@ -183,7 +190,7 @@ impl App {
         }
 
         let foot = |name: &'static str, msg: Msg, on: bool| -> El<'_> {
-            button(icon(name, t.s(16.0), if on { t.foreground } else { t.muted_foreground })).on_press(msg).padding(8).flat(on.then_some(t.accent), t.accent, t.muted_foreground, 8.0)
+            button(icon(name, t.s(16.0), if on { t.foreground } else { t.muted_foreground })).on_press(msg).padding(8).flat(on.then_some(t.accent), t.accent, t.muted_foreground, 12.0)
         };
         // Tool pages swap the footer for a way back, as in the web app.
         let footer: El<'_> = if matches!(self.page, Page::Skills | Page::Usage | Page::Import | Page::PullRequests) {
@@ -203,6 +210,13 @@ impl App {
             .into()
         };
 
+        // The footer sits in a rounded tray, like the cards above it.
+        let tray_bg = Color { a: (t.sidebar_control.a * 1.3).min(1.0), ..t.sidebar_control };
+        let footer = container(footer).padding(3).style(move |_| container::Style {
+            background: Some(Background::Color(tray_bg)),
+            border: Border { color: crate::theme::edge(tray_bg, t.border), width: 1.0, radius: 16.0.into() },
+            ..Default::default()
+        });
         let body = column![container(smooth(t, cards, 7, false)).height(Length::Fill), bottom, container(footer).padding(Padding { top: 0.0, right: 10.0, bottom: 10.0, left: 10.0 })].spacing(6);
         sidebar_frame(self, t, head.into(), column![search, body].spacing(10).into())
     }
@@ -248,15 +262,19 @@ impl App {
         let btn = button(card)
             .on_press(Msg::SelectThread(th.id.clone()))
             .width(Length::Fill)
-            .padding(Padding { top: 8.0, right: 10.0, bottom: 8.0, left: 10.0 })
+            .padding(Padding { top: 9.0, right: 11.0, bottom: 9.0, left: 11.0 })
             .style(move |_, status| button::Style {
                 background: matches!(status, button::Status::Pressed).then_some(Background::Color(Color { a: t.row_hover.a * 0.7, ..t.row_hover })),
                 text_color: t.foreground,
-                border: Border { radius: 10.0.into(), ..Default::default() },
+                border: Border { radius: 14.0.into(), ..Default::default() },
                 snap: false,
                 ..button::Style::default()
             });
-        mouse_area(crate::anim::hover(btn, t.row_hover, 10.0).selected(active, t.accent, None))
+        let card = container(crate::anim::hover(btn, t.row_hover, 14.0).selected(active, t.accent, None)).style(move |_| container::Style {
+            border: Border { color: if active { crate::theme::edge(t.sidebar, Color { a: 0.5, ..t.border }) } else { Color::TRANSPARENT }, width: if active { 1.0 } else { 0.0 }, radius: 14.0.into() },
+            ..Default::default()
+        });
+        mouse_area(card)
             .on_enter(Msg::Hover(th.id.clone()))
             .on_exit(Msg::Unhover(th.id.clone()))
             .on_right_press(Msg::OpenThreadMenu(th.id.clone()))
@@ -356,6 +374,9 @@ pub fn back_button<'a>(t: Tokens, msg: Msg) -> El<'a> {
         .into()
 }
 
+/// How tall the banner is; the lower part fades into the sidebar.
+const BANNER: f32 = 132.0;
+
 /// Header over body, with the artwork behind the header and the search row.
 pub fn sidebar_frame<'a>(app: &App, t: Tokens, head: El<'a>, body: El<'a>) -> El<'a> {
     let st = app.settings();
@@ -363,11 +384,19 @@ pub fn sidebar_frame<'a>(app: &App, t: Tokens, head: El<'a>, body: El<'a>) -> El
     if !st.sidebar_artwork || st.calm {
         return col.into();
     }
-    let picture = image(header_art(&st.theme, t.dark))
-        .width(Length::Fill)
-        .height(Length::Fixed(80.0))
-        .content_fit(iced::ContentFit::Cover)
-        .border_radius(iced::border::top_left(11.0));
+    let handle = match app.banner_path() {
+        Some(path) => image::Handle::from_path(path),
+        None => header_art(&st.theme, t.dark),
+    };
+    let picture = image(handle).width(Length::Fill).height(Length::Fixed(BANNER)).content_fit(iced::ContentFit::Cover).border_radius(iced::border::top_left(11.0));
+    // A long fade from the picture into the sidebar, so it has no hard edge.
+    let bg = app.sidebar_bg(t);
+    let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+        .add_stop(0.0, Color { a: 0.0, ..bg })
+        .add_stop(0.35, Color { a: 0.15, ..bg })
+        .add_stop(0.75, Color { a: 0.75, ..bg })
+        .add_stop(1.0, bg);
+    let veil = container(space()).width(Length::Fill).height(Length::Fixed(BANNER)).style(move |_| container::Style { background: Some(Background::Gradient(fade.into())), ..Default::default() });
     // The column is the base layer so it sets the size; the art sits under it.
-    stack![col].push_under(column![picture].width(Length::Fill).height(Length::Fill)).into()
+    stack![col].push_under(column![stack![picture, veil]].width(Length::Fill).height(Length::Fill)).into()
 }
