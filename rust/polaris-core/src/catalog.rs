@@ -190,6 +190,47 @@ pub const LEVELS: &[Level] = &[
 
 pub const DEFAULT_LEVEL: &str = "medium";
 
+/// Which reasoning levels each model offers, as `(provider, part of the model id, levels)`.
+/// The first row whose provider matches and whose part is in the id wins; an empty part
+/// matches every model of that provider (also a thread with no model picked).
+/// Ultracode and Ultrathink are Claude Code keywords; Codex has no level above `xhigh`, and
+/// OpenCode's variants stop at `max`, so those agents do not list what would repeat a level.
+const MODEL_LEVELS: &[(ProviderKind, &str, &[&str])] = &[
+    (ProviderKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]),
+    (ProviderKind::Claude, "fable", &["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]),
+    (ProviderKind::Claude, "haiku", &["low", "medium", "high"]),
+    (ProviderKind::Claude, "", &["low", "medium", "high", "max", "ultrathink"]),
+    (ProviderKind::Codex, "", &["low", "medium", "high", "xhigh"]),
+    (ProviderKind::OpenCode, "", &["low", "medium", "high", "max"]),
+];
+
+/// The reasoning levels the effort picker offers for a model, in `LEVELS` order.
+pub fn levels_for(provider: ProviderKind, model: Option<&str>) -> Vec<&'static Level> {
+    let id = model.unwrap_or_default().to_ascii_lowercase();
+    let ids = MODEL_LEVELS.iter().find(|(p, part, _)| *p == provider && id.contains(part)).map(|(_, _, l)| *l).unwrap_or(&["low", "medium", "high"]);
+    LEVELS.iter().filter(|l| ids.contains(&l.id)).collect()
+}
+
+/// The level a turn runs with: the picked one when the model offers it, else the closest
+/// one it does (Ultracode falls to Extra High or Max, Ultrathink to High), else Medium.
+pub fn effective_level(provider: ProviderKind, model: Option<&str>, effort: Option<&str>) -> &'static str {
+    let offered = levels_for(provider, model);
+    let has = |id: &str| offered.iter().find(|l| l.id == id).map(|l| l.id);
+    let wanted = effort.unwrap_or(DEFAULT_LEVEL);
+    let fallbacks: &[&str] = match wanted {
+        "ultracode" => &["ultracode", "xhigh", "max", "high"],
+        "ultrathink" => &["ultrathink", "high"],
+        "max" => &["max", "xhigh", "high"],
+        "xhigh" => &["xhigh", "max", "high"],
+        _ => &[],
+    };
+    has(wanted)
+        .or_else(|| fallbacks.iter().find_map(|f| has(f)))
+        .or_else(|| has(DEFAULT_LEVEL))
+        .or_else(|| offered.first().map(|l| l.id))
+        .unwrap_or(DEFAULT_LEVEL)
+}
+
 pub fn level_label(id: &str) -> &'static str {
     LEVELS.iter().find(|l| l.id == id).map(|l| l.label).unwrap_or("Medium")
 }
@@ -321,5 +362,32 @@ mod tests {
         assert_eq!(Access::Supervised.codex_sandbox(true), "danger-full-access", "the outer sandbox mounts the project read-only");
         assert_eq!(Access::Supervised.codex_sandbox(false), "read-only");
         assert_eq!(default_model(ProviderKind::Codex).id, "gpt-6-astra");
+    }
+
+    #[test]
+    fn levels_follow_the_model() {
+        let ids = |p, m| levels_for(p, m).iter().map(|l| l.id).collect::<Vec<_>>();
+        assert_eq!(ids(ProviderKind::Claude, Some("claude-opus-5-5")).len(), LEVELS.len(), "Opus offers every level");
+        assert!(!ids(ProviderKind::Claude, Some("claude-sonnet-5-5")).contains(&"ultracode"));
+        assert!(!ids(ProviderKind::Claude, Some("claude-haiku-5-5")).contains(&"max"));
+        assert_eq!(ids(ProviderKind::Claude, None), ids(ProviderKind::Claude, Some("claude-sonnet-5-5")), "no pick is Sonnet");
+        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6-astra")), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(ids(ProviderKind::OpenCode, Some("opencode/big-pickle")), ["low", "medium", "high", "max"]);
+        for m in models() {
+            assert!(ids(m.provider, Some(m.id)).contains(&DEFAULT_LEVEL), "{} offers the default", m.id);
+        }
+    }
+
+    #[test]
+    fn a_level_the_model_lacks_falls_to_the_closest() {
+        assert_eq!(effective_level(ProviderKind::Claude, Some("claude-opus-5-5"), Some("ultracode")), "ultracode");
+        assert_eq!(effective_level(ProviderKind::Claude, Some("claude-sonnet-5-5"), Some("ultracode")), "max");
+        assert_eq!(effective_level(ProviderKind::Codex, None, Some("ultracode")), "xhigh");
+        assert_eq!(effective_level(ProviderKind::Codex, None, Some("max")), "xhigh");
+        assert_eq!(effective_level(ProviderKind::OpenCode, None, Some("xhigh")), "max");
+        assert_eq!(effective_level(ProviderKind::Codex, None, Some("ultrathink")), "high");
+        assert_eq!(effective_level(ProviderKind::Claude, Some("claude-haiku-5-5"), Some("max")), "high");
+        assert_eq!(effective_level(ProviderKind::Claude, None, None), "medium");
+        assert_eq!(effective_level(ProviderKind::Codex, None, Some("bogus")), "medium");
     }
 }

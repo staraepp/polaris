@@ -26,6 +26,45 @@ pub fn list_dir(dir: &Path) -> Vec<Entry> {
     out
 }
 
+/// Folders a search never walks into: version control, dependencies and build output.
+const SKIP: &[&str] = &[".git", "node_modules", "target", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".cache"];
+
+/// Files and folders under `dir` whose name contains `query` (no case), as paths relative to
+/// `dir`, shortest first, at most `limit`. Walks at most `budget` entries, so a huge folder
+/// answers quickly, and skips the folders in `SKIP`.
+pub fn search(dir: &Path, query: &str, limit: usize, budget: usize) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return vec![];
+    }
+    let (mut out, mut seen, mut queue) = (vec![], 0usize, std::collections::VecDeque::from([dir.to_path_buf()]));
+    while let Some(d) = queue.pop_front() {
+        let Ok(read) = std::fs::read_dir(&d) else { continue };
+        for e in read.flatten() {
+            seen += 1;
+            if seen > budget {
+                queue.clear();
+                break;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            // No following links here: a link to a parent folder would loop.
+            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+            if is_dir && SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            if name.to_lowercase().contains(&q) {
+                out.push(e.path().strip_prefix(dir).unwrap_or(&e.path()).to_string_lossy().into_owned());
+            }
+            if is_dir {
+                queue.push_back(e.path());
+            }
+        }
+    }
+    out.sort_by_key(|p| (p.len(), p.to_lowercase()));
+    out.truncate(limit);
+    out
+}
+
 /// Files that would start a program when opened with the default app:
 /// desktop launchers, Windows programs and scripts, and anything executable.
 pub fn launches_something(path: &Path) -> bool {
@@ -57,6 +96,12 @@ mod tests {
         std::fs::write(dir.join("A.md"), "").unwrap();
         let names: Vec<String> = list_dir(&dir).into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["src", "A.md", "b.txt"]);
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::fs::write(dir.join("src/deep/main.rs"), "").unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/main")).unwrap();
+        assert_eq!(search(&dir, "MAIN", 10, 1000), ["src/deep/main.rs"].map(|p| p.replace('/', std::path::MAIN_SEPARATOR_STR)), "skips dependencies, ignores case");
+        assert_eq!(search(&dir, "", 10, 1000), Vec::<String>::new());
+        assert!(search(&dir, "b", 10, 1).len() <= 1, "stops at the budget");
         assert!(launches_something(Path::new("x/run.desktop")));
         assert!(!launches_something(&dir.join("A.md")));
         std::fs::remove_dir_all(&dir).unwrap();

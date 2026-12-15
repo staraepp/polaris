@@ -184,8 +184,23 @@ impl Store {
         self.state.threads.iter_mut().find(|t| t.id == id)
     }
 
+    /// Adds another agent to a thread (to its lead, when `thread_id` is itself an added one):
+    /// a thread of its own in the same project, shown as a tab of the lead.
+    pub fn add_agent(&mut self, thread_id: &str, provider: ProviderKind) -> Result<String> {
+        let lead_id = self.state.lead_of(thread_id).to_owned();
+        let lead = self.state.threads.iter().find(|t| t.id == lead_id).context("That thread no longer exists.")?;
+        let mut t = Thread::new(new_id("thread"), lead.project_id.clone(), provider, lead.title.clone(), now_secs());
+        t.access = lead.access;
+        t.lead = Some(lead_id);
+        let id = t.id.clone();
+        self.state.threads.push(t);
+        self.save()?;
+        Ok(id)
+    }
+
+    /// Deletes a thread, with the agents added to it.
     pub fn delete_thread(&mut self, id: &str) -> Result<()> {
-        self.state.threads.retain(|t| t.id != id);
+        self.state.threads.retain(|t| t.id != id && t.lead.as_deref() != Some(id));
         self.save()
     }
 }
@@ -222,6 +237,32 @@ mod tests {
         assert!(s.state.projects.is_empty() && s.state.threads.is_empty());
         assert!(s.thread_mut(&t).is_none());
         assert!(proj.exists(), "deleting never touches the folder");
+    }
+
+    #[test]
+    fn agents_join_a_thread() {
+        let dir = tmp("crew");
+        let proj = tmp("crew-proj");
+        let mut s = Store::open(dir.join("s.json")).unwrap();
+        let p = s.add_project(&proj).unwrap();
+        let lead = s.add_thread(&p, ProviderKind::Claude).unwrap();
+        let other = s.add_thread(&p, ProviderKind::Claude).unwrap();
+        let a = s.add_agent(&lead, ProviderKind::Codex).unwrap();
+        // Adding from an added agent joins the same lead, not a chain.
+        let b = s.add_agent(&a, ProviderKind::OpenCode).unwrap();
+        let ids = |s: &Store, id: &str| s.state.crew(id).iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&s, &lead), [lead.clone(), a.clone(), b.clone()]);
+        assert_eq!(ids(&s, &b), ids(&s, &lead), "any agent finds the whole crew");
+        assert_eq!(s.state.lead_of(&b), lead);
+        assert_eq!(ids(&s, &other), vec![other.clone()]);
+        let reopened = Store::open(dir.join("s.json")).unwrap();
+        assert_eq!(ids(&reopened, &a), ids(&s, &lead), "kept in the state file");
+
+        s.delete_thread(&a).unwrap();
+        assert_eq!(ids(&s, &lead), [lead.clone(), b.clone()], "removing one agent keeps the others");
+        s.delete_thread(&lead).unwrap();
+        assert!(s.thread_mut(&b).is_none(), "deleting the thread deletes its agents");
+        assert!(s.thread_mut(&other).is_some());
     }
 
     #[test]

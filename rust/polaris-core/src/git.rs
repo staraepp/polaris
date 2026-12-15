@@ -30,6 +30,24 @@ pub fn info(dir: &Path) -> Option<GitInfo> {
     Some(g)
 }
 
+/// Commits the branch is ahead of and behind its upstream, from the last fetch (nothing is
+/// fetched here). `None` without an upstream.
+pub fn ahead_behind(dir: &Path) -> Option<(usize, usize)> {
+    parse_ahead_behind(&git(dir, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])?)
+}
+
+fn parse_ahead_behind(out: &str) -> Option<(usize, usize)> {
+    let mut it = out.split_whitespace().map(|n| n.parse::<usize>().ok());
+    Some((it.next()??, it.next()??))
+}
+
+/// Per-file uncommitted changes, sorted by path (see `snapshot`).
+pub fn changes(dir: &Path) -> Vec<FileChange> {
+    let mut v: Vec<FileChange> = snapshot(dir).into_iter().map(|(path, (added, removed))| FileChange { path, added, removed }).collect();
+    v.sort_by(|a, b| a.path.cmp(&b.path));
+    v
+}
+
 use crate::model::FileChange;
 use std::collections::HashMap;
 
@@ -155,6 +173,13 @@ mod tests {
         let c = parse_commits(&out);
         assert_eq!(c.len(), 1);
         assert_eq!((c[0].hash.as_str(), c[0].subject.as_str(), c[0].when.as_str()), ("abc123", "Fix it", "2 hours ago"));
+    }
+
+    #[test]
+    fn ahead_behind_parses() {
+        assert_eq!(parse_ahead_behind("2\t5\n"), Some((2, 5)));
+        assert_eq!(parse_ahead_behind(""), None);
+        assert_eq!(parse_ahead_behind("x 1"), None);
     }
 
     #[test]

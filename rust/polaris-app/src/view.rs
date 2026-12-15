@@ -584,16 +584,25 @@ impl App {
         let mood = mood_for(running, thread.updated_at);
         let left: El<'_> = row![
             // The header bot is the live one, as in the Electron app.
-            tinted_bot(t, pname, t.s(26.0), mood, !calm, effort_tone(t, thread.effort.as_deref())),
+            tinted_bot(t, pname, t.s(26.0), mood, !calm, effort_tone(t, Some(thread.level()))),
             project_bot(t, pname, t.s(16.0), mood, false),
             text(pname).size(t.s(13.0)).color(t.muted_foreground),
             text("/").size(t.s(13.0)).color(t.muted_foreground),
-            text(&thread.title).size(t.s(13.0)).wrapping(Wrapping::None),
+            // An added agent shows its thread's title.
+            text(self.thread(self.store.state.lead_of(&thread.id)).map_or(thread.title.as_str(), |l| l.title.as_str())).size(t.s(13.0)).wrapping(Wrapping::None),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
         .into();
         let right: El<'_> = row![
+            button(
+                row![icon("bot", t.s(14.0), t.muted_foreground), text("Add agent").size(t.s(12.0)).color(t.muted_foreground)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            )
+            .on_press(Msg::ToggleAddAgent)
+            .padding([6, 10])
+            .flat(self.adding_agent.then_some(t.accent), t.accent, t.muted_foreground, 8.0),
             button(
                 row![icon("refresh-cw", t.s(13.0), t.muted_foreground), text("New chat").size(t.s(12.0)).color(t.muted_foreground)]
                     .spacing(6)
@@ -631,7 +640,7 @@ impl App {
         msgs = self.timeline(t, thread, msgs);
         if running && !self.settings().calm {
             let thinking = matches!(thread.messages.last(), Some(Message::Thinking { .. }));
-            let tier = fx::tier_for(Some(thread.effort.as_deref().unwrap_or(polaris_core::catalog::DEFAULT_LEVEL)));
+            let tier = fx::tier_for(Some(thread.level()));
             let ink = fx::look(tier, t.dark)
                 .and_then(|l| if l.rainbow { Some(fx::hsl(300.0, 0.95, 0.62)) } else { l.palette.first().copied() })
                 .unwrap_or(t.primary_text);
@@ -677,6 +686,10 @@ impl App {
             .spacing(22)
             .align_x(Alignment::Center);
             let main: El<'_> = container(center).center(Length::Fill).padding(Padding { bottom: 60.0, ..Padding::ZERO }).into();
+            let main: El<'_> = match self.crew_strip(t, thread) {
+                Some(strip) => column![strip, main].into(),
+                None => main,
+            };
             return column![top, self.beside_panel(t, thread, project, main)].into();
         }
         let feed = container(smooth(
@@ -687,7 +700,11 @@ impl App {
         ))
         .height(Length::Fill);
 
-        let main: El<'_> = column![feed, self.composer(t, thread, project, running)].into();
+        let mut main = Column::new();
+        if let Some(strip) = self.crew_strip(t, thread) {
+            main = main.push(strip);
+        }
+        let main: El<'_> = main.push(feed).push(self.composer(t, thread, project, running)).into();
         column![top, self.beside_panel(t, thread, project, main)].into()
     }
 
@@ -1024,7 +1041,7 @@ impl App {
         let editor = text_editor(&self.editor)
             .id(crate::app::COMPOSER_ID)
             .font(crate::uifont::current())
-            .placeholder("Ask for changes, send follow-ups, or attach images")
+            .placeholder(self.composer_hint(thread))
             .on_action(Msg::Editor)
             .height(iced::Length::Shrink)
             .min_height(48)
@@ -1061,7 +1078,7 @@ impl App {
             PopupKind::Model,
             false,
         );
-        let level = thread.effort.as_deref().unwrap_or(polaris_core::catalog::DEFAULT_LEVEL);
+        let level = thread.level();
         // A narrow chat (the project panel is open) keeps the icons and drops labels, so Send stays in view.
         let width = self.chat_width();
         let effort_pill = crate::popups::pill(
@@ -1183,7 +1200,7 @@ impl App {
                 ..Default::default()
             })
             .into();
-        let tier = fx::tier_for(Some(thread.effort.as_deref().unwrap_or(polaris_core::catalog::DEFAULT_LEVEL)));
+        let tier = fx::tier_for(Some(thread.level()));
         let st = self.settings();
         // A turn is "heavy" at a high reasoning level or after a dozen tool calls.
         let heavy = fx::heavy_tier(tier) || self.tool_calls.get(&thread.id).copied().unwrap_or(0) >= 12;

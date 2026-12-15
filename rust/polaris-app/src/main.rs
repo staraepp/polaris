@@ -10,6 +10,7 @@ mod app;
 mod beam;
 mod orbs;
 mod pages;
+mod crew;
 mod panel;
 mod palette;
 mod palettes;

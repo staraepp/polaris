@@ -113,10 +113,12 @@ impl App {
     }
 
     fn effort_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
-        let cur = thread.effort.as_deref().unwrap_or(catalog::DEFAULT_LEVEL);
+        let cur = thread.level();
         let mut col = Column::new().spacing(1);
-        col = col.push(container(text("Reasoning").size(t.s(11.0)).color(t.muted_foreground)).padding([6, 10]));
-        for l in catalog::LEVELS {
+        // Only the levels this model offers.
+        let model = catalog::model_name(thread.provider, thread.model.as_deref());
+        col = col.push(container(text(format!("Reasoning · {model}")).size(t.s(11.0)).color(t.muted_foreground).wrapping(crate::uifont::Wrapping::WordOrGlyph)).padding([6, 10]));
+        for l in catalog::levels_for(thread.provider, thread.model.as_deref()) {
             let mut c = column![text(l.label).size(t.s(13.0))].spacing(2);
             if !l.hint.is_empty() {
                 c = c.push(text(l.hint).size(t.s(11.0)).color(t.muted_foreground));

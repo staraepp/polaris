@@ -369,6 +369,9 @@ pub enum Msg {
     UsageLoaded(Result<polaris_core::usage::Usage, String>),
     Shot(iced::window::Screenshot),
     FreshOpen,
+    /// Show this agent of a thread (its tab).
+    PickAgent(String),
+    ToggleAddAgent,
     FreshClose,
     FreshStart(Fresh),
     PickFont,
@@ -556,6 +559,10 @@ pub struct App {
     pub importing: bool,
     /// The "new chat" dialog is open.
     pub fresh_open: bool,
+    /// Per thread with several agents: the agent tab seen last, opened again from the sidebar.
+    pub crew_tab: HashMap<String, String>,
+    /// The chat's "Add agent" choices are showing.
+    pub adding_agent: bool,
     /// Installed font families for the picker, read when Appearance opens.
     pub font_families: Vec<String>,
     /// Threads with a turn in flight, and what each is doing.
@@ -673,6 +680,8 @@ impl App {
             sources: vec![],
             importing: false,
             fresh_open: false,
+            crew_tab: HashMap::new(),
+            adding_agent: false,
             font_families: vec![],
             live: HashMap::new(),
             tool_calls: HashMap::new(),
@@ -1130,6 +1139,12 @@ impl App {
             },
             Msg::SelectThread(id) => {
                 (self.panel.note, self.panel.picking) = (None, false);
+                self.adding_agent = false;
+                // A thread with several agents opens on the tab seen last.
+                let id = match self.crew_tab.get(&id) {
+                    Some(tab) if self.thread(tab).is_some_and(|t| t.lead.as_deref() == Some(id.as_str())) => tab.clone(),
+                    _ => id,
+                };
                 self.markdown_for(&id);
                 self.active_thread = Some(id);
                 self.menu = None;
@@ -1338,6 +1353,10 @@ impl App {
                             t.session_id = None; // another provider cannot resume this session
                         }
                         t.model = Some(m.id.to_owned());
+                        // A level the new model lacks becomes the closest one it has.
+                        if t.effort.is_some() {
+                            t.effort = Some(t.level().to_owned());
+                        }
                     }
                     self.persist();
                 }
@@ -1798,12 +1817,23 @@ impl App {
             }
             Msg::DeleteThread(id) => {
                 self.thread_menu = None;
-                if let Some(h) = self.running.remove(&id) {
-                    h.abort();
+                // A thread goes with the agents added to it; an added agent goes alone.
+                let gone: Vec<String> = if self.thread(&id).is_some_and(|t| t.lead.is_some()) {
+                    vec![id.clone()]
+                } else {
+                    self.store.state.crew(&id).iter().map(|t| t.id.clone()).collect()
+                };
+                let lead = self.store.state.lead_of(&id).to_owned();
+                for g in &gone {
+                    if let Some(h) = self.running.remove(g) {
+                        h.abort();
+                    }
+                    self.md.remove(g);
+                    self.crew_tab.retain(|_, tab| tab != g);
                 }
-                self.md.remove(&id);
-                if self.active_thread.as_deref() == Some(&id) {
-                    self.active_thread = None;
+                if self.active_thread.as_ref().is_some_and(|a| gone.contains(a)) {
+                    // Closing one agent's tab shows the thread's lead.
+                    self.active_thread = (lead != id).then_some(lead);
                 }
                 let r = self.store.delete_thread(&id);
                 self.report(r);
@@ -1833,6 +1863,15 @@ impl App {
                 }
             }
             Msg::FreshOpen => self.fresh_open = true,
+            Msg::PickAgent(id) => {
+                let lead = self.store.state.lead_of(&id).to_owned();
+                self.crew_tab.insert(lead, id.clone());
+                self.panel.note = None;
+                self.markdown_for(&id);
+                self.active_thread = Some(id);
+                self.page = Page::Chat;
+            }
+            Msg::ToggleAddAgent => self.adding_agent = !self.adding_agent,
             Msg::FreshClose => self.fresh_open = false,
             Msg::FreshStart(mode) => return self.fresh_start(mode),
             Msg::PickAttachments => {
@@ -2019,7 +2058,8 @@ impl App {
 
     /// Where a thread belongs right now.
     pub fn place(&self, t: &Thread, now: u64) -> polaris_core::settle::Place {
-        polaris_core::settle::place(t, now, self.settings().auto_settle_days, self.running.contains_key(&t.id))
+        let running = self.store.state.crew(&t.id).iter().any(|a| self.running.contains_key(&a.id));
+        polaris_core::settle::place(t, now, self.settings().auto_settle_days, running)
     }
 
     fn report(&mut self, r: anyhow::Result<()>) {
@@ -2083,6 +2123,7 @@ impl App {
             t.messages.push(Message::User { text: prompt.clone(), attachments: attachments.clone() });
             t.updated_at = now_secs();
         }
+        self.touch_lead(&thread_id, true);
         self.md.entry(thread_id.clone()).or_default().push(None);
         self.persist();
 
@@ -2093,7 +2134,7 @@ impl App {
             attachments,
             session_id: thread.session_id.clone(),
             model: thread.model.clone(),
-            effort: thread.effort.clone(),
+            effort: thread.effort.is_some().then(|| thread.level().to_owned()),
             access: thread.access,
             sandbox: project.isolated && remote.is_none(),
             remote: remote.map(|(r, _)| r),
@@ -2117,6 +2158,21 @@ impl App {
         task
     }
 
+    /// Keeps a thread with several agents in step with them: an agent's activity moves the
+    /// thread up the sidebar, and a prompt to any of them brings it back to the inbox.
+    pub fn touch_lead(&mut self, agent_id: &str, revive: bool) {
+        let lead = self.store.state.lead_of(agent_id).to_owned();
+        if lead == agent_id {
+            return;
+        }
+        if let Some(t) = self.store.thread_mut(&lead) {
+            t.updated_at = now_secs();
+            if revive {
+                t.revive();
+            }
+        }
+    }
+
     /// Running threads in a project.
     pub fn running_in(&self, project_id: &str) -> Vec<String> {
         self.running.keys().filter(|id| self.thread(id).is_some_and(|t| t.project_id == project_id)).cloned().collect()
@@ -2133,7 +2189,8 @@ impl App {
             .filter(|t| t.project_id == me.project_id && t.id != me.id && !t.messages.is_empty())
             .filter_map(|t| {
                 let running = self.running.contains_key(&t.id);
-                let recent = now.saturating_sub(t.updated_at) <= polaris_core::team::RECENT_SECS;
+                let crew = self.store.state.lead_of(&t.id) == self.store.state.lead_of(&me.id);
+                let recent = crew || now.saturating_sub(t.updated_at) <= polaris_core::team::RECENT_SECS;
                 (running || recent).then(|| {
                     let doing = self.live.get(&t.id).map(|l| if l.thinking { "thinking".to_owned() } else { l.tool.clone().unwrap_or_else(|| "working".into()) });
                     polaris_core::team::Mate { thread: t, running, doing: if running { doing } else { None } }
@@ -2251,6 +2308,7 @@ impl App {
             }
             _ => {}
         }
+        self.touch_lead(thread_id, false);
         self.track_live(thread_id, &ev);
         self.markdown_for(thread_id);
         let Some(t) = self.store.state.threads.iter_mut().find(|t| t.id == thread_id) else { return };
