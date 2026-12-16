@@ -483,8 +483,8 @@ pub fn load_providers() -> Task<Msg> {
                     && !catalog::codex_models_known()
                 {
                     // The signed-in account's own list, from its app-server.
-                    if let Ok(Ok((list, default))) = tokio::time::timeout(std::time::Duration::from_secs(20), provider::codex::fetch_models(path)).await {
-                        catalog::set_codex_models(&list, default.as_deref());
+                    if let Ok(Ok((list, default, efforts))) = tokio::time::timeout(std::time::Duration::from_secs(20), provider::codex::fetch_models(path)).await {
+                        catalog::set_codex_models(&list, default.as_deref(), &efforts);
                     }
                 }
                 out.push((p, found));

@@ -50,6 +50,7 @@ static DISCOVERED_ACP: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::ne
 static DISCOVERED_AGY: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_CODEX: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_CODEX_DEFAULT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+static DISCOVERED_CODEX_EFFORTS: std::sync::RwLock<Vec<(&'static str, Vec<&'static str>)>> = std::sync::RwLock::new(Vec::new());
 static LEAKED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// Gives a string the `'static` lifetime `ModelInfo` wants, once per distinct value.
@@ -97,10 +98,12 @@ pub fn codex_models_known() -> bool {
     !DISCOVERED_CODEX.read().unwrap().is_empty()
 }
 
-/// Stores the signed-in account's Codex models and which one the server calls default.
-pub fn set_codex_models(list: &[(String, String)], default_id: Option<&str>) {
+/// Stores the signed-in account's Codex models, which one the server calls default, and the
+/// reasoning levels each model reported supporting.
+pub fn set_codex_models(list: &[(String, String)], default_id: Option<&str>, efforts: &[(String, Vec<String>)]) {
     *DISCOVERED_CODEX.write().unwrap() = list.iter().map(|(id, name)| ModelInfo { id: intern(id), name: intern(name), provider: ProviderKind::Codex }).collect();
     *DISCOVERED_CODEX_DEFAULT.write().unwrap() = default_id.map(intern);
+    *DISCOVERED_CODEX_EFFORTS.write().unwrap() = efforts.iter().map(|(id, levels)| (intern(id), levels.iter().map(|l| intern(l)).collect())).collect();
 }
 
 /// The app-server's default Codex model, once its list has been read.
@@ -108,12 +111,22 @@ pub fn codex_default_id() -> Option<&'static str> {
     *DISCOVERED_CODEX_DEFAULT.read().unwrap()
 }
 
-/// `(id, display name)` pairs plus the default id from a `model/list` result; hidden models
-/// and duplicates are left out, and the display name falls back to the id.
-pub fn parse_codex_models(result: &serde_json::Value) -> (Vec<(String, String)>, Option<String>) {
+/// Effort ids the picker has levels for; the server's `ultra` and `persistent` are modes of
+/// their own, not levels, so they are not offered.
+const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// What `model/list` gives: `(id, display name)` pairs, the server's default id, and the
+/// reasoning levels each model reported.
+pub type CodexModels = (Vec<(String, String)>, Option<String>, Vec<(String, Vec<String>)>);
+
+/// `(id, display name)` pairs, the default id, and per-model reasoning levels from a
+/// `model/list` result; hidden models and duplicates are left out, and the display name
+/// falls back to the id.
+pub fn parse_codex_models(result: &serde_json::Value) -> CodexModels {
     let mut seen = std::collections::HashSet::new();
     let mut list = vec![];
     let mut default = None;
+    let mut efforts = vec![];
     for m in result["data"].as_array().into_iter().flatten() {
         if m["hidden"].as_bool() == Some(true) {
             continue;
@@ -127,8 +140,19 @@ pub fn parse_codex_models(result: &serde_json::Value) -> (Vec<(String, String)>,
             default = Some(id.to_owned());
         }
         list.push((id.to_owned(), name.to_owned()));
+        let levels: Vec<String> = m["supportedReasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["reasoningEffort"].as_str())
+            .filter(|e| CODEX_EFFORTS.contains(e))
+            .map(str::to_owned)
+            .collect();
+        if !levels.is_empty() {
+            efforts.push((id.to_owned(), levels));
+        }
     }
-    (list, default)
+    (list, default, efforts)
 }
 
 /// Stores the output of `agy models`: a "Fetching…" line, then `id<TAB>name` per model.
@@ -280,19 +304,30 @@ pub const DEFAULT_LEVEL: &str = "medium";
 /// Which reasoning levels each model offers, as `(provider, part of the model id, levels)`.
 /// The first row whose provider matches and whose part is in the id wins; an empty part
 /// matches every model of that provider (also a thread with no model picked).
-/// Ultracode and Ultrathink are Claude Code keywords; Codex has no level above `xhigh`, and
-/// OpenCode's variants stop at `max`, so those agents do not list what would repeat a level.
+/// Ultracode and Ultrathink are Claude Code keywords; Codex levels come from `model/list`
+/// when known (this table is then only the fallback), and OpenCode's variants stop at `max`,
+/// so those agents do not list what would repeat a level.
 const MODEL_LEVELS: &[(ProviderKind, &str, &[&str])] = &[
     (ProviderKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]),
     (ProviderKind::Claude, "fable", &["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]),
     (ProviderKind::Claude, "haiku", &["low", "medium", "high"]),
     (ProviderKind::Claude, "", &["low", "medium", "high", "max", "ultrathink"]),
-    (ProviderKind::Codex, "", &["low", "medium", "high", "xhigh"]),
+    (ProviderKind::Codex, "", &["low", "medium", "high", "xhigh", "max"]),
     (ProviderKind::OpenCode, "", &["low", "medium", "high", "max"]),
 ];
 
 /// The reasoning levels the effort picker offers for a model, in `LEVELS` order.
+/// A Codex model the app-server listed offers exactly the levels it reported.
 pub fn levels_for(provider: ProviderKind, model: Option<&str>) -> Vec<&'static Level> {
+    if provider == ProviderKind::Codex {
+        let reported = model.and_then(|model| {
+            let all = DISCOVERED_CODEX_EFFORTS.read().unwrap();
+            all.iter().find(|(id, _)| id.eq_ignore_ascii_case(model)).map(|(_, levels)| levels.clone())
+        });
+        if let Some(levels) = reported.filter(|levels| !levels.is_empty()) {
+            return LEVELS.iter().filter(|l| levels.contains(&l.id)).collect();
+        }
+    }
     let id = model.unwrap_or_default().to_ascii_lowercase();
     let ids = MODEL_LEVELS.iter().find(|(p, part, _)| *p == provider && id.contains(part)).map(|(_, _, l)| *l).unwrap_or(&["low", "medium", "high"]);
     LEVELS.iter().filter(|l| ids.contains(&l.id)).collect()
@@ -330,7 +365,8 @@ pub fn effort_args(provider: ProviderKind, level: &str) -> (Option<&'static str>
         (_, "high") => (Some("high"), None),
         (_, "xhigh") => (Some("xhigh"), None),
         (ProviderKind::Claude, "max") => (Some("max"), None),
-        (ProviderKind::Codex | ProviderKind::OpenCode, "max") => (Some("xhigh"), None),
+        (ProviderKind::Codex, "max") => (Some("max"), None),
+        (ProviderKind::OpenCode, "max") => (Some("xhigh"), None),
         (_, "ultracode") => (Some("xhigh"), Some("ultracode")),
         (_, "ultrathink") => (Some("high"), Some("ultrathink")),
         _ => (Some("medium"), None),
@@ -456,7 +492,7 @@ mod tests {
     #[test]
     fn levels_and_modes() {
         assert_eq!(effort_args(ProviderKind::Claude, "ultrathink"), (Some("high"), Some("ultrathink")));
-        assert_eq!(effort_args(ProviderKind::Codex, "max").0, Some("xhigh"));
+        assert_eq!(effort_args(ProviderKind::Codex, "max").0, Some("max"));
         assert_eq!(Access::Full.claude_mode(), "bypassPermissions");
         assert_eq!(Access::AutoEdits.codex_sandbox(true), "danger-full-access");
         assert_eq!(Access::Supervised.codex_sandbox(true), "danger-full-access", "the outer sandbox mounts the project read-only");
@@ -471,7 +507,7 @@ mod tests {
         assert!(!ids(ProviderKind::Claude, Some("claude-sonnet-5-5")).contains(&"ultracode"));
         assert!(!ids(ProviderKind::Claude, Some("claude-haiku-5-5")).contains(&"max"));
         assert_eq!(ids(ProviderKind::Claude, None), ids(ProviderKind::Claude, Some("claude-sonnet-5-5")), "no pick is Sonnet");
-        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6.3-astra")), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6.3-astra")), ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(ids(ProviderKind::OpenCode, Some("opencode/big-pickle")), ["low", "medium", "high", "max"]);
         for m in models() {
             assert!(ids(m.provider, Some(m.id)).contains(&DEFAULT_LEVEL), "{} offers the default", m.id);
@@ -481,14 +517,16 @@ mod tests {
     #[test]
     fn codex_models_come_from_the_app_server_list() {
         let result = serde_json::json!({"data": [
-            {"id": "gpt-x", "displayName": "GPT X", "hidden": false, "isDefault": true},
+            {"id": "gpt-x", "displayName": "GPT X", "hidden": false, "isDefault": true,
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}, {"reasoningEffort": "max"}]},
             {"id": "gpt-y", "model": "gpt-y", "hidden": true},
             {"model": "gpt-z", "hidden": false},
             {"id": "gpt-x", "hidden": false},
         ]});
-        let (list, default) = parse_codex_models(&result);
+        let (list, default, efforts) = parse_codex_models(&result);
         assert_eq!(list, vec![("gpt-x".to_string(), "GPT X".to_string()), ("gpt-z".to_string(), "gpt-z".to_string())]);
         assert_eq!(default.as_deref(), Some("gpt-x"));
+        assert_eq!(efforts, vec![("gpt-x".to_string(), vec!["low".to_string(), "max".to_string()])]);
     }
 
     #[test]
@@ -496,7 +534,7 @@ mod tests {
         assert_eq!(effective_level(ProviderKind::Claude, Some("claude-opus-5-5"), Some("ultracode")), "ultracode");
         assert_eq!(effective_level(ProviderKind::Claude, Some("claude-sonnet-5-5"), Some("ultracode")), "max");
         assert_eq!(effective_level(ProviderKind::Codex, None, Some("ultracode")), "xhigh");
-        assert_eq!(effective_level(ProviderKind::Codex, None, Some("max")), "xhigh");
+        assert_eq!(effective_level(ProviderKind::Codex, None, Some("max")), "max");
         assert_eq!(effective_level(ProviderKind::OpenCode, None, Some("xhigh")), "max");
         assert_eq!(effective_level(ProviderKind::Codex, None, Some("ultrathink")), "high");
         assert_eq!(effective_level(ProviderKind::Claude, Some("claude-haiku-5-5"), Some("max")), "high");

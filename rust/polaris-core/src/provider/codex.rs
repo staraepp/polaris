@@ -148,9 +148,10 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
 }
 
 /// The signed-in account's models, asked from a short-lived app-server:
-/// (`(id, display name)` pairs, the server's default id). Hidden models are left out
-/// by [`crate::catalog::parse_codex_models`]. Pages are followed via `nextCursor`.
-pub async fn fetch_models(program: &std::path::Path) -> Result<(Vec<(String, String)>, Option<String>)> {
+/// (`(id, display name)` pairs, the server's default id, per-model reasoning levels).
+/// Hidden models are left out by [`crate::catalog::parse_codex_models`]. Pages are followed
+/// via `nextCursor`.
+pub async fn fetch_models(program: &std::path::Path) -> Result<crate::catalog::CodexModels> {
     let mut cmd = crate::platform::acmd(program);
     cmd.arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     let mut child = cmd.spawn().context("could not start codex")?;
