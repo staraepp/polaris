@@ -6,8 +6,11 @@
 //! - [`sandbox`]: runs an agent inside a bubblewrap container so it can only
 //!   touch the project folder.
 
+pub mod acp_registry;
+pub mod agy_usage;
 pub mod attachment;
 pub mod catalog;
+pub mod checkpoint;
 pub mod context;
 pub mod discord;
 pub mod files;
@@ -33,3 +36,4 @@ pub mod team;
 pub mod themes;
 pub mod update;
 pub mod usage;
+pub mod worktree;

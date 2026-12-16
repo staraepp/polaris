@@ -16,6 +16,8 @@ pub fn boot() -> Option<Task<Msg>> {
         Ok("effort") => Some(crate::app::PopupKind::Effort),
         Ok("access") => Some(crate::app::PopupKind::Access),
         Ok("usage") => Some(crate::app::PopupKind::Usage),
+        Ok("project") => Some(crate::app::PopupKind::DraftProject),
+        Ok("tune") => Some(crate::app::PopupKind::Tune),
         _ => None,
     };
     let fresh = std::env::var("POLARIS_SHOT_POPUP").as_deref() == Ok("fresh");

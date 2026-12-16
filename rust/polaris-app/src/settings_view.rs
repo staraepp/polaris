@@ -17,6 +17,7 @@ fn section_icon(s: Section) -> &'static str {
         Section::Keybindings => "keyboard",
         Section::SnapShots => "camera",
         Section::Providers => "bot",
+        Section::AcpAgents => "plug",
         Section::Integrations => "blocks",
         Section::ScheduledTasks => "calendar-clock",
         Section::SourceControl => "git-branch",
@@ -46,7 +47,7 @@ impl App {
         let st = self.settings();
         let ink = if st.sidebar_artwork && !st.calm { Color::WHITE } else { t.foreground };
         let head = iced::widget::mouse_area(
-            container(row![crate::icons::logo(t.s(17.0), st.sidebar_artwork && !st.calm), text("Polaris").size(t.s(14.0)).color(ink)].spacing(7).align_y(Alignment::Center))
+            container(row![crate::icons::sparkle(t.s(14.0), ink), text("Polaris").size(t.s(14.0)).color(ink)].spacing(6).align_y(Alignment::Center))
                 .padding(Padding { top: 15.0, right: 14.0, bottom: 11.0, left: 16.0 })
                 .width(Length::Fill),
         )
@@ -76,6 +77,7 @@ impl App {
             Section::Appearance => self.s_appearance(t),
             Section::Keybindings => self.s_keybindings(t),
             Section::Providers => self.s_providers(t),
+            Section::AcpAgents => self.s_acp(t),
             Section::SourceControl => self.s_source_control(t),
             Section::Storage => self.s_storage(t),
             Section::Archive => self.s_archive(t),
@@ -209,11 +211,13 @@ impl App {
             .align_y(Alignment::Center);
         column![
             card(t, Some("Calm"), vec![setting_row(t, "Calm mode", "Less movement: no beams, orbs, art or hopping bots. Your theme and effects come back when you turn it off.", sw(t, st.calm, |_| Msg::Toggle(Flag::Calm)))]),
+            self.s_mascot(t),
             self.schemes(t),
             self.themes(t),
             self.s_custom_themes(t),
             self.s_background(t),
             self.s_banner(t),
+            self.s_orbs(t),
             card(
                 t,
                 Some("Interface"),
@@ -224,7 +228,15 @@ impl App {
                     setting_row(t, "Always show usage left", "The composer shows the percent of usage left in place of the usage button once under 20 %. On shows it all the time.", sw(t, st.usage_always_show, |_| Msg::Toggle(Flag::UsageAlways))),
                 ]
             ),
-            card(t, Some("Typography"), vec![setting_row(t, "Text size", "Scales all text in the app.", stepper.into()), self.font_row(t, &seg)]),
+            card(
+                t,
+                Some("Typography"),
+                vec![
+                    setting_row(t, "Text size", "Scales all text in the app.", stepper.into()),
+                    self.font_row(t, &seg),
+                    setting_row(t, "Font smoothing", "Draws text a little heavier, as macOS and the Electron app do, so it reads crisp instead of thin. Takes effect after a restart.", sw(t, st.font_smoothing, |_| Msg::Toggle(Flag::FontSmoothing))),
+                ]
+            ),
         ]
     }
 

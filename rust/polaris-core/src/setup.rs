@@ -28,12 +28,16 @@ pub fn install_command(p: ProviderKind) -> &'static str {
             ProviderKind::Codex => "irm https://chatgpt.com/codex/install.ps1 | iex",
             // OpenCode publishes no Windows script; this needs Node.js.
             ProviderKind::OpenCode => "npm install -g opencode-ai",
+            ProviderKind::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
+            ProviderKind::Acp => "",
         }
     } else {
         match p {
             ProviderKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
             ProviderKind::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
             ProviderKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
+            ProviderKind::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            ProviderKind::Acp => "",
         }
     }
 }
@@ -55,7 +59,7 @@ fn installer(p: ProviderKind) -> (Command, &'static [&'static str]) {
 
 fn update_arg(p: ProviderKind) -> &'static str {
     match p {
-        ProviderKind::Claude | ProviderKind::Codex => "update",
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Acp => "update",
         ProviderKind::OpenCode => "upgrade",
     }
 }
@@ -70,7 +74,7 @@ pub fn shown(p: ProviderKind, action: Action) -> String {
 
 pub fn login_args(p: ProviderKind) -> &'static [&'static str] {
     match p {
-        ProviderKind::Codex => &["login"],
+        ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Acp => &["login"],
         ProviderKind::Claude | ProviderKind::OpenCode => &["auth", "login"],
     }
 }
@@ -102,6 +106,19 @@ pub fn parse_auth(p: ProviderKind, out: &str, ok: bool) -> Auth {
                 // An API key follows a dash, partly masked: leave it out.
                 Some(how) if ok => Auth::SignedIn(how.split(" - ").next().unwrap_or_default().to_owned()),
                 _ => Auth::Unknown,
+            }
+        }
+        // "Signed in as <address> (Google OAuth)." Only the method is kept, never the address.
+        ProviderKind::Acp => Auth::Unknown,
+        ProviderKind::Antigravity => {
+            let lower = out.to_ascii_lowercase();
+            if ok && lower.contains("signed in") {
+                let how = out.rsplit_once('(').and_then(|(_, r)| r.split_once(')')).map(|(m, _)| m.trim().to_owned()).unwrap_or_default();
+                Auth::SignedIn(how)
+            } else if lower.contains("not signed in") || (!ok && lower.contains("sign in")) {
+                Auth::SignedOut
+            } else {
+                Auth::Unknown
             }
         }
         ProviderKind::OpenCode => {
@@ -143,6 +160,8 @@ pub async fn check(p: ProviderKind) -> Status {
         // 2.x would otherwise start its background service to answer.
         ProviderKind::OpenCode if crate::provider::opencode::is_v2(&status.version) => &["auth", "list", "--standalone"],
         ProviderKind::OpenCode => &["auth", "list"],
+        ProviderKind::Antigravity => &["login", "--status"],
+        ProviderKind::Acp => return status,
     };
     if let Some((out, ok)) = output(&path, args).await {
         status.auth = parse_auth(p, &plain(&out), ok);
@@ -368,6 +387,10 @@ mod tests {
         assert_eq!(parse_auth(OpenCode, "└  0 credentials", true), Auth::SignedOut);
         assert_eq!(parse_auth(OpenCode, "OpenCode  Personal  stored", true), Auth::SignedIn(String::new()));
         assert_eq!(parse_auth(OpenCode, "", false), Auth::Unknown);
+        let agy = parse_auth(Antigravity, "Signed in as someone@example.com (Google OAuth).\n", true);
+        assert_eq!(agy, Auth::SignedIn("Google OAuth".into()), "the method, never the address");
+        assert_eq!(parse_auth(Antigravity, "Not signed in. Run `agy login`.", false), Auth::SignedOut);
+        assert_eq!(parse_auth(Antigravity, "", false), Auth::Unknown);
     }
 
     #[cfg(unix)]

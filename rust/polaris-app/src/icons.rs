@@ -146,6 +146,14 @@ pub fn logo<'a>(size: f32, on_art: bool) -> Svg<'a> {
     svg(svg::Handle::from_memory(doc)).width(Length::Fixed(size)).height(Length::Fixed(size))
 }
 
+/// The ✦ beside "Polaris" at the top of the sidebar, as in the Electron app.
+pub fn sparkle<'a>(size: f32, color: iced::Color) -> Svg<'a> {
+    svg(svg::Handle::from_memory(include_bytes!("../assets/sparkle.svg").as_slice()))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_, _| svg::Style { color: Some(color) })
+}
+
 /// An agent's own logo, as the Electron app draws it.
 pub fn provider_logo<'a, M: 'a>(provider: &str, size: f32, t: crate::theme::Tokens) -> iced::Element<'a, M> {
     let vector = |doc: &'static [u8]| svg(svg::Handle::from_memory(doc)).width(Length::Fixed(size)).height(Length::Fixed(size));
@@ -159,6 +167,7 @@ pub fn provider_logo<'a, M: 'a>(provider: &str, size: f32, t: crate::theme::Toke
                 vector(include_bytes!("../assets/providers/opencode-light.svg")).into()
             }
         }
+        "acp" => icon("plug", size, t.foreground).into(),
         _ => {
             static ANTIGRAVITY: std::sync::LazyLock<iced::widget::image::Handle> =
                 std::sync::LazyLock::new(|| iced::widget::image::Handle::from_bytes(include_bytes!("../assets/providers/antigravity.png").as_slice()));

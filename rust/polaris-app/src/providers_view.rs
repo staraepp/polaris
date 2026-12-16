@@ -78,9 +78,7 @@ impl App {
                 self.setup.checking = true;
                 return Task::perform(
                     async {
-                        let (a, b, c) = ProviderKind::ALL.into();
-                        let (a, b, c) = iced::futures::future::join3(setup::check(a), setup::check(b), setup::check(c)).await;
-                        vec![a, b, c]
+                        iced::futures::future::join_all(ProviderKind::ALL.map(setup::check)).await
                     },
                     |s| Msg::Setup(SetupMsg::Checked(s)),
                 );

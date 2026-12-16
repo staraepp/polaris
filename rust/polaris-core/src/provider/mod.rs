@@ -1,5 +1,8 @@
 //! Drivers for the agent CLIs. Each one runs a turn and emits [`AgentEvent`]s.
 
+pub mod acp;
+pub mod acp_agent;
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod opencode;
@@ -39,13 +42,20 @@ pub struct TurnRequest {
     pub sandbox: bool,
     /// Run on this machine over ssh; `project_dir` is then a folder there.
     pub remote: Option<crate::remote::Remote>,
+    /// The agent to run, for [`ProviderKind::Acp`].
+    pub acp: Option<crate::model::AcpAgent>,
 }
 
 /// The agent program: found on this computer, or by name on the remote one.
 fn program(req: &TurnRequest) -> Option<PathBuf> {
+    program_named(req, req.provider.binary())
+}
+
+/// The same for a program that is not the provider's own (an ACP agent's command).
+fn program_named(req: &TurnRequest, name: &str) -> Option<PathBuf> {
     match req.remote {
-        Some(_) => Some(req.provider.binary().into()),
-        None => locate(req.provider),
+        Some(_) => Some(name.into()),
+        None => locate_name(name),
     }
 }
 
@@ -66,6 +76,8 @@ pub async fn run_turn(req: TurnRequest, tx: UnboundedSender<AgentEvent>) {
         ProviderKind::Claude => claude::run(&req, &tx).await,
         ProviderKind::Codex => codex::run(&req, &tx).await,
         ProviderKind::OpenCode => opencode::run(&req, &tx).await,
+        ProviderKind::Antigravity => antigravity::run(&req, &tx).await,
+        ProviderKind::Acp => acp_agent::run(&req, &tx).await,
     };
     if let Err(e) = result {
         let _ = tx.send(AgentEvent::Error(format!("{e:#}")));
@@ -101,8 +113,17 @@ fn version_key(path: &std::path::Path) -> Vec<u32> {
 
 /// Finds the agent binary on `$PATH` (or common install dirs).
 pub fn locate(provider: ProviderKind) -> Option<PathBuf> {
+    locate_name(provider.binary())
+}
+
+/// Finds a program by name on `$PATH` or in the usual install folders; an absolute path stands for itself.
+pub fn locate_name(name: &str) -> Option<PathBuf> {
+    let direct = std::path::Path::new(name);
+    if direct.is_absolute() {
+        return direct.is_file().then(|| direct.to_owned());
+    }
     let path = crate::platform::join_path(&std::env::var("PATH").unwrap_or_default(), home_bins(&crate::platform::home()));
-    crate::sandbox::find_in_path(provider.binary(), &path)
+    crate::sandbox::find_in_path(name, &path)
 }
 
 pub(crate) fn short(s: &str, max: usize) -> String {

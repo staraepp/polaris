@@ -39,7 +39,8 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 | `claude` ([Claude Code](https://claude.com/claude-code)), `codex`, `opencode` | the agents themselves; Settings → Providers installs, updates and signs in |
 | `git`                                                                         | branch and changes in the project panel, cloning projects                  |
 | `curl`                                                                        | usage limits and the model price list                                      |
-| `agy`, `opencode`                                                             | their usage in Tools → Usage                                               |
+| `agy` ([Antigravity CLI](https://antigravity.google/docs/cli/install))        | the Antigravity agent, its models and its usage                            |
+| `opencode`                                                                    | its usage in Tools → Usage                                                 |
 | `fc-list` (fontconfig)                                                        | the installed-font picker in Settings → Appearance                         |
 | `kdialog` or `zenity`                                                         | "Choose folder", font, theme and background dialogs                        |
 | `xdg-open`                                                                    | opening folders and links                                                  |
@@ -78,6 +79,7 @@ State is one JSON file, `$POLARIS_HOME/rust-state.json` (default `~/.polaris`).
 
 - **Claude Code**: `claude -p --output-format stream-json --include-partial-messages`, prompt over stdin, one process per turn, continued with `--resume <session>`.
 - **Codex**: `codex app-server` (JSON-RPC over stdio): `initialize` → `thread/start` or `thread/resume` → `turn/start`. Written from the generated schema in `packages/effect-codex-app-server`; started against a real Codex inside isolation, but **a complete turn is not yet confirmed** (the test account was out of usage). Approvals are off (`approvalPolicy: never`).
+- **Antigravity**: `agy acp`, the CLI's own Agent Client Protocol server (`provider/acp.rs`, a generic ACP client, and `provider/antigravity.rs`): `initialize` → `authenticate` (`oauth-personal`, the `agy login` sign-in; no browser flow here) → `session/new` or `session/resume` → model → `session/prompt`, with `session/update` turned into the same events as the other agents. No runtime is downloaded: it uses the `agy` you installed. Models come from `agy models` (asked once per run, when the model picker opens); each carries its effort in its id (`…-high`), so an effort you pick in the composer moves the model to that variant when the account has it. Polaris has no approval dialog, so a permission request is answered from the thread's access level: Full and Auto allow, Auto-accept edits allows edits only, Supervised refuses, and an agent question is cancelled. Not done: ACP `terminal` and file-system methods (not offered to the agent), and reading Antigravity's own approval prompts. Its Cost and Tokens come from its conversation databases (`agy_usage.rs`, after the Electron server's `antigravityUsageReader.ts`; copies are read, never the live files); limits come from `agy usage --json`. Isolated runs mount `~/.gemini` and lock its `config`, `settings.json` and `GEMINI.md`.
 - **OpenCode**: the OpenCode tab always lists OpenCode's own models (`opencode/…`: Big Pickle and the free ones, `catalog::OPENCODE_MODELS`; locked until the CLI is found); a thread with no pick runs without `--model`, so OpenCode uses what it has chosen, and a pick is passed as `--model` for that thread. Polaris finds the CLI itself (`PATH`, `~/.opencode/bin`, ...), runs `opencode models` at startup, in Settings → Providers and each time the model picker opens, and adds the result, except `anthropic/` and `openai/` models, which belong to Claude Code and Codex. Thinking level maps to `--variant` (1.x) or `model#variant` (2.x, which also gets `--standalone`); the Access picker maps to OpenCode's `permission` config (`OPENCODE_CONFIG_CONTENT`: Supervised denies edits and commands, Auto-accept edits allows edits only, Auto and Full allow both). Model pickers lock every model whose CLI is not on PATH. Turns run `opencode run --format json [--session id] [--model provider/model] [--variant v] -- <prompt>`, one JSON event per stdout line (`text`, `reasoning`, `tool_use`, `step_finish`, `error`); the session id comes from `sessionID`. Checked with real turns on OpenCode 2.4.5.
 
 ## Project menu (right-click a project)
@@ -189,7 +191,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Not ported yet
 
-Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, calm palette, pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), terminal, worktrees.
+Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, calm palette, pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), embedded terminal.
 
 ## Composer lists and copying
 
@@ -204,3 +206,27 @@ The border around the composer (`fx::pick_glow`, drawn by `beam.rs`) shows one t
 Built in (`polaris-core/src/discord.rs`, after [claude-rpc](https://github.com/rar-file/claude-rpc), MIT): a background thread talks to Discord's local IPC socket, reconnects whenever Discord restarts and re-sends the card every 15 s. The card reads **Working with <model>** / **In a project** (or **In <project> / <thread>** with _Show project and thread_ on, off by default) with Polaris's star awake, and **Idle with <model>** with the star asleep. The art is the two GIFs in `polaris-app/assets/discord/`, which Discord fetches by URL from this repository (pinned to a commit). It uses claude-rpc's Discord application (`Settings.discord_client_id` overrides the id; the name at the top of the card comes from that application). A _View on GitHub →_ button appears when the project's `origin` is on GitHub; Settings → Integrations can turn it, or the whole card, off.
 
 Discord's profile shows one card, so while Polaris shows its own it snoozes a running claude-rpc daemon with claude-rpc's pause marker (`$TMPDIR/claude-rpc/pause.json`, a 60 s lease refreshed every 15 s). `POLARIS_DISCORD_DEBUG=1` prints the IPC conversation to stderr.
+
+### Mascot
+
+Settings → Appearance → Mascot picks one of three (`Settings.mascot`): the **Polaris star** (default), **Orbie** (the Electron app's bots, with the activity orb while a turn runs) or **Frogurt** (the 3D frog, `polaris-frog`). The chosen one is the pet sitting on the composer's top edge with the running step beside it (`pet.rs`), the new-thread hero, and the face on every project and on replies (`mascot.rs`: star and frog stills are recoloured to the project's colour with the orbies' luminance ramps). Every bot, star and frog picture is resampled on the CPU to the exact device pixels it covers and drawn on whole pixels, so none of them go soft.
+
+### Font smoothing
+
+iced draws text thinner than macOS font smoothing (and so Chrome and the Electron app) does, which reads as blurry on 1x displays. `vendor/cosmic-text` is cosmic-text 0.15.0 with one patch (`POLARIS-PATCH.md`): glyph outlines are thickened by 0.018 px per px of size, measured against Chrome rendering the same text. Settings → Appearance → Typography → Font smoothing turns it off (after a restart).
+
+### Polaris star
+
+Click the star on the composer to pet it. Right-click for visibility, motion, particles, ambient gestures, sleep delay and focus. The small star button restores the controls when hidden. Preferences live in `star.preferences` under Polaris's data directory. Calm mode suppresses animation.
+
+For the independent motion studio run `POLARIS_HOME="$(mktemp -d)" POLARIS_NO_DESKTOP_ENTRY=1 POLARIS_STUDIO=1 cargo run -p polaris-app --release` from this directory. Select a state, then trigger a reaction or select another state to check transitions. The displayed time samples CPU rendering before Iced presents the frame. Approval is a preview state because current drivers do not expose a pending approval event.
+
+## Local thread tools
+
+Right-click a local thread to open the system terminal in its checkout. On an empty thread, **Create worktree** starts a new branch from HEAD under the Polaris data directory. Deleting the thread leaves the checkout and branch intact.
+
+**Save checkpoint** replaces the thread’s manual Git snapshot. **Restore checkpoint** asks before replacing tracked files, removing newer untracked files and resetting staging. Ignored files are excluded. The previous contents are kept under the safety ref shown after restore. These operations affect every thread sharing that checkout.
+
+Under **Settings → ACP Agents**, add a local command or choose a registry entry. The agent appears in the model picker. The composer’s Advanced view has a five-stop effort slider. **Settings → Appearance** includes eight activity states with 15 orb variants and the Frogurt mascot. The frog uses a wgpu renderer with static images for software rendering.
+
+On a new chat, click the project name in the heading to move the draft to another project. The picker preserves unsent text. Threads with an agent session, a worktree, a summary or additional agent tabs stay in their original project. Added agents inherit the lead’s worktree.

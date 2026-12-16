@@ -81,6 +81,8 @@ impl App {
             Some(ProviderKind::Claude) => claude.into(),
             Some(ProviderKind::Codex) => codex.into(),
             Some(ProviderKind::OpenCode) => oc.into(),
+            Some(ProviderKind::Antigravity) => agy.into(),
+            Some(ProviderKind::Acp) => column![].into(),
             None => column![claude, codex, agy, oc].spacing(18).into(),
         }
     }

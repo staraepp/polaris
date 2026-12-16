@@ -58,7 +58,12 @@ pub const DEFAULT_FONT_LABEL: &str = "System default";
 pub fn run() -> iced::Result {
     // The window opens at the size it had last time (screenshots keep the fixed size).
     let saved = if std::env::var_os("POLARIS_SHOT").is_some() { None } else { Store::open_default().ok().and_then(|s| s.state.layout.window) };
-    let (w, h) = saved.filter(|(w, h)| *w >= 480.0 && *h >= 360.0).unwrap_or((1280.0, 820.0));
+    // `POLARIS_SHOT_SIZE=1453x795` sets the window size for a screenshot.
+    let forced = std::env::var("POLARIS_SHOT_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+    });
+    let (w, h) = forced.or(saved.filter(|(w, h)| *w >= 480.0 && *h >= 360.0)).unwrap_or((1280.0, 820.0));
     iced::application(App::new, App::update, App::view)
         .title("Polaris Rust")
         .theme(|app: &App| app.tokens().iced_theme())
@@ -95,6 +100,7 @@ pub enum Section {
     Keybindings,
     SnapShots,
     Providers,
+    AcpAgents,
     Integrations,
     ScheduledTasks,
     SourceControl,
@@ -106,13 +112,14 @@ pub enum Section {
 
 impl Section {
     /// Same order and labels as the web app's settings sidebar.
-    pub const ALL: [Section; 13] = [
+    pub const ALL: [Section; 14] = [
         Section::Project,
         Section::General,
         Section::Appearance,
         Section::Keybindings,
         Section::SnapShots,
         Section::Providers,
+        Section::AcpAgents,
         Section::Integrations,
         Section::ScheduledTasks,
         Section::SourceControl,
@@ -130,6 +137,7 @@ impl Section {
             Section::Keybindings => "Keybindings",
             Section::SnapShots => "SnapShots",
             Section::Providers => "Providers",
+            Section::AcpAgents => "ACP Agents",
             Section::Integrations => "Integrations",
             Section::ScheduledTasks => "Scheduled Tasks",
             Section::SourceControl => "Source Control",
@@ -167,6 +175,7 @@ pub struct ThreadMenu {
     pub at: Point,
     /// The snooze choices are open.
     pub snoozing: bool,
+    pub restoring: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +186,7 @@ pub enum Flag {
     OpenLastThread,
     RightPanel,
     Calm,
+    FontSmoothing,
     ComposerBeam,
     IdleBeam,
     UsageAlways,
@@ -188,10 +198,12 @@ pub enum Flag {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PopupKind {
+    DraftProject,
     Model,
     Effort,
     Access,
     Usage,
+    Tune,
 }
 
 #[derive(Clone, Debug)]
@@ -206,6 +218,8 @@ pub enum Rail {
     Codex,
     OpenCode,
     Claude,
+    Antigravity,
+    Acp,
 }
 
 pub type ProviderInfo = Vec<(ProviderKind, Option<(PathBuf, String)>)>;
@@ -226,12 +240,14 @@ pub struct ProjectMenu {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Star(crate::companion::Control),
     SelectThread(String),
     NewThread(String),
     /// A new thread in the "Computer" project (your home folder).
     NewComputerThread,
     /// Moves the open, still empty thread to the Computer (`true`) or back to its project.
     ComputerThread(bool),
+    DraftProject(String),
     PathInput(String),
     AddProject,
     ToggleHiddenSection,
@@ -261,6 +277,11 @@ pub enum Msg {
     Hover(String),
     Unhover(String),
     OpenThreadMenu(String),
+    Terminal(String),
+    CreateWorktree(String),
+    SaveCheckpoint(String),
+    ConfirmRestore,
+    RestoreCheckpoint(String),
     ThreadSnoozeList,
     CloseThreadMenu,
     Settle(String, bool),
@@ -283,6 +304,16 @@ pub enum Msg {
     Setup(crate::providers_view::SetupMsg),
     Update(crate::update_view::UpdMsg),
     Conn(crate::connections::ConnMsg),
+    Acp(crate::acp_view::AcpMsg),
+    /// The model picker: Advanced view on or off; a stop chosen; a key step; Home or End.
+    SetOrb(String, String),
+    FrogPreview(polaris_frog::State),
+    SetMascot(polaris_core::model::Mascot),
+    FrogProbe,
+    TuneView(bool),
+    TuneTier(usize),
+    TuneStep(i32),
+    TuneEnd(bool),
     Snap(crate::snapshots::SnapMsg),
     /// The project panel on the right (files, git, context, activity).
     Panel(crate::panel::PanelMsg),
@@ -414,6 +445,9 @@ fn local_hour() -> u32 {
 impl App {
     /// False only when we know the provider's CLI is not on this machine (a model list still loading is not locked).
     pub fn provider_available(&self, p: ProviderKind) -> bool {
+        if p == ProviderKind::Acp {
+            return !self.store.state.acp_agents.is_empty();
+        }
         self.providers.is_empty() || self.providers.iter().any(|(k, f)| *k == p && f.is_some())
     }
 }
@@ -431,6 +465,14 @@ pub fn load_providers() -> Task<Msg> {
                     }
                     None => None,
                 };
+                if let (ProviderKind::Antigravity, Some((path, _))) = (p, &found)
+                    && !catalog::antigravity_models_known()
+                {
+                    // Which models the signed-in account offers (the only call that asks Google).
+                    if let Ok(o) = polaris_core::platform::acmd(path).arg("models").stdin(std::process::Stdio::null()).output().await {
+                        catalog::set_antigravity_models(&String::from_utf8_lossy(&o.stdout));
+                    }
+                }
                 if let (ProviderKind::OpenCode, Some((path, _))) = (p, &found) {
                     // OpenCode knows which models this machine can use.
                     if let Ok(o) = polaris_core::platform::acmd(path).arg("models").stdin(std::process::Stdio::null()).output().await {
@@ -461,6 +503,7 @@ async fn pick_folder() -> Option<PathBuf> {
 }
 
 pub struct App {
+    pub companion: crate::companion::Companion,
     pub store: Store,
     pub dark: bool,
     pub active_thread: Option<String>,
@@ -542,6 +585,12 @@ pub struct App {
     pub setup: crate::providers_view::Setup,
     pub updater: crate::update_view::Updater,
     pub conn: crate::connections::Connections,
+    pub acp: crate::acp_view::AcpUi,
+    pub tune_view: crate::tune::View,
+    /// The state Settings shows Frogurt in.
+    pub frog_preview: polaris_frog::State,
+    /// Whether the app has checked that the GPU frog draws (after it had a moment to).
+    pub frog_probed: bool,
     pub palette: Option<crate::palette::Palette>,
     pub history: Option<polaris_core::history::History>,
     history_loading: bool,
@@ -603,6 +652,7 @@ impl App {
             store.state.settings.discord_client_id.trim().to_owned()
         };
         let mut app = Self {
+            companion: Default::default(),
             store,
             dark,
             active_thread: None,
@@ -624,6 +674,10 @@ impl App {
             looks: Default::default(),
             setup: Default::default(),
             conn: Default::default(),
+            acp: Default::default(),
+            tune_view: Default::default(),
+            frog_preview: polaris_frog::State::Idle,
+            frog_probed: false,
             palette: None,
             history: None,
             history_loading: false,
@@ -691,8 +745,11 @@ impl App {
             ticks: 0,
         };
         crate::uifont::set(ui_family(app.settings()).as_deref());
+        // Before the first glyph is drawn: the glyph cache keeps whatever it rasterized first.
+        cosmic_text::set_smoothing(app.settings().font_smoothing);
         let layout = app.store.state.layout.clone();
         app.restore_layout(&layout);
+        app.sync_acp_models();
         // `polaris /path/to/repo` opens that folder as a project.
         if let Some(arg) = std::env::args().nth(1) {
             if let Ok(id) = app.store.add_project(&PathBuf::from(arg)) {
@@ -712,7 +769,7 @@ impl App {
                     old.settled = Some(true);
                 }
                 app.show_settled = true;
-                app.thread_menu = app.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| ThreadMenu { thread_id: t.id.clone(), at: Point::new(140.0, 120.0), snoozing: true });
+                app.thread_menu = app.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| ThreadMenu { thread_id: t.id.clone(), at: Point::new(140.0, 120.0), restoring: false, snoozing: true });
                 app.page = Page::Chat;
             }
             Ok(page @ ("cost" | "tokens")) => {
@@ -798,7 +855,9 @@ impl App {
             app.editor = text_editor::Content::with_text(&t.draft);
         }
         app.sync_presence();
-        let boot = Task::batch([all_git, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
+        let probe = Task::perform(async { tokio::time::sleep(std::time::Duration::from_millis(2500)).await }, |_| Msg::FrogProbe);
+        let scale = iced::window::latest().and_then(iced::window::scale_factor).map(|s| { crate::bot::set_scale(s); Msg::Nothing });
+        let boot = Task::batch([all_git, scale, probe, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
     }
 
@@ -821,6 +880,8 @@ impl App {
             ProviderKind::Codex => self.codex_limits.iter().flatten().flatten().collect(),
             ProviderKind::OpenCode if model.starts_with("opencode-go/") => self.opencode.iter().flatten().flat_map(|o| &o.go).collect(),
             ProviderKind::OpenCode => vec![],
+            ProviderKind::Antigravity => self.antigravity.iter().flatten().flatten().collect(),
+            ProviderKind::Acp => vec![],
         }
     }
 
@@ -856,7 +917,7 @@ impl App {
     /// Reads every project's branch and changes again.
     pub fn git_all(&self) -> Task<Msg> {
         Task::batch(self.store.state.projects.iter().map(|p| {
-            let (id, dir) = (p.id.clone(), p.path.clone());
+            let (id, dir) = (p.id.clone(), self.checkout_path(p).clone());
             Task::perform(
                 async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
                 move |g| Msg::GitLoaded(id.clone(), g),
@@ -893,7 +954,7 @@ impl App {
     fn refresh_git(&self) -> Task<Msg> {
         let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) else { return Task::none() };
         let Some(p) = self.project(&t.project_id) else { return Task::none() };
-        let (id, dir) = (p.id.clone(), p.path.clone());
+        let (id, dir) = (p.id.clone(), self.checkout_path(p).clone());
         Task::batch([
             Task::perform(
                 async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() },
@@ -937,6 +998,10 @@ impl App {
                     iced::keyboard::Key::Character("k") if modifiers.control() => Some(Msg::Palette(crate::palette::PaletteMsg::Toggle)),
                     iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => Some(Msg::Palette(crate::palette::PaletteMsg::Close)),
                     iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => Some(Msg::Palette(crate::palette::PaletteMsg::Move(1))),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) => Some(Msg::TuneStep(1)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) => Some(Msg::TuneStep(-1)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Home) => Some(Msg::TuneEnd(false)),
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::End) => Some(Msg::TuneEnd(true)),
                     iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => Some(Msg::Palette(crate::palette::PaletteMsg::Move(-1))),
                     _ => None,
                 },
@@ -1003,6 +1068,7 @@ impl App {
     /// Every message goes through here: when a dialog opens, the window is
     /// captured first (the dialog hidden for that frame) and blurred behind it.
     fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if matches!(msg, Msg::CursorMoved(_) | Msg::Editor(_) | Msg::DocEditor(_) | Msg::Send) { self.companion.control(crate::companion::Control::Activity); }
         let was = self.modal_open();
         let (thread_before, text_before) = (self.active_thread.clone(), self.editor.text());
         let task = self.update_inner(msg);
@@ -1125,6 +1191,7 @@ impl App {
 
     fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            Msg::Star(c) => self.companion.control(c),
             Msg::FrostShot(shot) => {
                 if matches!(self.frost, Frost::Capturing) {
                     self.frost = Frost::Open { since: Instant::now(), picture: None };
@@ -1291,7 +1358,7 @@ impl App {
             Msg::CloseDiff => self.diff = None,
             Msg::DiffLoaded(text) => self.diff = Some(text),
             Msg::ShowDiff(thread_id, files) => {
-                let Some(dir) = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone()) else {
+                let Some(dir) = self.thread_dir(&thread_id) else {
                     return Task::none();
                 };
                 return Task::perform(
@@ -1320,6 +1387,7 @@ impl App {
             }
             Msg::OpenPopup(kind) => {
                 self.popup = Some(Popup { kind });
+                self.tune_view = Default::default();
                 if kind == PopupKind::Usage {
                     let stale = self.usage.as_ref().is_none_or(|u| now_secs().saturating_sub(u.fetched_at) > 60);
                     let claude = if stale { self.fetch_usage() } else { Task::none() };
@@ -1332,6 +1400,8 @@ impl App {
                             ProviderKind::Codex => Rail::Codex,
                             ProviderKind::OpenCode => Rail::OpenCode,
                             ProviderKind::Claude => Rail::Claude,
+                            ProviderKind::Antigravity => Rail::Antigravity,
+                            ProviderKind::Acp => Rail::Acp,
                         };
                     }
                     // Ask OpenCode again which models this PC has, so a new login or install shows up.
@@ -1502,7 +1572,10 @@ impl App {
                 self.provider = p;
                 self.persist();
             }
-            Msg::TogglePathInput => self.path_open = !self.path_open,
+            Msg::TogglePathInput => {
+                self.popup = None;
+                self.path_open = !self.path_open;
+            }
             Msg::OpenPath(p) => {
                 // A path starting with "-" must not be read as an option.
                 let p = if p.to_string_lossy().starts_with('-') { PathBuf::from(".").join(p) } else { p };
@@ -1536,6 +1609,7 @@ impl App {
                     Flag::OpenLastThread => s.open_last_thread = !s.open_last_thread,
                     Flag::RightPanel => s.show_right_panel = !s.show_right_panel,
                     Flag::Calm => s.calm = !s.calm,
+                    Flag::FontSmoothing => s.font_smoothing = !s.font_smoothing,
                     Flag::ComposerBeam => s.composer_beam = !s.composer_beam,
                     Flag::IdleBeam => s.idle_beam = !s.idle_beam,
                     Flag::UsageAlways => s.usage_always_show = !s.usage_always_show,
@@ -1572,9 +1646,21 @@ impl App {
                     Err(e) => self.notice = Some(format!("{e:#}")),
                 }
             }
-            Msg::ComputerThread(on) => {
+            Msg::DraftProject(target) => {
+                self.popup = None;
                 let Some(id) = self.active_thread.clone() else { return Task::none() };
-                if self.thread(&id).is_none_or(|t| !t.messages.is_empty()) {
+                if self.store.state.movable_draft(&id) && !self.running.contains_key(&id)
+                    && self.project(&target).is_some_and(|p| !p.hidden && !p.computer) {
+                    self.store.thread_mut(&id).unwrap().project_id = target;
+                    self.computer_from.remove(&id);
+                    self.persist();
+                    return self.refresh_git();
+                }
+            }
+            Msg::ComputerThread(on) => {
+                self.popup = None;
+                let Some(id) = self.active_thread.clone() else { return Task::none() };
+                if !self.store.state.movable_draft(&id) || self.running.contains_key(&id) {
                     return Task::none();
                 }
                 let target = if on {
@@ -1594,6 +1680,7 @@ impl App {
                         self.computer_from.insert(id, from);
                     }
                     self.persist();
+                    return self.refresh_git();
                 }
             }
             Msg::PathInput(s) => self.path_input = s,
@@ -1684,7 +1771,7 @@ impl App {
             Msg::CopyPath(id) => {
                 self.menu = None;
                 if let Some(p) = self.project(&id) {
-                    let path = self.location(p);
+                    let path = if p.remote.is_some() { self.location(p) } else { self.checkout_path(p).display().to_string() };
                     self.panel.note = Some((format!("Copied {path}"), false));
                     return iced::clipboard::write(path);
                 }
@@ -1693,7 +1780,7 @@ impl App {
                 self.menu = None;
                 match self.project(&id) {
                     Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
-                    Some(p) => return self.open_in_system(p.path.clone()),
+                    Some(p) => return self.open_in_system(self.checkout_path(p).clone()),
                     None => {}
                 }
             }
@@ -1718,12 +1805,62 @@ impl App {
             Msg::OpenThreadMenu(thread_id) => {
                 self.menu = None;
                 self.utc_offset = polaris_core::settle::local_offset();
-                self.thread_menu = Some(ThreadMenu { thread_id, at: self.cursor, snoozing: false });
+                self.thread_menu = Some(ThreadMenu { thread_id, at: self.cursor, restoring: false, snoozing: false });
             }
             Msg::ThreadSnoozeList => {
                 if let Some(m) = &mut self.thread_menu {
                     m.snoozing = !m.snoozing;
                 }
+            }
+            Msg::ConfirmRestore => {
+                if let Some(menu) = &mut self.thread_menu { menu.restoring = true; }
+            }
+            Msg::Terminal(id) => {
+                self.thread_menu = None;
+                if let Some(dir) = self.thread_dir(&id) {
+                    if let Err(e) = polaris_core::platform::open_terminal(&dir) {
+                        self.notice = Some(e.to_string());
+                    }
+                }
+            }
+            Msg::CreateWorktree(id) => {
+                self.thread_menu = None;
+                let Some(th) = self.thread(&id) else { return Task::none() };
+                if !self.store.state.movable_draft(&id) || self.running.contains_key(&id) { return Task::none() }
+                let Some(p) = self.project(&th.project_id).filter(|p| p.remote.is_none()) else { return Task::none() };
+                let base = polaris_core::worktree::current_branch(&p.path);
+                let root = polaris_core::store::home_dir().join("worktrees");
+                match polaris_core::worktree::create(&p.path, &root, &th.title, None) {
+                    Ok(w) => {
+                        self.notice = Some(format!("Working on {} in {}", w.branch, w.path.display()));
+                        self.store.thread_mut(&id).unwrap().worktree = Some(polaris_core::model::WorktreeRef { path: w.path, branch: w.branch, base });
+                        self.persist();
+                        return self.refresh_git();
+                    }
+                    Err(e) => self.notice = Some(e.to_string()),
+                }
+            }
+            Msg::SaveCheckpoint(ref id) | Msg::RestoreCheckpoint(ref id) => {
+                use polaris_core::checkpoint as cp;
+                let restore = matches!(msg, Msg::RestoreCheckpoint(_));
+                let menu = self.thread_menu.take();
+                if restore && !menu.is_some_and(|m| m.restoring && m.thread_id == *id) { return Task::none() }
+                let Some(dir) = self.thread_dir(id) else { return Task::none() };
+                if self.running.keys().any(|k| self.thread_dir(k).as_ref() == Some(&dir)) {
+                    self.notice = Some("Wait for agents in this checkout to finish.".into());
+                    return Task::none();
+                }
+                let target = cp::ref_for(id, "manual");
+                self.notice = Some(if !restore {
+                    cp::capture(&dir, &target).map(|_| "Checkpoint saved.".to_string())
+                } else if !cp::exists(&dir, &target) {
+                    Ok("Save a checkpoint first.".into())
+                } else {
+                    let backup = cp::ref_for(id, "safety");
+                    cp::capture(&dir, &backup).and_then(|_| cp::restore(&dir, &target))
+                        .map(|ok| if ok { format!("Restored. Previous files saved at {backup}") } else { "Checkpoint unavailable.".into() })
+                }.unwrap_or_else(|e| e.to_string()));
+                return self.refresh_git();
             }
             Msg::CloseThreadMenu => self.thread_menu = None,
             Msg::Settle(id, settled) => self.file_thread(&id, |t| {
@@ -1772,6 +1909,24 @@ impl App {
             Msg::Setup(msg) => return self.setup_update(msg),
             Msg::Update(msg) => return self.update_update(msg),
             Msg::Conn(msg) => return self.conn_update(msg),
+            Msg::Acp(msg) => return self.acp_update(msg),
+            Msg::SetOrb(state, variant) => {
+                if state == "reset" {
+                    self.store.state.settings.orb_looks.clear();
+                    self.persist();
+                } else {
+                    self.set_orb(&state, &variant);
+                }
+            }
+            Msg::FrogPreview(s) => self.frog_preview = s,
+            Msg::SetMascot(m) => {
+                self.store.state.settings.mascot = m;
+                self.persist();
+            }
+            Msg::FrogProbe => self.frog_probed = true,
+            m @ (Msg::TuneView(_) | Msg::TuneTier(_) | Msg::TuneStep(_) | Msg::TuneEnd(_)) => {
+                self.tune_update(&m);
+            }
             Msg::Snap(msg) => return self.snap_update(msg),
             Msg::Panel(msg) => return self.panel_update(msg),
             Msg::GoPulls => return self.open_pulls_page(),
@@ -1842,6 +1997,7 @@ impl App {
                 if let Some(id) = self.active_thread.clone() {
                     if let Some(h) = self.running.remove(&id) {
                         h.abort();
+                        self.companion.cancel(&id);
                         self.task_stopped(&id, "Stopped.");
                         self.finish_turn(&id);
                     }
@@ -2012,6 +2168,7 @@ impl App {
             }
             Msg::Shot(s) => return crate::shot::save(s),
             Msg::Agent(thread_id, ev) => {
+                self.companion.event(&thread_id, &ev);
                 let done = ev == AgentEvent::Done;
                 self.apply_event(&thread_id, ev);
                 // Save while the answer streams (at most twice a second), so a restart keeps it.
@@ -2021,7 +2178,7 @@ impl App {
                 }
                 if done {
                     let before = self.snapshots.remove(&thread_id);
-                    let dir = self.thread(&thread_id).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone());
+                    let dir = self.thread_dir(&thread_id);
                     let git = self.refresh_git();
                     if let (Some(before), Some(dir)) = (before, dir) {
                         let id = thread_id.clone();
@@ -2068,6 +2225,19 @@ impl App {
         }
     }
 
+    pub fn checkout_path<'a>(&'a self, project: &'a Project) -> &'a PathBuf {
+        self.active_thread.as_deref().and_then(|id| self.thread(id))
+            .filter(|t| t.project_id == project.id && project.remote.is_none())
+            .and_then(|t| t.worktree.as_ref()).map_or(&project.path, |w| &w.path)
+    }
+
+    fn thread_dir(&self, id: &str) -> Option<PathBuf> {
+        let th = self.thread(id)?;
+        let project = self.project(&th.project_id)?;
+        if project.remote.is_some() { return None }
+        Some(th.worktree.as_ref().map_or_else(|| project.path.clone(), |w| w.path.clone()))
+    }
+
     fn send(&mut self) -> Task<Msg> {
         let prompt = self.editor.text().trim().to_owned();
         let Some(thread_id) = self.active_thread.clone() else { return Task::none() };
@@ -2090,7 +2260,14 @@ impl App {
             return Task::none();
         }
         let Some(thread) = self.thread(&thread_id).cloned() else { return Task::none() };
-        let Some(project) = self.project(&thread.project_id).cloned() else { return Task::none() };
+        let Some(mut project) = self.project(&thread.project_id).cloned() else { return Task::none() };
+        if let Some(w) = &thread.worktree {
+            if !w.path.join(".git").is_file() || project.remote.is_some() {
+                self.notice = Some("Thread worktree unavailable.".into());
+                return Task::none();
+            }
+            project.path = w.path.clone();
+        }
         let remote = match self.remote_of(&project) {
             Ok(r) => r,
             Err(e) => {
@@ -2138,6 +2315,7 @@ impl App {
             access: thread.access,
             sandbox: project.isolated && remote.is_none(),
             remote: remote.map(|(r, _)| r),
+            acp: thread.model.as_deref().and_then(|m| m.strip_prefix("acp:")).and_then(|id| self.store.state.acp_agents.iter().find(|a| a.id == id)).cloned(),
         };
         self.tool_calls.insert(thread_id.clone(), 0);
         self.live.insert(thread_id.clone(), Live { thinking: true, tool: None, since: now_secs(), model: thread.model.clone() });
@@ -2154,6 +2332,7 @@ impl App {
             future::join(provider::run_turn(req, tx), forward).await;
         });
         let (task, handle) = Task::run(stream, |m| m).abortable();
+        self.companion.start(&thread_id);
         self.running.insert(thread_id, handle);
         task
     }
@@ -2236,7 +2415,7 @@ impl App {
         if std::mem::replace(&mut self.history_loading, true) {
             return Task::none();
         }
-        let projects = self.store.state.projects.iter().map(|p| (p.id.clone(), p.path.clone())).collect();
+        let projects = self.store.state.projects.iter().map(|p| (p.id.clone(), self.checkout_path(p).clone())).collect();
         Task::perform(polaris_core::history::load(projects), Msg::HistoryLoaded)
     }
 

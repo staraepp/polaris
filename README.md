@@ -1,6 +1,6 @@
 # Polaris
 
-A native home for your coding agents on Linux, macOS and Windows. Polaris runs **Claude Code**, **Codex** and **OpenCode** side by side with your own subscriptions, in one fast window written in Rust: no Electron, no webview, no Node.
+A native home for your coding agents on Linux, macOS and Windows. Polaris runs **Claude Code**, **Codex**, **Google Antigravity** and **OpenCode** side by side with your own subscriptions, in one fast window written in Rust: no Electron, no webview, no Node.
 
 ![Polaris dashboard](docs/screenshots/dashboard.webp)
 
@@ -11,9 +11,9 @@ Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3
 >
 > - **Updates:** none in the app. The Electron app still has them: [macOS (Apple Silicon)](https://polaris.sstarvfx.com/download/Polaris-mac.dmg), [Windows (x64)](https://polaris.sstarvfx.com/download/Polaris-windows.exe).
 > - **macOS and Windows:** new. They build and pass tests, but nobody has used them yet. See [Downloads](#downloads) for what differs.
-> - **Agents:** only Claude Code, Codex and OpenCode. No Cursor, Grok Build, Google Antigravity (usage only), Pi or ACP agents. No approving single tool calls: you pick an access level per thread.
+> - **Agents:** Claude Code, Codex, Antigravity, OpenCode and configurable ACP agents. No approving single tool calls: you pick an access level per thread.
 > - **Workspace:** plain-text documents only. No Excalidraw whiteboards, rich-text docs or skill editing.
-> - **Coding tools:** no terminal, worktrees or checkpoint restore. Pull requests are GitHub only.
+> - **Coding tools:** system terminal, Git worktrees and manual checkpoint restore. Pull requests are GitHub only.
 > - **Remote:** SSH projects only, with no git panel or attachments. No device pairing, network access, T3 Connect or mobile app.
 > - **Look and extras:** no voice input, video backgrounds, keyword flames, gooey effects, calm palette or dashboard customizing. SnapShots carry no app text.
 > - **Usage:** no Codex limits.
@@ -86,6 +86,7 @@ Settings → Providers installs, updates and signs in to the agents, and shows w
 
 - Claude Code: install [Claude Code](https://claude.com/claude-code), then `claude auth login`
 - Codex: install the [Codex CLI](https://developers.openai.com/codex/cli), then `codex login`
+- Antigravity: install the [Antigravity CLI](https://antigravity.google/docs/cli/install) (`agy`), then `agy login`
 - OpenCode: install [OpenCode](https://opencode.ai), then `opencode auth login`
 
 Optional extras (`git`, `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with where data lives and how to uninstall.

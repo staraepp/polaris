@@ -125,6 +125,8 @@ pub enum PanelMsg {
     Refresh(String),
     /// Another agent in this thread (a tab beside the others): (thread id, agent).
     AddAgent(String, polaris_core::model::ProviderKind),
+    /// Add a configured ACP agent as a tab in this thread.
+    AddAcpAgent(String, String),
 }
 
 #[derive(Default)]
@@ -194,7 +196,7 @@ impl App {
         if p.remote.is_some() {
             return Task::none();
         }
-        let (id, dir) = (p.id.clone(), p.path.clone());
+        let (id, dir) = (p.id.clone(), self.checkout_path(p).clone());
         let d = dir.clone();
         let git = Task::perform(
             async move {
@@ -225,7 +227,7 @@ impl App {
     }
 
     fn diff_task(&self, id: &str, files: Option<Vec<FileChange>>) -> Task<Msg> {
-        let Some(dir) = self.project(id).map(|p| p.path.clone()) else { return Task::none() };
+        let Some(dir) = self.project(id).map(|p| self.checkout_path(p).clone()) else { return Task::none() };
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -278,7 +280,7 @@ impl App {
                     self.panel.found = Some(vec![]);
                     return Task::none();
                 }
-                let Some(dir) = self.project(&id).filter(|p| p.remote.is_none()).map(|p| p.path.clone()) else { return Task::none() };
+                let Some(dir) = self.project(&id).filter(|p| p.remote.is_none()).map(|p| self.checkout_path(p).clone()) else { return Task::none() };
                 self.panel.found = None;
                 let query = q.clone();
                 return Task::perform(
@@ -293,7 +295,7 @@ impl App {
                 }
             }
             PanelMsg::Reveal(dir) => {
-                let Some(root) = self.active_thread.as_deref().and_then(|id| self.thread(id)).and_then(|t| self.project(&t.project_id)).map(|p| p.path.clone()) else {
+                let Some(root) = self.active_thread.as_deref().and_then(|id| self.thread(id)).and_then(|t| self.project(&t.project_id)).map(|p| self.checkout_path(p).clone()) else {
                     return Task::none();
                 };
                 self.panel.filter.clear();
@@ -312,7 +314,7 @@ impl App {
                     self.panel.note = Some(("Wait for the agent to finish before switching branches.".into(), true));
                     return Task::none();
                 }
-                let Some(dir) = self.project(&id).map(|p| p.path.clone()) else { return Task::none() };
+                let Some(dir) = self.project(&id).map(|p| self.checkout_path(p).clone()) else { return Task::none() };
                 self.panel.switching = true;
                 return Task::perform(
                     async move { tokio::task::spawn_blocking(move || polaris_core::git::switch(&dir, &branch).map(|()| branch)).await.unwrap_or_else(|e| Err(e.to_string())) },
@@ -328,7 +330,7 @@ impl App {
                 return self.panel_refresh(&id);
             }
             PanelMsg::ShowCommit(id, hash) => {
-                let Some(dir) = self.project(&id).map(|p| p.path.clone()) else { return Task::none() };
+                let Some(dir) = self.project(&id).map(|p| self.checkout_path(p).clone()) else { return Task::none() };
                 return Task::perform(async move { tokio::task::spawn_blocking(move || polaris_core::git::show(&dir, &hash)).await.unwrap_or_default() }, Msg::DiffLoaded);
             }
             PanelMsg::ShowChanges(id) => return self.diff_task(&id, None),
@@ -345,6 +347,20 @@ impl App {
                 }
                 Err(e) => self.panel.note = Some((format!("{e:#}"), true)),
             },
+            PanelMsg::AddAcpAgent(id, agent) => match self.store.add_agent(&id, polaris_core::model::ProviderKind::Acp) {
+                Ok(tid) => {
+                    if let Some(t) = self.store.thread_mut(&tid) {
+                        t.model = Some(format!("acp:{agent}"));
+                    }
+                    self.adding_agent = false;
+                    self.crew_tab.insert(self.store.state.lead_of(&tid).to_owned(), tid.clone());
+                    self.persist();
+                    self.markdown_for(&tid);
+                    self.active_thread = Some(tid);
+                    self.page = Page::Chat;
+                }
+                Err(e) => self.panel.note = Some((format!("{e:#}"), true)),
+            },
             PanelMsg::Refresh(id) => {
                 self.panel.note = None;
                 return self.panel_refresh(&id);
@@ -355,7 +371,7 @@ impl App {
 
     fn panel_refresh(&self, id: &str) -> Task<Msg> {
         let Some(p) = self.project(id) else { return Task::none() };
-        let (pid, dir) = (p.id.clone(), p.path.clone());
+        let (pid, dir) = (p.id.clone(), self.checkout_path(p).clone());
         Task::batch([
             self.panel_load(p),
             Task::perform(async move { tokio::task::spawn_blocking(move || polaris_core::git::info(&dir)).await.ok().flatten() }, move |g| Msg::GitLoaded(pid.clone(), g)),
@@ -377,7 +393,7 @@ impl App {
             project_bot(t, &p.name, t.s(30.0), mood_for(busy, thread.updated_at), false),
             column![
                 text(p.name.as_str()).size(t.s(15.0)).wrapping(Wrapping::WordOrGlyph),
-                text(if p.remote.is_some() { self.location(p) } else { tilde(&self.location(p)) })
+                text(if p.remote.is_some() { self.location(p) } else { tilde(&self.checkout_path(p).to_string_lossy()) })
                     .size(t.s(11.0))
                     .font(Font::MONOSPACE)
                     .color(t.muted_foreground)
@@ -665,9 +681,9 @@ impl App {
         if !self.panel.filter.trim().is_empty() {
             return col.push(self.found_view(t, p)).into();
         }
-        let Some(_) = self.panel.listings.get(&p.path) else { return col.push(note(t, "Reading the folder…")).into() };
+        let Some(_) = self.panel.listings.get(self.checkout_path(p)) else { return col.push(note(t, "Reading the folder…")).into() };
         let mut rows: Vec<El<'a>> = vec![];
-        self.tree_rows(t, &p.path, 0, &mut rows);
+        self.tree_rows(t, self.checkout_path(p), 0, &mut rows);
         if rows.is_empty() {
             return col.push(note(t, "The folder is empty.")).into();
         }
@@ -682,7 +698,7 @@ impl App {
         }
         let mut col = Column::new().spacing(0);
         for rel in found {
-            let path = p.path.join(rel);
+            let path = self.checkout_path(p).join(rel);
             let is_dir = path.is_dir();
             let (name, dir) = split_path(rel);
             let msg = if is_dir { PanelMsg::Reveal(path.clone()) } else { PanelMsg::OpenFile(path.clone()) };

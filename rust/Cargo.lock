@@ -700,8 +700,6 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "173852283a9a57a3cbe365d86e74dc428a09c50421477d5ad6fe9d9509e37737"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -2912,9 +2910,12 @@ name = "polaris-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cosmic-text",
+ "glam",
  "iced",
  "image",
  "polaris-core",
+ "polaris-frog",
  "tokio",
 ]
 
@@ -2927,6 +2928,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "polaris-frog"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "image",
+ "tokio",
+ "wgpu",
 ]
 
 [[package]]

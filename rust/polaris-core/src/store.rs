@@ -191,6 +191,7 @@ impl Store {
         let lead = self.state.threads.iter().find(|t| t.id == lead_id).context("That thread no longer exists.")?;
         let mut t = Thread::new(new_id("thread"), lead.project_id.clone(), provider, lead.title.clone(), now_secs());
         t.access = lead.access;
+        t.worktree = lead.worktree.clone();
         t.lead = Some(lead_id);
         let id = t.id.clone();
         self.state.threads.push(t);
@@ -247,9 +248,12 @@ mod tests {
         let p = s.add_project(&proj).unwrap();
         let lead = s.add_thread(&p, ProviderKind::Claude).unwrap();
         let other = s.add_thread(&p, ProviderKind::Claude).unwrap();
+        let checkout = crate::model::WorktreeRef { path: proj.join("checkout"), branch: "feature".into(), base: None };
+        s.thread_mut(&lead).unwrap().worktree = Some(checkout.clone());
         let a = s.add_agent(&lead, ProviderKind::Codex).unwrap();
         // Adding from an added agent joins the same lead, not a chain.
         let b = s.add_agent(&a, ProviderKind::OpenCode).unwrap();
+        assert_eq!(s.thread_mut(&b).unwrap().worktree.as_ref(), Some(&checkout));
         let ids = |s: &Store, id: &str| s.state.crew(id).iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&s, &lead), [lead.clone(), a.clone(), b.clone()]);
         assert_eq!(ids(&s, &b), ids(&s, &lead), "any agent finds the whole crew");

@@ -39,7 +39,13 @@ impl App {
                 .padding([4, 9])
                 .flat(Some(t.accent), t.border, t.foreground, 8.0)
         };
-        Row::with_children(self.installed_providers(thread.provider).into_iter().map(add)).spacing(6).wrap().into()
+        let agents = self.store.state.acp_agents.iter().map(|agent| -> El<'a> {
+            button(row![crate::popups::provider_mark(t, ProviderKind::Acp), text(agent.name.clone()).size(t.s(12.0))].spacing(6).align_y(Alignment::Center))
+                .on_press(Msg::Panel(PanelMsg::AddAcpAgent(thread.id.clone(), agent.id.clone())))
+                .padding([4, 9])
+                .flat(Some(t.accent), t.border, t.foreground, 8.0)
+        });
+        Row::with_children(self.installed_providers(thread.provider).into_iter().filter(|k| *k != ProviderKind::Acp).map(add).chain(agents)).spacing(6).wrap().into()
     }
 
     /// The tabs over a chat with several agents (or while one is being added): one per agent,
