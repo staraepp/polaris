@@ -422,6 +422,7 @@ pub enum Msg {
     PasteText(Option<String>),
     ResetFont,
     SetFont(String),
+    SetCodeFont(String),
     FontLoaded(Result<(), String>),
     FamiliesLoaded(Vec<String>),
     Tick,
@@ -745,6 +746,7 @@ impl App {
             ticks: 0,
         };
         crate::uifont::set(ui_family(app.settings()).as_deref());
+        crate::uifont::set_code(app.settings().code_font_family.as_deref());
         // Before the first glyph is drawn: the glyph cache keeps whatever it rasterized first.
         cosmic_text::set_smoothing(app.settings().font_smoothing);
         let layout = app.store.state.layout.clone();
@@ -2120,6 +2122,12 @@ impl App {
                 st.custom_font = None;
                 st.font_family = (family != DEFAULT_FONT_LABEL).then_some(family);
                 crate::uifont::set(st.font_family.as_deref());
+                self.persist();
+            }
+            Msg::SetCodeFont(family) => {
+                let st = &mut self.store.state.settings;
+                st.code_font_family = (family != DEFAULT_FONT_LABEL).then_some(family);
+                crate::uifont::set_code(st.code_font_family.as_deref());
                 self.persist();
             }
             Msg::ResetFont => {

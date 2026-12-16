@@ -157,7 +157,7 @@ impl App {
                 };
                 let copy = small_button(t, "Copy", Msg::CopyText(command.clone()), false);
                 container(
-                    row![column![text(label).size(t.s(13.5)), text(command).size(t.s(11.5)).font(iced::Font::MONOSPACE).color(t.muted_foreground)].spacing(4).width(Length::Fill), copy]
+                    row![column![text(label).size(t.s(13.5)), text(command).size(t.s(11.5)).font(crate::uifont::code_font()).color(t.muted_foreground)].spacing(4).width(Length::Fill), copy]
                         .spacing(12)
                         .align_y(Alignment::Center),
                 )

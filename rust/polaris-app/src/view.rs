@@ -14,7 +14,7 @@ use iced::widget::{
     text_editor, text_input,
 };
 use crate::uifont::{Wrapping, text};
-use iced::{Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
 use polaris_core::model::*;
 
 pub const SIDEBAR_WIDTH: f32 = 270.0;
@@ -484,7 +484,7 @@ impl App {
             } else {
                 t.muted_foreground
             };
-            lines = lines.push(text(l.to_owned()).size(t.s(12.0)).font(Font::MONOSPACE).color(color));
+            lines = lines.push(text(l.to_owned()).size(t.s(12.0)).font(crate::uifont::code_font()).color(color));
         }
         let card = container(
             column![
@@ -886,7 +886,7 @@ impl App {
             row![
                 icon(ic, t.s(11.0), dim),
                 text(what).size(t.s(11.0)).color(dim),
-                text(detail).size(t.s(11.0)).font(Font::MONOSPACE).color(Color { a: dim.a * 0.85, ..dim }).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
+                text(detail).size(t.s(11.0)).font(crate::uifont::code_font()).color(Color { a: dim.a * 0.85, ..dim }).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
                 text(if more > 0 { format!("+{more}") } else { String::new() }).size(t.s(10.0)).color(dim),
                 icon(if open { "chevron-down" } else { "chevron-right" }, t.s(10.0), dim),
             ]
@@ -914,7 +914,7 @@ impl App {
                     row![
                         icon(tool_kind(name).0, t.s(12.0), t.muted_foreground),
                         text(name.as_str()).size(t.s(12.0)).color(t.foreground),
-                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
+                        text(summary.as_str()).size(t.s(12.0)).font(crate::uifont::code_font()).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
                         status,
                     ]
                     .spacing(8)
@@ -975,7 +975,7 @@ impl App {
                     list = list.push(
                         row![
                             icon("file-diff", t.s(12.0), t.muted_foreground),
-                            text(f.path.clone()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                            text(f.path.clone()).size(t.s(12.0)).font(crate::uifont::code_font()).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
                             text(format!("+{}", f.added)).size(t.s(11.0)).color(t.success),
                             text(format!("−{}", f.removed)).size(t.s(11.0)).color(t.error),
                         ]
@@ -1046,8 +1046,8 @@ impl App {
                 };
                 container(
                     row![
-                        text(name.as_str()).size(t.s(12.0)).font(Font::MONOSPACE),
-                        text(summary.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
+                        text(name.as_str()).size(t.s(12.0)).font(crate::uifont::code_font()),
+                        text(summary.as_str()).size(t.s(12.0)).font(crate::uifont::code_font()).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None),
                         status
                     ]
                     .spacing(10)
@@ -1472,7 +1472,7 @@ impl<'a, 'b: 'a> markdown::Viewer<'a, Msg> for CopyViewer<'b> {
     fn code_block(&self, settings: markdown::Settings, language: Option<&'a str>, code: &'a str, lines: &'a [markdown::Text]) -> El<'a> {
         let t = self.t;
         let head = row![
-            text(language.unwrap_or("").to_owned()).size(t.s(11.0)).color(t.muted_foreground).font(Font::MONOSPACE),
+            text(language.unwrap_or("").to_owned()).size(t.s(11.0)).color(t.muted_foreground).font(crate::uifont::code_font()),
             space::horizontal(),
             copy_button(t, code.trim_end_matches('\n'), self.copied, "Copy"),
         ]

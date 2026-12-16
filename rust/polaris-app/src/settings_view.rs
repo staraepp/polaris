@@ -244,9 +244,9 @@ impl App {
         let st = self.settings();
         let uploaded = st.custom_font.as_ref().map(|f| f.family.clone());
         let desc = match (&uploaded, &st.font_family) {
-            (Some(f), _) => format!("{f} (uploaded). Changes show right away. Code and file changes keep their monospace font."),
-            (None, Some(f)) => format!("{f}. Changes show right away. Code and file changes keep their monospace font."),
-            _ => "Pick an installed font, or upload a .ttf or .otf file. Code and file changes keep their monospace font.".into(),
+            (Some(f), _) => format!("{f} (uploaded). Changes show right away. Code has its own font below."),
+            (None, Some(f)) => format!("{f}. Changes show right away. Code has its own font below."),
+            _ => "Pick an installed font, or upload a .ttf or .otf file. Code has its own setting below.".into(),
         };
         let mut options = vec![DEFAULT_FONT_LABEL.to_owned()];
         options.extend(self.font_families.iter().cloned());
@@ -261,7 +261,33 @@ impl App {
             ctl = ctl.push(seg("Reset", false, Msg::ResetFont));
         }
         let preview = text("The quick brown fox jumps over the lazy dog. 0123456789").size(t.s(13.0)).color(t.muted_foreground);
-        column![setting_row(t, "Interface font", &desc, ctl.into()), container(preview).padding(Padding { top: 0.0, right: 16.0, bottom: 12.0, left: 16.0 })].into()
+        column![
+            setting_row(t, "Interface font", &desc, ctl.into()),
+            container(preview).padding(Padding { top: 0.0, right: 16.0, bottom: 12.0, left: 16.0 }),
+            self.code_font_row(t),
+        ]
+        .into()
+    }
+
+    fn code_font_row(&self, t: Tokens) -> El<'_> {
+        let st = self.settings();
+        let desc = match &st.code_font_family {
+            Some(f) => format!("{f}. Changes show right away."),
+            None => "System monospace, unless you pick an installed family.".into(),
+        };
+        let mut options = vec![DEFAULT_FONT_LABEL.to_owned()];
+        options.extend(self.font_families.iter().cloned());
+        let selected = st.code_font_family.clone().unwrap_or_else(|| DEFAULT_FONT_LABEL.to_owned());
+        let picker = ghost_pick(t, options, Some(selected), Msg::SetCodeFont).width(190);
+        let preview = text("The quick brown fox jumps over the lazy dog. 0123456789")
+            .size(t.s(13.0))
+            .color(t.muted_foreground)
+            .font(crate::uifont::code_font());
+        column![
+            setting_row(t, "Code font", &desc, picker.into()),
+            container(preview).padding(Padding { top: 0.0, right: 16.0, bottom: 12.0, left: 16.0 }),
+        ]
+        .into()
     }
 
     fn s_integrations(&self, t: Tokens) -> Column<'_, Msg> {
