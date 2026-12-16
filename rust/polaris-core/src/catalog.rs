@@ -1,5 +1,6 @@
 //! Models, reasoning levels and access modes offered in the composer.
-//! Model ids come from the Electron app's `model-manifest.json`.
+//! Claude ids come from the Electron app's `model-manifest.json`; Codex ids are
+//! asked from the signed-in account's app-server (`model/list`) at startup.
 
 use crate::model::ProviderKind;
 use serde::{Deserialize, Serialize};
@@ -16,11 +17,6 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: ProviderKind::Claude },
     ModelInfo { id: "claude-fable-5-2", name: "Claude Fable 5.2", provider: ProviderKind::Claude },
     ModelInfo { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: ProviderKind::Claude },
-    ModelInfo { id: "gpt-6-astra", name: "GPT-6 Astra", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-6-luna", name: "GPT-6 Luna", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-daybreak-red-latest", name: "GPT Daybreak Red", provider: ProviderKind::Codex },
 ];
 
 /// OpenCode's own models (OpenCode Zen), which every OpenCode offers without setup. Listed even
@@ -42,12 +38,18 @@ pub const OPENCODE_MODELS: &[ModelInfo] = &[
 /// Stands in for "an ACP agent" where a provider needs one default model; not listed in pickers.
 pub const ACP_FALLBACK: ModelInfo = ModelInfo { id: "acp:", name: "ACP agent", provider: ProviderKind::Acp };
 
+/// Stands in for "Codex chooses" where a default model is needed before the app-server's list
+/// arrives; not listed in pickers, and a thread with no pick sends no model at all.
+pub const CODEX_FALLBACK: ModelInfo = ModelInfo { id: "codex", name: "Codex default", provider: ProviderKind::Codex };
+
 /// Antigravity picks its own model until one is chosen; `agy models` lists the rest.
 pub const ANTIGRAVITY_MODELS: &[ModelInfo] = &[ModelInfo { id: "default", name: "Antigravity default", provider: ProviderKind::Antigravity }];
 
 static DISCOVERED: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_ACP: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_AGY: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_CODEX: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_CODEX_DEFAULT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
 static LEAKED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// Gives a string the `'static` lifetime `ModelInfo` wants, once per distinct value.
@@ -88,6 +90,45 @@ pub fn set_acp_agents(agents: &[(String, String)]) {
 /// Whether `agy models` has been read: it asks Google, so it is asked once per run.
 pub fn antigravity_models_known() -> bool {
     !DISCOVERED_AGY.read().unwrap().is_empty()
+}
+
+/// Whether the app-server's model list has been read.
+pub fn codex_models_known() -> bool {
+    !DISCOVERED_CODEX.read().unwrap().is_empty()
+}
+
+/// Stores the signed-in account's Codex models and which one the server calls default.
+pub fn set_codex_models(list: &[(String, String)], default_id: Option<&str>) {
+    *DISCOVERED_CODEX.write().unwrap() = list.iter().map(|(id, name)| ModelInfo { id: intern(id), name: intern(name), provider: ProviderKind::Codex }).collect();
+    *DISCOVERED_CODEX_DEFAULT.write().unwrap() = default_id.map(intern);
+}
+
+/// The app-server's default Codex model, once its list has been read.
+pub fn codex_default_id() -> Option<&'static str> {
+    *DISCOVERED_CODEX_DEFAULT.read().unwrap()
+}
+
+/// `(id, display name)` pairs plus the default id from a `model/list` result; hidden models
+/// and duplicates are left out, and the display name falls back to the id.
+pub fn parse_codex_models(result: &serde_json::Value) -> (Vec<(String, String)>, Option<String>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut list = vec![];
+    let mut default = None;
+    for m in result["data"].as_array().into_iter().flatten() {
+        if m["hidden"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(id) = m["id"].as_str().or_else(|| m["model"].as_str()) else { continue };
+        if id.is_empty() || !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let name = m["displayName"].as_str().filter(|n| !n.is_empty()).unwrap_or(id);
+        if m["isDefault"].as_bool() == Some(true) && default.is_none() {
+            default = Some(id.to_owned());
+        }
+        list.push((id.to_owned(), name.to_owned()));
+    }
+    (list, default)
 }
 
 /// Stores the output of `agy models`: a "Fetching…" line, then `id<TAB>name` per model.
@@ -131,6 +172,7 @@ pub fn models() -> Vec<ModelInfo> {
     v.extend_from_slice(OPENCODE_MODELS);
     v.extend_from_slice(ANTIGRAVITY_MODELS);
     v.extend(DISCOVERED_AGY.read().unwrap().iter().copied());
+    v.extend(DISCOVERED_CODEX.read().unwrap().iter().copied());
     v.extend(DISCOVERED_ACP.read().unwrap().iter().copied());
     let found = DISCOVERED.read().unwrap();
     v.extend(found.iter().filter(|m| !OPENCODE_MODELS.iter().any(|k| k.id == m.id)).copied());
@@ -197,7 +239,7 @@ pub fn find_model(id: &str) -> Option<ModelInfo> {
 
 /// The model shown when a thread has none picked.
 pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
-    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain([&ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
+    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain([&CODEX_FALLBACK, &ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
 }
 
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
@@ -207,7 +249,7 @@ pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
         Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| id.to_owned()),
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
-            ProviderKind::Codex => "Codex".into(),
+            ProviderKind::Codex => codex_default_id().and_then(find_model).map(|m| m.name.to_owned()).unwrap_or_else(|| "Codex".into()),
             ProviderKind::OpenCode => "OpenCode".into(),
             ProviderKind::Antigravity => "Antigravity".into(),
             ProviderKind::Acp => "ACP agent".into(),
@@ -419,7 +461,7 @@ mod tests {
         assert_eq!(Access::AutoEdits.codex_sandbox(true), "danger-full-access");
         assert_eq!(Access::Supervised.codex_sandbox(true), "danger-full-access", "the outer sandbox mounts the project read-only");
         assert_eq!(Access::Supervised.codex_sandbox(false), "read-only");
-        assert_eq!(default_model(ProviderKind::Codex).id, "gpt-6-astra");
+        assert_eq!(default_model(ProviderKind::Codex).id, "codex");
     }
 
     #[test]
@@ -429,11 +471,24 @@ mod tests {
         assert!(!ids(ProviderKind::Claude, Some("claude-sonnet-5-5")).contains(&"ultracode"));
         assert!(!ids(ProviderKind::Claude, Some("claude-haiku-5-5")).contains(&"max"));
         assert_eq!(ids(ProviderKind::Claude, None), ids(ProviderKind::Claude, Some("claude-sonnet-5-5")), "no pick is Sonnet");
-        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6-astra")), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6.3-astra")), ["low", "medium", "high", "xhigh"]);
         assert_eq!(ids(ProviderKind::OpenCode, Some("opencode/big-pickle")), ["low", "medium", "high", "max"]);
         for m in models() {
             assert!(ids(m.provider, Some(m.id)).contains(&DEFAULT_LEVEL), "{} offers the default", m.id);
         }
+    }
+
+    #[test]
+    fn codex_models_come_from_the_app_server_list() {
+        let result = serde_json::json!({"data": [
+            {"id": "gpt-x", "displayName": "GPT X", "hidden": false, "isDefault": true},
+            {"id": "gpt-y", "model": "gpt-y", "hidden": true},
+            {"model": "gpt-z", "hidden": false},
+            {"id": "gpt-x", "hidden": false},
+        ]});
+        let (list, default) = parse_codex_models(&result);
+        assert_eq!(list, vec![("gpt-x".to_string(), "GPT X".to_string()), ("gpt-z".to_string(), "gpt-z".to_string())]);
+        assert_eq!(default.as_deref(), Some("gpt-x"));
     }
 
     #[test]

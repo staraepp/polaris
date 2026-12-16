@@ -479,6 +479,14 @@ pub fn load_providers() -> Task<Msg> {
                         catalog::set_opencode_models(&String::from_utf8_lossy(&o.stdout));
                     }
                 }
+                if let (ProviderKind::Codex, Some((path, _))) = (p, &found)
+                    && !catalog::codex_models_known()
+                {
+                    // The signed-in account's own list, from its app-server.
+                    if let Ok(Ok((list, default))) = tokio::time::timeout(std::time::Duration::from_secs(20), provider::codex::fetch_models(path)).await {
+                        catalog::set_codex_models(&list, default.as_deref());
+                    }
+                }
                 out.push((p, found));
             }
             out
