@@ -158,6 +158,8 @@ mod tests {
         run(&["init", "-q", "-b", "main"]);
         run(&["config", "user.email", "t@example.com"]);
         run(&["config", "user.name", "T"]);
+        // Keep the bytes exact on Windows too (git's autocrlf would add CRLF on restore).
+        run(&["config", "core.autocrlf", "false"]);
         fs::write(dir.join("a.txt"), "one\n").unwrap();
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "first"]);
