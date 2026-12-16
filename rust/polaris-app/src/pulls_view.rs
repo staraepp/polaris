@@ -408,7 +408,7 @@ fn diff_view<'a>(t: Tokens, d: &'a Detail) -> El<'a> {
         } else {
             (t.foreground, None)
         };
-        let words = text(if line.is_empty() { " ".to_owned() } else { line.replace('\t', "    ") }).size(t.s(11.5)).font(iced::Font::MONOSPACE).color(color);
+        let words = text(if line.is_empty() { " ".to_owned() } else { line.replace('\t', "    ") }).size(t.s(11.5)).font(crate::uifont::code_font()).color(color);
         let mut cell = container(words).width(Length::Fill).padding([0, 8]);
         if let Some(bg) = wash {
             cell = cell.style(move |_| surface(bg, Color::TRANSPARENT, 0.0));

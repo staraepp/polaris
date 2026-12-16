@@ -305,7 +305,7 @@ impl App {
             let line = row![
                 tick,
                 text(f.name.clone()).size(t.s(14.0)).wrapping(Wrapping::None),
-                text(ellipsize(&f.path.to_string_lossy(), 36)).size(t.s(11.0)).color(t.muted_foreground).font(iced::Font::MONOSPACE).width(Length::Fill).wrapping(Wrapping::None),
+                text(ellipsize(&f.path.to_string_lossy(), 36)).size(t.s(11.0)).color(t.muted_foreground).font(crate::uifont::code_font()).width(Length::Fill).wrapping(Wrapping::None),
                 agents,
                 container(text(f.threads.len().to_string()).size(t.s(12.0)).color(t.muted_foreground)).align_right(t.s(32.0)),
                 container(text(ago(f.updated_at)).size(t.s(12.0)).color(t.muted_foreground)).align_right(t.s(40.0)),
@@ -349,7 +349,7 @@ impl App {
                 container(
                     row![
                         logo,
-                        column![text(kind).size(t.s(14.0)), text(s.path.display().to_string()).size(t.s(11.0)).color(t.muted_foreground).font(iced::Font::MONOSPACE)].spacing(3).width(Length::Fill),
+                        column![text(kind).size(t.s(14.0)), text(s.path.display().to_string()).size(t.s(11.0)).color(t.muted_foreground).font(crate::uifont::code_font())].spacing(3).width(Length::Fill),
                         small("Import", (!self.importing).then(|| Msg::Import(vec![s.clone()]))),
                     ]
                     .spacing(14)

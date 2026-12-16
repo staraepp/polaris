@@ -250,6 +250,9 @@ pub struct Settings {
     /// An installed font family picked from the list (an uploaded font wins over it).
     #[serde(default)]
     pub font_family: Option<String>,
+    /// An installed monospace family picked for code, tool output and diffs (`None` keeps the system monospace).
+    #[serde(default)]
+    pub code_font_family: Option<String>,
     /// Text drawn slightly heavier, as macOS font smoothing (and the Electron app) draws it.
     #[serde(default = "yes")]
     pub font_smoothing: bool,

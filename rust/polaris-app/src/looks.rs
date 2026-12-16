@@ -341,7 +341,7 @@ impl App {
                     let typed = self.looks.typed.get(role).filter(|v| parse_color(v).is_none_or(|c| c == value)).cloned().unwrap_or(shown);
                     let swatch = Color::from_rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8);
                     let field = text_input("#rrggbb", &typed)
-                        .font(iced::Font::MONOSPACE)
+                        .font(crate::uifont::code_font())
                         .on_input(move |v| Msg::Look(LookMsg::Color(role, v)))
                         .size(t.s(12.0))
                         .padding([5, 8])

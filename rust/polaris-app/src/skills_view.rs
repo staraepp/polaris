@@ -147,7 +147,7 @@ impl App {
                 let head = row![
                     column![
                         text(slug).size(t.s(19.0)),
-                        text(where_).size(t.s(11.0)).color(t.muted_foreground).font(iced::Font::MONOSPACE),
+                        text(where_).size(t.s(11.0)).color(t.muted_foreground).font(crate::uifont::code_font()),
                         text(r.skill.description.clone()).size(t.s(13.5)).color(t.muted_foreground),
                     ]
                     .spacing(8)
@@ -157,7 +157,7 @@ impl App {
                 .spacing(20);
                 let tabs = row![space::horizontal(), crate::pages::segmented(t, vec![("Preview".into(), !self.skill_source, Msg::SkillSource(false)), ("Source".into(), self.skill_source, Msg::SkillSource(true))])];
                 let body: El<'_> = if self.skill_source {
-                    text(r.source.clone()).size(t.s(12.5)).font(iced::Font::MONOSPACE).into()
+                    text(r.source.clone()).size(t.s(12.5)).font(crate::uifont::code_font()).into()
                 } else {
                     markdown::view_with(r.preview.items(), markdown::Settings::with_text_size(t.s(14.0), md_style(t)), &CopyViewer { t, copied: self.copied.as_deref() })
                 };

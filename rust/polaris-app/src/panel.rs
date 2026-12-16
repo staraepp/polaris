@@ -10,7 +10,7 @@ use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
 use iced::widget::{Column, button, column, container, row, space, text_input};
-use iced::{Alignment, Background, Border, Color, Font, Length, Padding, Task};
+use iced::{Alignment, Background, Border, Color, Length, Padding, Task};
 use polaris_core::files::Entry;
 use polaris_core::git::Commit;
 use polaris_core::model::{FileChange, Message, Project, Thread};
@@ -395,7 +395,7 @@ impl App {
                 text(p.name.as_str()).size(t.s(15.0)).wrapping(Wrapping::WordOrGlyph),
                 text(if p.remote.is_some() { self.location(p) } else { tilde(&self.checkout_path(p).to_string_lossy()) })
                     .size(t.s(11.0))
-                    .font(Font::MONOSPACE)
+                    .font(crate::uifont::code_font())
                     .color(t.muted_foreground)
                     .wrapping(Wrapping::WordOrGlyph),
             ]
@@ -799,7 +799,7 @@ impl App {
                     button(
                         row![
                             icon("check", t.s(12.0), if current { t.primary_text } else { Color::TRANSPARENT }),
-                            text(b.as_str()).size(t.s(12.0)).font(Font::MONOSPACE).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
+                            text(b.as_str()).size(t.s(12.0)).font(crate::uifont::code_font()).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -820,8 +820,8 @@ impl App {
                 .size(t.s(12.0))
                 .color(t.muted_foreground)
                 .width(Length::Fill),
-            text(format!("+{}", g.added)).size(t.s(11.0)).font(Font::MONOSPACE).color(t.success),
-            text(format!("-{}", g.removed)).size(t.s(11.0)).font(Font::MONOSPACE).color(t.error),
+            text(format!("+{}", g.added)).size(t.s(11.0)).font(crate::uifont::code_font()).color(t.success),
+            text(format!("-{}", g.removed)).size(t.s(11.0)).font(crate::uifont::code_font()).color(t.error),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -836,8 +836,8 @@ impl App {
             let item = row![
                 space().width(14),
                 names,
-                text(format!("+{}", f.added)).size(t.s(10.0)).font(Font::MONOSPACE).color(t.success),
-                text(format!("-{}", f.removed)).size(t.s(10.0)).font(Font::MONOSPACE).color(t.error),
+                text(format!("+{}", f.added)).size(t.s(10.0)).font(crate::uifont::code_font()).color(t.success),
+                text(format!("-{}", f.removed)).size(t.s(10.0)).font(crate::uifont::code_font()).color(t.error),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -860,7 +860,7 @@ impl App {
                 column![
                     text(c.subject.as_str()).size(t.s(12.0)).wrapping(Wrapping::WordOrGlyph),
                     row![
-                        text(c.hash.as_str()).size(t.s(11.0)).font(Font::MONOSPACE).color(t.primary_text),
+                        text(c.hash.as_str()).size(t.s(11.0)).font(crate::uifont::code_font()).color(t.primary_text),
                         text(format!("{} · {}", c.author, c.when)).size(t.s(11.0)).color(t.muted_foreground).wrapping(Wrapping::WordOrGlyph),
                     ]
                     .spacing(6),
@@ -999,7 +999,7 @@ impl App {
             let open = self.expanded.contains(&key);
             let mut item = column![
                 row![icon(crate::view::tool_icon(name), t.s(12.0), t.muted_foreground), text(name.as_str()).size(t.s(12.0)).width(Length::Fill), icon(ic, t.s(12.0), ink)].spacing(6).align_y(Alignment::Center),
-                text(summary.as_str()).size(t.s(11.0)).font(Font::MONOSPACE).color(t.muted_foreground).wrapping(Wrapping::WordOrGlyph),
+                text(summary.as_str()).size(t.s(11.0)).font(crate::uifont::code_font()).color(t.muted_foreground).wrapping(Wrapping::WordOrGlyph),
             ]
             .spacing(3);
             if open {
@@ -1007,7 +1007,7 @@ impl App {
                 let shown: String = out.chars().take(1500).collect();
                 let more = if out.chars().count() > 1500 { "\n…" } else { "" };
                 item = item.push(
-                    container(text(format!("{}{more}", shown.trim_end())).size(t.s(11.0)).font(Font::MONOSPACE).color(t.muted_foreground).wrapping(Wrapping::WordOrGlyph))
+                    container(text(format!("{}{more}", shown.trim_end())).size(t.s(11.0)).font(crate::uifont::code_font()).color(t.muted_foreground).wrapping(Wrapping::WordOrGlyph))
                         .padding(6)
                         .width(Length::Fill)
                         .style(move |_| surface(t.muted, t.border, 6.0)),

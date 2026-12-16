@@ -248,7 +248,7 @@ impl App {
 }
 
 pub fn code<'a>(t: Tokens, words: String) -> El<'a> {
-    container(text(words).size(t.s(11.5)).font(iced::Font::MONOSPACE))
+    container(text(words).size(t.s(11.5)).font(crate::uifont::code_font()))
         .padding([8, 10])
         .width(Length::Fill)
         .clip(true)
