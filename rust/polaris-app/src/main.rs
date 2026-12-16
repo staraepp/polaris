@@ -2,19 +2,27 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod composer_lists;
+mod acp_view;
+mod frog_view;
+mod mascot;
+mod pet;
 mod connections;
 mod activity;
 mod add_project;
 mod anim;
 mod app;
 mod beam;
-mod orbs;
+mod orb;
+mod orb_view;
 mod pages;
 mod crew;
 mod panel;
 mod palette;
 mod palettes;
 mod bot;
+mod star;
+mod companion;
+mod cover;
 mod dashboard;
 mod desktop_entry;
 mod fx;
@@ -30,6 +38,7 @@ mod sidebar;
 mod skills_view;
 mod snapshots;
 mod tasks;
+mod tune;
 mod theme;
 mod uifont;
 mod update_view;

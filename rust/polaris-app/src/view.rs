@@ -4,8 +4,8 @@
 
 use crate::app::*;
 use crate::beam::Beam;
-use crate::bot::{Bot, Mood, Tone};
-use crate::orbs::Orb;
+use crate::bot::{Mood, Tone};
+use crate::orb::Orb;
 use crate::fx;
 use crate::icons::icon;
 use crate::theme::{Tokens, oklch};
@@ -19,6 +19,27 @@ use polaris_core::model::*;
 
 pub const SIDEBAR_WIDTH: f32 = 270.0;
 const CONTENT_WIDTH: f32 = 730.0;
+
+/// Electron marks the inline project menu with a dotted underline.
+struct ProjectUnderline(Color, bool);
+
+impl canvas::Program<Msg> for ProjectUnderline {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &iced::Theme, bounds: iced::Rectangle, cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let y = bounds.height - 2.0;
+        if self.1 || cursor.is_over(bounds) {
+            frame.fill_rectangle(iced::Point::new(0.0, y), iced::Size::new(bounds.width, 1.0), self.0);
+        } else {
+            let ink = Color { a: 0.4, ..self.0 };
+            for x in (1..bounds.width as usize).step_by(4) {
+                frame.fill(&canvas::Path::circle(iced::Point::new(x as f32, y), 1.0), ink);
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
 
 pub type El<'a> = Element<'a, Msg>;
 
@@ -176,7 +197,7 @@ pub fn avatar<'a>(t: Tokens, name: &str, size: f32) -> El<'a> {
 
 /// Orbie, the assistant's own bot (a ball in the brand color).
 pub fn orbie<'a>(t: Tokens, size: f32, mood: Mood, live: bool) -> El<'a> {
-    Bot { shape: crate::bot::ORBIE_SHAPE, mood, tone: Tone::orbie(t.dark), live, seed: 0x0b1e, size }.into()
+    crate::mascot::face(crate::bot::ORBIE_SHAPE, Tone::orbie(t.dark), size, mood, live, 0x0b1e)
 }
 
 /// A project's own bot: shape (`botLook.ts`) and color (`projectIdentity.ts`) from its name.
@@ -187,7 +208,7 @@ pub fn project_bot<'a>(t: Tokens, name: &str, size: f32, mood: Mood, live: bool)
 /// A project's bot that takes the running turn's effort colour while it works.
 pub fn tinted_bot<'a>(t: Tokens, name: &str, size: f32, mood: Mood, live: bool, tier: Option<Tone>) -> El<'a> {
     let tone = tier.filter(|_| mood == Mood::Working).unwrap_or_else(|| Tone::project(name, t.dark));
-    Bot { shape: crate::beam::shape_for(name) as usize, mood, tone, live, seed: crate::bot::seed_of(name), size }.into()
+    crate::mascot::face(crate::beam::shape_for(name) as usize, tone, size, mood, live, crate::bot::seed_of(name))
 }
 
 /// The bot colour for a thread's effort level (`OrbieAvatar.tsx`): the tier's
@@ -204,12 +225,7 @@ fn effort_tone(t: Tokens, effort: Option<&str>) -> Option<Tone> {
 }
 
 pub fn provider_glyph<'a>(t: Tokens, p: ProviderKind) -> El<'a> {
-    let id = match p {
-        ProviderKind::Claude => "claude",
-        ProviderKind::Codex => "codex",
-        ProviderKind::OpenCode => "opencode",
-    };
-    crate::icons::provider_logo(id, t.s(13.0), t)
+    crate::icons::provider_logo(crate::pages::logo_id(p), t.s(13.0), t)
 }
 
 /// Thin invisible handles around the window so a borderless window can still be resized.
@@ -234,6 +250,8 @@ const THINK_KEY: usize = 1_000_000;
 impl App {
     pub fn view(&self) -> El<'_> {
         let t = self.tokens();
+        crate::mascot::set(self.settings().mascot);
+        if self.companion.studio { return self.star_view(t); }
         let side = match self.page {
             Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills | Page::Usage | Page::Import | Page::PullRequests => self.sidebar(t),
             Page::Settings(s) => self.settings_sidebar(t, s),
@@ -256,22 +274,24 @@ impl App {
         crate::anim::set_veils(backdrop.is_none());
         // Pages fade and rise in when you switch (`key` changes).
         let page_key = key_of(&(format!("{:?}", self.page), if self.page == Page::Chat { self.active_thread.clone() } else { None }));
-        let main: El<'_> = crate::anim::reveal(main, t.background, 12.0).rise(6.0).duration(0.22).key(page_key).into();
+        let inner = crate::cover::WINDOW_RADIUS - 1.0;
+        let main: El<'_> = crate::anim::reveal(main, t.background, inner).rise(6.0).duration(0.22).key(page_key).into();
         let side_key = key_of(&matches!(self.page, Page::Settings(_)));
-        let side: El<'_> = crate::anim::reveal(side, t.sidebar, 12.0).rise(4.0).duration(0.2).key(side_key).into();
+        let side: El<'_> = crate::anim::reveal(side, t.sidebar, inner).rise(4.0).duration(0.2).key(side_key).into();
         let page_bg = if backdrop.is_some() { Color::TRANSPARENT } else { t.background };
         // One rounded window, the sidebar and the main area side by side with a
         // hairline between them, as in the Electron app.
         let side_bg = self.sidebar_bg(t);
-        // Still a bar along the window's left edge, with a rounded inner edge and a soft shadow instead of a hairline.
+        // A bar along the window's left edge: its outer corners follow the window's, 1 px inside the
+        // border; its inner edge is straight with a hairline, as in the Electron app. (No shadow: iced
+        // cannot clip one, and it haloed the window's left corners.)
         let side_panel = container(side).width(SIDEBAR_WIDTH).height(Length::Fill).style(move |_| container::Style {
             background: Some(Background::Color(side_bg)),
-            border: Border { radius: iced::border::Radius { top_left: 11.0, bottom_left: 11.0, top_right: 20.0, bottom_right: 20.0 }, ..Default::default() },
-            shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.45 } else { 0.10 }), offset: Vector::new(3.0, 0.0), blur_radius: 18.0 },
+            border: Border { radius: iced::border::Radius { top_left: inner, bottom_left: inner, top_right: 0.0, bottom_right: 0.0 }, ..Default::default() },
             text_color: Some(t.foreground),
             ..Default::default()
         });
-        let divider = space().width(2);
+        let divider = container(space().width(1)).height(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0));
         let main_panel = container(main).width(Length::Fill).height(Length::Fill);
         let _ = frame_bg;
         let base = container(row![side_panel, divider, main_panel])
@@ -280,15 +300,15 @@ impl App {
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(page_bg)),
-                border: Border { color: crate::theme::edge(t.background, t.input), width: 1.0, radius: 12.0.into() },
+                border: Border { color: crate::theme::edge(t.background, t.input), width: 1.0, radius: crate::cover::WINDOW_RADIUS.into() },
                 text_color: Some(t.foreground),
                 ..Default::default()
             });
         let mut layers = match backdrop {
             Some(picture) => {
-                let picture = iced::widget::image(picture.clone()).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(12.0);
+                let picture = iced::widget::image(picture.clone()).width(Length::Fill).height(Length::Fill).content_fit(iced::ContentFit::Cover).border_radius(crate::cover::WINDOW_RADIUS);
                 let veil = Color { a: self.settings().background_dim as f32 / 100.0, ..t.background };
-                let scrim = container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(veil, Color::TRANSPARENT, 12.0));
+                let scrim = container(space()).width(Length::Fill).height(Length::Fill).style(move |_| surface(veil, Color::TRANSPARENT, crate::cover::WINDOW_RADIUS));
                 stack![picture, scrim, base]
             }
             None => stack![base],
@@ -585,11 +605,10 @@ impl App {
         let left: El<'_> = row![
             // The header bot is the live one, as in the Electron app.
             tinted_bot(t, pname, t.s(26.0), mood, !calm, effort_tone(t, Some(thread.level()))),
-            project_bot(t, pname, t.s(16.0), mood, false),
-            text(pname).size(t.s(13.0)).color(t.muted_foreground),
+            text(ellipsize(pname, 20)).size(t.s(14.0)).color(t.muted_foreground),
             text("/").size(t.s(13.0)).color(t.muted_foreground),
             // An added agent shows its thread's title.
-            text(self.thread(self.store.state.lead_of(&thread.id)).map_or(thread.title.as_str(), |l| l.title.as_str())).size(t.s(13.0)).wrapping(Wrapping::None),
+            text(self.thread(self.store.state.lead_of(&thread.id)).map_or(thread.title.as_str(), |l| l.title.as_str())).size(t.s(14.0)).wrapping(Wrapping::None),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -638,16 +657,17 @@ impl App {
             .unwrap_or(0);
         let _ = last_len;
         msgs = self.timeline(t, thread, msgs);
-        if running && !self.settings().calm {
+        if self.settings().mascot == polaris_core::model::Mascot::Orbie && running && !self.settings().calm {
             let thinking = matches!(thread.messages.last(), Some(Message::Thinking { .. }));
+            let (look, word) = self.thread_orb(thread, thinking);
             let tier = fx::tier_for(Some(thread.level()));
             let ink = fx::look(tier, t.dark)
                 .and_then(|l| if l.rainbow { Some(fx::hsl(300.0, 0.95, 0.62)) } else { l.palette.first().copied() })
                 .unwrap_or(t.primary_text);
             msgs = msgs.push(crate::anim::reveal(
                 row![
-                    canvas(Orb { color: ink, thinking, dark: t.dark }).width(t.s(20.0)).height(t.s(20.0)),
-                    crate::anim::shimmer(text(if thinking { "Thinking" } else { "Working" }).size(t.s(13.0)).color(t.muted_foreground), t.background),
+                    canvas(Orb { look, color: ink, speed: 1.0 }).width(t.s(20.0)).height(t.s(20.0)),
+                    crate::anim::shimmer(text(word).size(t.s(13.0)).color(t.muted_foreground), t.background),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -658,29 +678,49 @@ impl App {
         if thread.messages.is_empty() {
             // A new thread: the question and the composer sit together in the middle.
             let computer = project.is_some_and(|p| p.computer);
-            let question: El<'_> = if computer {
-                text("What should we do on this computer?").size(t.s(26.0)).into()
-            } else {
-                row![text("What should we build in ").size(t.s(26.0)), text(pname).size(t.s(26.0)), text("?").size(t.s(26.0))].into()
+            let movable = self.store.state.movable_draft(&thread.id) && !running;
+            let size = t.s(if self.chat_width() < t.s(620.0) { 24.0 } else { 30.0 });
+            let picker = |label: String, font_size: f32| -> El<'_> {
+                let open = self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::DraftProject);
+                let underline = canvas(ProjectUnderline(t.foreground, open)).width(Length::Fill).height(Length::Fill);
+                let title = text(label).size(font_size).wrapping(Wrapping::None);
+                let trigger = button(stack![title, underline])
+                    .padding(0).on_press(Msg::OpenPopup(PopupKind::DraftProject))
+                    .flat(None, Color::TRANSPARENT, t.foreground, 4.0);
+                crate::anim::probe(trigger, |r| Msg::PillAt(PopupKind::DraftProject, r))
             };
-            // Before the first message the thread can still move between its project and the Computer.
-            let link = |label: String, msg: Msg| -> El<'_> {
-                button(text(label).size(t.s(13.0)).color(t.muted_foreground)).on_press(msg).padding([2, 8]).flat(None, t.accent, t.foreground, 8.0)
+            let question: El<'_> = if computer {
+                text("What should we work on?").size(size).into()
+            } else {
+                let prefix = if calm { "What’s next in" } else { "What should we build in" };
+                let name = ellipsize(pname, 16);
+                let project_name: El<'_> = if movable { picker(name, size) } else { text(name).size(size).into() };
+                let end = row![project_name, text("?").size(size)].spacing(0).align_y(Alignment::Center);
+                let required = (prefix.chars().count() + pname.chars().count().min(16)) as f32 * size * 0.56 + 100.0;
+                if self.chat_width() < required {
+                    column![text(prefix).size(size), end].spacing(4).align_x(Alignment::Center).into()
+                } else {
+                    row![text(prefix).size(size), end].spacing(7).align_y(Alignment::Center).into()
+                }
             };
             let below: El<'_> = if thread.seed.is_some() {
                 text("A summary of the earlier chat goes with your first message").size(t.s(13.0)).color(t.muted_foreground).into()
-            } else if !computer {
-                link("or start a computer thread, outside any project".into(), Msg::ComputerThread(true))
-            } else if let Some(from) = self.computer_from.get(&thread.id).and_then(|p| self.project(p)) {
-                link(format!("or work in {} instead", from.name), Msg::ComputerThread(false))
+            } else if !movable {
+                space().height(0).into()
+            } else if computer {
+                picker("Choose a project".into(), t.s(14.0))
             } else {
-                text("Works in your home folder").size(t.s(13.0)).color(t.muted_foreground).into()
+                button(text("or start without a project").size(t.s(14.0)))
+                    .on_press(Msg::ComputerThread(true)).padding([3, 8])
+                    .flat(None, t.accent, t.muted_foreground, 7.0).into()
             };
             let heading = column![question, below]
             .spacing(8)
             .align_x(Alignment::Center);
+            let center = column![self.hero_pet(t, thread)].spacing(22).align_x(Alignment::Center);
+            let center = center.push(crate::anim::reveal(heading, t.background, 0.0).rise(10.0).duration(0.3));
             let center = column![
-                crate::anim::reveal(heading, t.background, 0.0).rise(10.0).duration(0.3),
+                center,
                 container(self.composer(t, thread, project, running)).width(Length::Fill),
             ]
             .spacing(22)
@@ -704,7 +744,7 @@ impl App {
         if let Some(strip) = self.crew_strip(t, thread) {
             main = main.push(strip);
         }
-        let main: El<'_> = main.push(feed).push(self.composer(t, thread, project, running)).into();
+        let main: El<'_> = main.push(feed).push(self.perched(t, thread, running, self.composer(t, thread, project, running))).into();
         column![top, self.beside_panel(t, thread, project, main)].into()
     }
 
@@ -1071,23 +1111,9 @@ impl App {
                 selection: t.primary_subtle,
             });
 
-        let model_pill = crate::popups::pill(
-            t,
-            crate::popups::model_mark(t, thread.provider, thread.model.as_deref()),
-            polaris_core::catalog::model_name(thread.provider, thread.model.as_deref()),
-            PopupKind::Model,
-            false,
-        );
-        let level = thread.level();
         // A narrow chat (the project panel is open) keeps the icons and drops labels, so Send stays in view.
         let width = self.chat_width();
-        let effort_pill = crate::popups::pill(
-            t,
-            icon("brain", t.s(14.0), t.muted_foreground).into(),
-            if width < 640.0 { String::new() } else { polaris_core::catalog::level_label(level).to_owned() },
-            PopupKind::Effort,
-            false,
-        );
+        let model_pill = self.tune_pill(t, thread, width < 640.0);
         let access_pill = crate::popups::pill(
             t,
             icon(crate::popups::access_icon_name(thread.access), t.s(14.0), t.muted_foreground).into(),
@@ -1169,8 +1195,6 @@ impl App {
         let controls = row![
             model_pill,
             sep(),
-            effort_pill,
-            sep(),
             access_pill,
             isolation,
             space::horizontal(),
@@ -1184,6 +1208,7 @@ impl App {
         .spacing(2)
         .align_y(Alignment::Center);
 
+        const COMPOSER_RADIUS: f32 = 24.0;
         let mut card: El<'a> = container({
             let mut body = column![].spacing(14);
             if !self.attachments.is_empty() {
@@ -1195,7 +1220,7 @@ impl App {
             .padding(Padding { top: 14.0, right: 12.0, bottom: 12.0, left: 12.0 })
             .style(move |_| container::Style {
                 background: Some(Background::Color(t.card)),
-                border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: 20.0.into() },
+                border: Border { color: crate::theme::edge(t.card, t.input), width: 1.0, radius: COMPOSER_RADIUS.into() },
                 shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.35 } else { 0.08 }), offset: Vector::new(0.0, 6.0), blur_radius: 22.0 },
                 ..Default::default()
             })
@@ -1213,19 +1238,19 @@ impl App {
             None => None,
         };
         // Always mounted, so the glow can fade in and out instead of popping.
-        let beam = canvas(Beam { look, radius: 20.0 }).width(Length::Fill).height(Length::Fill);
+        let beam = canvas(Beam { look, radius: COMPOSER_RADIUS }).width(Length::Fill).height(Length::Fill);
         card = stack![card, beam].into();
         // The strip under the composer: checkout and ref, like the Electron app's.
         let branch = project.and_then(|p| self.git.get(&p.id)).and_then(|g| g.branch.clone());
         let small = |ic: &'static str, label: String| -> El<'a> {
-            row![icon(ic, t.s(12.0), t.muted_foreground), text(label).size(t.s(11.0)).color(t.muted_foreground), icon("chevron-down", t.s(10.0), t.muted_foreground)]
+            row![icon(ic, t.s(12.0), t.muted_foreground), text(label).size(t.s(12.0)).color(t.muted_foreground)]
                 .spacing(4)
                 .align_y(Alignment::Center)
                 .into()
         };
         let strip_bg = if t.dark { crate::theme::mix_pub(t.card, Color::WHITE, 0.012) } else { t.muted };
         let strip = container(
-            row![small("folder", "Current checkout".into()), space::horizontal(), small("git-branch", branch.unwrap_or_else(|| "Select ref".into()))]
+            row![small("folder", if thread.worktree.is_some() { "Worktree" } else { "Current checkout" }.into()), space::horizontal(), small("git-branch", ellipsize(&branch.unwrap_or_else(|| "No branch".into()), 35))]
                 .align_y(Alignment::Center),
         )
         .padding(Padding { top: 6.0, right: 12.0, bottom: 7.0, left: 12.0 })

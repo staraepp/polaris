@@ -33,6 +33,8 @@ pub fn logo_id(p: ProviderKind) -> &'static str {
         ProviderKind::Claude => "claude",
         ProviderKind::Codex => "codex",
         ProviderKind::OpenCode => "opencode",
+        ProviderKind::Antigravity => "antigravity",
+        ProviderKind::Acp => "acp",
     }
 }
 
@@ -249,7 +251,7 @@ impl App {
             None => "Reading your CLI transcripts…".to_owned(),
             Some(h) if h.records.is_empty() => "Only turns run in this app: no CLI transcripts were found.".to_owned(),
             Some(h) => {
-                let mut s = "From the Claude Code, Codex and OpenCode transcripts on this computer. Costs are estimates at API prices.".to_owned();
+                let mut s = "From the Claude Code, Codex, Antigravity and OpenCode histories on this computer. Costs are estimates at API prices.".to_owned();
                 if !h.unpriced.is_empty() {
                     s.push_str(&format!(" No price for: {}.", ellipsize(&h.unpriced.join(", "), 90)));
                 }

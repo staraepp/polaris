@@ -258,7 +258,7 @@ fn lines(path: &Path, mut f: impl FnMut(&str)) {
 }
 
 /// Everything the three CLIs recorded in the last year, oldest first.
-pub fn scan_in(claude: &Path, codex: &Path, opencode: &Path) -> Vec<Entry> {
+pub fn scan_in(claude: &Path, codex: &Path, opencode: &Path, antigravity: &[PathBuf]) -> Vec<Entry> {
     let since = now_secs().saturating_sub(KEEP_DAYS * 86_400);
     let mut out = vec![];
     let mut seen = HashSet::new();
@@ -290,6 +290,9 @@ pub fn scan_in(claude: &Path, codex: &Path, opencode: &Path) -> Vec<Entry> {
     for e in crate::import::opencode_usage(opencode) {
         push(e, &mut out);
     }
+    for e in crate::agy_usage::scan(antigravity) {
+        push(e, &mut out);
+    }
     out.sort_by_key(|e| e.at);
     out
 }
@@ -297,7 +300,7 @@ pub fn scan_in(claude: &Path, codex: &Path, opencode: &Path) -> Vec<Entry> {
 pub fn scan() -> Vec<Entry> {
     let home = crate::platform::home();
     let dir = |var: &str, rel: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(rel));
-    scan_in(&dir("CLAUDE_CONFIG_DIR", ".claude"), &dir("CODEX_HOME", ".codex"), &crate::import::opencode_data_dir())
+    scan_in(&dir("CLAUDE_CONFIG_DIR", ".claude"), &dir("CODEX_HOME", ".codex"), &crate::import::opencode_data_dir(), &crate::agy_usage::default_dirs())
 }
 
 /// The scanned history priced, in the shape the charts read.
@@ -381,7 +384,7 @@ mod tests {
         let codex = [r#"{"type":"turn_context","payload":{"model":"gpt-y"}}"#, &token, &token].join("\n");
         std::fs::write(dir.join("codex/sessions/c.jsonl"), codex).unwrap();
 
-        let entries = scan_in(&dir.join("claude"), &dir.join("codex"), &dir.join("none"));
+        let entries = scan_in(&dir.join("claude"), &dir.join("codex"), &dir.join("none"), &[]);
         assert_eq!(entries.len(), 2, "repeated lines count once");
         let rates = parse_rates(r#"{"anthropic/claude-x":{"input_cost_per_token":1.0,"output_cost_per_token":2.0,"cache_read_input_token_cost":0.5}}"#);
         let h = price(&entries, &rates, &[("outer".into(), "/w".into()), ("app".into(), "/w/app".into())]);

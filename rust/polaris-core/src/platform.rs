@@ -272,6 +272,21 @@ pub fn local_offset() -> i64 {
     cmd("date").arg("+%z").output().ok().and_then(|o| crate::settle::parse_offset(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or(0)
 }
 
+/// Launch an interactive terminal without interpolating a path into shell code.
+pub fn open_terminal(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let result = cmd("open").args(["-a", "Terminal"]).arg(dir).spawn();
+    #[cfg(windows)]
+    let result = cmd("wt.exe").arg("-d").arg(dir).spawn();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let result = ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"]
+        .into_iter()
+        .find_map(|name| cmd(name).current_dir(dir).spawn().ok()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No terminal found"));
+    let mut child = result?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

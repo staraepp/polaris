@@ -39,7 +39,15 @@ pub const OPENCODE_MODELS: &[ModelInfo] = &[
     ModelInfo { id: "opencode/tidepool-alpha-free", name: "Tidepool Alpha", provider: ProviderKind::OpenCode },
 ];
 
+/// Stands in for "an ACP agent" where a provider needs one default model; not listed in pickers.
+pub const ACP_FALLBACK: ModelInfo = ModelInfo { id: "acp:", name: "ACP agent", provider: ProviderKind::Acp };
+
+/// Antigravity picks its own model until one is chosen; `agy models` lists the rest.
+pub const ANTIGRAVITY_MODELS: &[ModelInfo] = &[ModelInfo { id: "default", name: "Antigravity default", provider: ProviderKind::Antigravity }];
+
 static DISCOVERED: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_ACP: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_AGY: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static LEAKED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// Gives a string the `'static` lifetime `ModelInfo` wants, once per distinct value.
@@ -71,6 +79,38 @@ pub fn set_opencode_models(output: &str) {
     *DISCOVERED.write().unwrap() = opencode_list(output);
 }
 
+/// The registered ACP agents, as `(id, name)`: each is a pickable "model" `acp:<id>`.
+pub fn set_acp_agents(agents: &[(String, String)]) {
+    let list = agents.iter().map(|(id, name)| ModelInfo { id: intern(&format!("acp:{id}")), name: intern(name), provider: ProviderKind::Acp }).collect();
+    *DISCOVERED_ACP.write().unwrap() = list;
+}
+
+/// Whether `agy models` has been read: it asks Google, so it is asked once per run.
+pub fn antigravity_models_known() -> bool {
+    !DISCOVERED_AGY.read().unwrap().is_empty()
+}
+
+/// Stores the output of `agy models`: a "Fetching…" line, then `id<TAB>name` per model.
+pub fn set_antigravity_models(output: &str) {
+    let list = parse_antigravity_models(output)
+        .into_iter()
+        .map(|(id, name)| ModelInfo { id: intern(&id), name: intern(&name), provider: ProviderKind::Antigravity })
+        .collect();
+    *DISCOVERED_AGY.write().unwrap() = list;
+}
+
+/// `(id, display name)` for each tab-separated line; anything else is progress text.
+pub fn parse_antigravity_models(output: &str) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    output
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(id, name)| (id.trim(), name.trim()))
+        .filter(|(id, name)| !id.is_empty() && !name.is_empty() && !id.contains(char::is_whitespace) && seen.insert(id.to_string()))
+        .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        .collect()
+}
+
 /// `(id, display name)` for each `provider/model` line.
 pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
     let mut seen = std::collections::HashSet::new();
@@ -89,6 +129,9 @@ pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
 pub fn models() -> Vec<ModelInfo> {
     let mut v = MODELS.to_vec();
     v.extend_from_slice(OPENCODE_MODELS);
+    v.extend_from_slice(ANTIGRAVITY_MODELS);
+    v.extend(DISCOVERED_AGY.read().unwrap().iter().copied());
+    v.extend(DISCOVERED_ACP.read().unwrap().iter().copied());
     let found = DISCOVERED.read().unwrap();
     v.extend(found.iter().filter(|m| !OPENCODE_MODELS.iter().any(|k| k.id == m.id)).copied());
     v
@@ -154,7 +197,7 @@ pub fn find_model(id: &str) -> Option<ModelInfo> {
 
 /// The model shown when a thread has none picked.
 pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
-    MODELS.iter().chain(OPENCODE_MODELS).find(|m| m.provider == p).expect("every provider has a model")
+    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain([&ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
 }
 
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
@@ -166,6 +209,8 @@ pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
             ProviderKind::Codex => "Codex".into(),
             ProviderKind::OpenCode => "OpenCode".into(),
+            ProviderKind::Antigravity => "Antigravity".into(),
+            ProviderKind::Acp => "ACP agent".into(),
         },
     }
 }
@@ -339,6 +384,19 @@ mod tests {
         assert_eq!(ids.iter().filter(|i| **i == "opencode/big-pickle").count(), 1, "a default model found again is listed once");
         assert!(!ids.contains(&"default"), "no \"OpenCode default\" entry");
         assert_eq!(find_model("opencode/big-pickle").unwrap().name, "Big Pickle");
+    }
+
+    #[test]
+    fn parses_antigravity_models() {
+        let out = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\ngemini-4-neon-high\tduplicate\n";
+        let m = parse_antigravity_models(out);
+        assert_eq!(m.len(), 2, "progress text and repeats are dropped");
+        assert_eq!(m[0], ("gemini-4-neon-high".to_owned(), "Gemini 4 Neon (High)".to_owned()));
+        set_antigravity_models(out);
+        let all = models();
+        assert_eq!(all.iter().filter(|m| m.provider == ProviderKind::Antigravity).count(), 3, "default plus the two");
+        assert_eq!(find_model("claude-opus-5-5-low").unwrap().provider, ProviderKind::Antigravity);
+        assert_eq!(default_model(ProviderKind::Antigravity).id, "default");
     }
 
     #[test]

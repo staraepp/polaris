@@ -62,11 +62,41 @@ impl App {
             return space().into();
         };
         let (content, w): (El<'a>, f32) = match popup.kind {
+            PopupKind::DraftProject => {
+                let mut list = Column::new().spacing(2);
+                for p in self.store.state.projects.iter().filter(|p| !p.hidden && !p.computer) {
+                    let selected = p.id == thread.project_id;
+                    let path = if p.remote.is_some() { self.location(p) } else { p.path.display().to_string() };
+                    let label = column![
+                        text(ellipsize(&p.name, 31)).size(t.s(14.0)),
+                        text(ellipsize(&path, 42)).size(t.s(11.0)).color(t.muted_foreground)
+                    ].spacing(2).width(Length::Fill);
+                    let line = row![icon("folder", t.s(16.0), t.muted_foreground), label]
+                        .push(selected.then(|| icon("check", t.s(15.0), t.primary_text)))
+                        .spacing(10).align_y(Alignment::Center);
+                    list = list.push(button(line).on_press(Msg::DraftProject(p.id.clone()))
+                        .padding([7, 10]).width(Length::Fill).flat(selected.then_some(t.accent), t.row_hover, t.foreground, 8.0));
+                }
+                let add = button(row![icon("folder-plus", t.s(15.0), t.muted_foreground), text("Add project").size(t.s(13.0))].spacing(10).align_y(Alignment::Center))
+                    .on_press(Msg::TogglePathInput).width(Length::Fill).padding([8,10]).flat(None, t.accent, t.foreground, 8.0);
+                (column![iced::widget::scrollable(list).height(Length::Shrink), add].spacing(4).into(), 320.0)
+            }
             PopupKind::Access => (self.access_popup(t, thread), 340.0),
             PopupKind::Effort => (self.effort_popup(t, thread), 270.0),
             PopupKind::Model => (self.model_popup(t, thread), 430.0),
             PopupKind::Usage => (self.usage_popup(t, thread), 340.0),
+            PopupKind::Tune => (self.tune_popup(t, thread), 290.0),
         };
+        if popup.kind == PopupKind::DraftProject {
+            let r = self.pill_at.get(&popup.kind).copied().unwrap_or_default();
+            let left = (r.x + (r.width - w) / 2.0).clamp(8.0, (self.window.width - w - 8.0).max(8.0));
+            let top = r.y + r.height + 6.0;
+            let menu = container(content).width(w).max_height((self.window.height - top - 12.0).clamp(80.0, 320.0)).padding(6).style(popup_surface(t));
+            return stack![
+                mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Msg::ClosePopup),
+                container(menu).padding(Padding { top, left, ..Padding::ZERO })
+            ].into();
+        }
         let bg = popup_bg(t);
         let boxed = crate::anim::reveal(container(content).width(w).padding(6).style(popup_surface(t)), bg, 14.0);
         // Above the button that opened it: left edges line up, except the usage
@@ -143,6 +173,8 @@ impl App {
                 Rail::Codex => !self.provider_available(ProviderKind::Codex),
                 Rail::OpenCode => !self.provider_available(ProviderKind::OpenCode),
                 Rail::Claude => !self.provider_available(ProviderKind::Claude),
+                Rail::Antigravity => !self.provider_available(ProviderKind::Antigravity),
+                Rail::Acp => !self.provider_available(ProviderKind::Acp),
             };
             let ic: El<'a> = if locked { row![ic, icon("lock", t.s(10.0), t.muted_foreground)].spacing(2).align_y(Alignment::Center).into() } else { ic };
             let b = button(container(ic).center_x(28).center_y(28))
@@ -162,6 +194,8 @@ impl App {
             rail_btn(provider_mark(t, ProviderKind::OpenCode), Rail::OpenCode),
             rail_btn(provider_mark(t, ProviderKind::Codex), Rail::Codex),
             rail_btn(provider_mark(t, ProviderKind::Claude), Rail::Claude),
+            rail_btn(provider_mark(t, ProviderKind::Antigravity), Rail::Antigravity),
+            rail_btn(provider_mark(t, ProviderKind::Acp), Rail::Acp),
         ]
         .spacing(6);
 
@@ -200,6 +234,8 @@ impl App {
                 Rail::Codex => m.provider == ProviderKind::Codex,
                 Rail::OpenCode => m.provider == ProviderKind::OpenCode,
                 Rail::Claude => m.provider == ProviderKind::Claude,
+                Rail::Antigravity => m.provider == ProviderKind::Antigravity,
+                Rail::Acp => m.provider == ProviderKind::Acp,
             };
             let hit = if q.is_empty() { in_rail } else { m.name.to_lowercase().contains(&q) };
             if !hit {

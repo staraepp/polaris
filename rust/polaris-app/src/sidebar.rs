@@ -2,29 +2,27 @@
 //! with a Settle button on hover, snoozed and settled sections, and the footer.
 
 use crate::app::*;
-use crate::icons::{icon, logo};
+use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
-use iced::widget::{Column, button, column, container, image, mouse_area, row, space, stack, text_input};
+use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text_input};
 use iced::{Alignment, Background, Border, Color, Length, Padding, Shadow, Vector};
 use polaris_core::model::*;
 use polaris_core::settle::{self, Place};
 use polaris_core::model::now_secs;
 
 /// The blueprint header, captured from the Electron app for every theme.
-fn header_art(theme: &str, dark: bool) -> image::Handle {
+fn header_art(theme: &str, dark: bool) -> &'static [u8] {
     macro_rules! art {
         ($($name:literal),*) => {{
-            static ALL: std::sync::LazyLock<Vec<(&str, image::Handle)>> = std::sync::LazyLock::new(|| {
-                vec![$(($name, image::Handle::from_bytes(include_bytes!(concat!("../assets/header/", $name, ".webp")).as_slice()))),*]
-            });
-            &*ALL
+            const ALL: &[(&str, &[u8])] = &[$(($name, include_bytes!(concat!("../assets/header/", $name, ".webp")).as_slice())),*];
+            ALL
         }};
     }
     let all = art!("polaris-dark", "polaris-light", "t3-chat-dark", "t3-chat-light", "grove-dark", "grove-light", "ocean-dark", "ocean-light", "ember-dark", "ember-light", "iris-dark", "iris-light");
     let want = format!("{theme}-{}", if dark { "dark" } else { "light" });
-    all.iter().find(|(n, _)| *n == want).unwrap_or(&all[if dark { 0 } else { 1 }]).1.clone()
+    all.iter().find(|(n, _)| *n == want).unwrap_or(&all[if dark { 0 } else { 1 }]).1
 }
 
 fn divider<'a>(t: Tokens) -> El<'a> {
@@ -40,7 +38,7 @@ impl App {
             container(
                 row![
                     button(icon("panel-left-close", t.s(16.0), ink)).padding(4).on_press(Msg::GoHome).flat(None, Color { a: 0.12, ..Color::WHITE }, ink, 6.0),
-                    row![logo(t.s(17.0), art), text("Polaris").size(t.s(14.0)).color(ink)].spacing(6).align_y(Alignment::Center),
+                    row![crate::icons::sparkle(t.s(14.0), ink), text("Polaris").size(t.s(14.0)).color(ink)].spacing(6).align_y(Alignment::Center),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
@@ -219,7 +217,7 @@ impl App {
             ..Default::default()
         });
         let body = column![container(smooth(t, cards, 7, false)).height(Length::Fill), bottom, container(footer).padding(Padding { top: 0.0, right: 10.0, bottom: 10.0, left: 10.0 })].spacing(6);
-        sidebar_frame(self, t, head.into(), column![search, body].spacing(10).into())
+        sidebar_frame(self, t, row![container(head).width(Length::Fill)].padding([0, 8]).align_y(Alignment::Center).into(), column![search, body].spacing(10).into())
     }
 
     /// The thread on screen, as the sidebar lists it (an added agent's lead).
@@ -260,7 +258,7 @@ impl App {
         let crew = self.store.state.crew(&th.id);
         let busy = crew.iter().any(|a| self.running.contains_key(&a.id));
         let hovered = self.hover_thread.as_deref() == Some(th.id.as_str());
-        let branch = self.git.get(&th.project_id).and_then(|g| g.branch.clone()).unwrap_or_default();
+        let branch = th.worktree.as_ref().map(|w| w.branch.clone()).or_else(|| self.git.get(&th.project_id).and_then(|g| g.branch.clone())).unwrap_or_default();
         let corner: El<'a> = if hovered && !busy {
             button(row![icon("check", t.s(11.0), t.foreground), text("Settle").size(t.s(11.0))].spacing(4).align_y(Alignment::Center))
                 .on_press(Msg::Settle(th.id.clone(), true))
@@ -281,8 +279,8 @@ impl App {
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text(ellipsize(&th.title, 34)).size(t.s(13.0)).color(t.foreground).wrapping(Wrapping::None),
-            row![text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None), self.crew_glyphs(t, &crew)].align_y(Alignment::Center),
+            text(ellipsize(&th.title, 31)).size(t.s(14.0)).color(t.foreground).wrapping(Wrapping::None),
+            row![icon("git-branch", t.s(12.0), t.muted_foreground), space().width(5), text(branch).size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::None), self.crew_glyphs(t, &crew)].align_y(Alignment::Center),
         ]
         .spacing(5);
         let btn = button(card)
@@ -292,12 +290,12 @@ impl App {
             .style(move |_, status| button::Style {
                 background: matches!(status, button::Status::Pressed).then_some(Background::Color(Color { a: t.row_hover.a * 0.7, ..t.row_hover })),
                 text_color: t.foreground,
-                border: Border { radius: 14.0.into(), ..Default::default() },
+                border: Border { radius: 9.0.into(), ..Default::default() },
                 snap: false,
                 ..button::Style::default()
             });
-        let card = container(crate::anim::hover(btn, t.row_hover, 14.0).selected(active, t.accent, None)).style(move |_| container::Style {
-            border: Border { color: if active { crate::theme::edge(t.sidebar, Color { a: 0.5, ..t.border }) } else { Color::TRANSPARENT }, width: if active { 1.0 } else { 0.0 }, radius: 14.0.into() },
+        let card = container(crate::anim::hover(btn, t.row_hover, 9.0).selected(active, t.accent, None)).style(move |_| container::Style {
+            border: Border { color: if active { crate::theme::edge(t.sidebar, Color { a: 0.14, ..t.foreground }) } else { Color::TRANSPARENT }, width: 1.0, radius: 9.0.into() },
             ..Default::default()
         });
         mouse_area(card)
@@ -369,6 +367,19 @@ impl App {
             }
         }
         list = list.push(divider(t));
+        if !menu.snoozing && self.project(&th.project_id).is_some_and(|p| p.remote.is_none()) {
+            list = list.push(item("terminal", "Open terminal", String::new(), Msg::Terminal(id.clone()), false));
+            if self.store.state.movable_draft(&id) {
+                list = list.push(item("git-branch", "Create worktree", String::new(), Msg::CreateWorktree(id.clone()), false));
+            }
+            if menu.restoring {
+                list = list.push(item("undo-2", "Replace files and index?", String::new(), Msg::RestoreCheckpoint(id.clone()), true));
+                list = list.push(item("check", "Cancel", String::new(), Msg::CloseThreadMenu, false));
+            } else {
+                list = list.push(item("check", "Save checkpoint", String::new(), Msg::SaveCheckpoint(id.clone()), false));
+                list = list.push(item("undo-2", "Restore checkpoint…", String::new(), Msg::ConfirmRestore, false));
+            }
+        }
         list = list.push(item("square-pen", "New thread here", String::new(), Msg::NewThread(th.project_id.clone()), false));
         list = list.push(item("folder", "Project…", String::new(), Msg::ProjectMenuFromThread(th.project_id.clone()), false));
         list = list.push(item("trash", "Delete thread", String::new(), Msg::DeleteThread(id), true));
@@ -380,7 +391,7 @@ impl App {
             shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.3), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
             ..Default::default()
         });
-        let height = if menu.snoozing { 360.0 } else { 200.0 };
+        let height = if menu.snoozing { 360.0 } else { 340.0 };
         let placed = container(crate::anim::reveal(popup, bg, 12.0)).padding(Padding {
             top: menu.at.y.min((self.window.height - height).max(0.0)),
             left: menu.at.x.min((self.window.width - 270.0).max(0.0)),
@@ -410,11 +421,12 @@ pub fn sidebar_frame<'a>(app: &App, t: Tokens, head: El<'a>, body: El<'a>) -> El
     if !st.sidebar_artwork || st.calm {
         return col.into();
     }
-    let handle = match app.banner_path() {
-        Some(path) => image::Handle::from_path(path),
-        None => header_art(&st.theme, t.dark),
+    let source = match app.banner_path() {
+        Some(path) => crate::cover::Source::File(path),
+        None => crate::cover::Source::Bytes(header_art(&st.theme, t.dark)),
     };
-    let picture = image(handle).width(Length::Fill).height(Length::Fixed(BANNER)).content_fit(iced::ContentFit::Cover).border_radius(iced::border::top_left(11.0));
+    // Rounded in its pixels to follow the window's corner, 1 px inside its border.
+    let picture: El<'a> = crate::cover::cover(source, BANNER, crate::cover::WINDOW_RADIUS - 1.0).into();
     // A long fade from the picture into the sidebar, so it has no hard edge.
     let bg = app.sidebar_bg(t);
     let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))

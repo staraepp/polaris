@@ -128,7 +128,7 @@ fn sheets() -> &'static Vec<Vec<Clip>> {
 }
 
 /// Recolours reference-colour pixels by their luminance.
-fn recolour(rgba: &mut [u8], tone: u8, small: bool) {
+pub(crate) fn recolour(rgba: &mut [u8], tone: u8, small: bool) {
     let at = (usize::from(small) * TONES + usize::from(tone).min(TONES - 1)) * 768;
     let Some(table) = RAMPS.get(at..at + 768) else { return };
     for p in rgba.chunks_exact_mut(4) {
@@ -140,14 +140,29 @@ fn recolour(rgba: &mut [u8], tone: u8, small: bool) {
     }
 }
 
-type Key = (usize, usize, usize, Tone);
+type Key = (usize, usize, usize, Tone, u32);
+
+/// The window's scale factor, as `f32` bits: frames are resampled to the exact device pixels they
+/// cover, so a 192 px frame shown at 24 px stays sharp instead of being thinned by the GPU's filter.
+static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub fn set_scale(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn scale() -> f32 {
+    f32::from_bits(SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
 /// Decoded frames kept at most (about 150 KB each).
 const CACHE: usize = 500;
 
-fn frame(sheet: usize, clip: usize, index: usize, tone: Tone) -> Option<Handle> {
+/// A frame at `px` device pixels square (0: as stored).
+fn frame(sheet: usize, clip: usize, index: usize, tone: Tone, px: u32) -> Option<Handle> {
     static C: OnceLock<Mutex<HashMap<Key, Handle>>> = OnceLock::new();
     let cache = C.get_or_init(Default::default);
-    let key = (sheet, clip, index, tone);
+    let key = (sheet, clip, index, tone, px);
     if let Some(h) = cache.lock().ok()?.get(&key) {
         return Some(h.clone());
     }
@@ -158,6 +173,13 @@ fn frame(sheet: usize, clip: usize, index: usize, tone: Tone) -> Option<Handle> 
     if let Tone::Ramp(t) = tone {
         recolour(&mut rgba, t, clip >= SMALL_STILL);
     }
+    // Shrink on the CPU with a proper filter: the GPU's bilinear sampling at 1/8 size skips most
+    // of the picture and leaves it soft and grainy. Premultiplied, so edges do not darken.
+    let (rgba, w, h) = if px > 0 && px < w {
+        (shrink(rgba, px), px, px)
+    } else {
+        (rgba, w, h)
+    };
     let handle = Handle::from_rgba(w, h, rgba.into_raw());
     let mut c = cache.lock().ok()?;
     if c.len() >= CACHE {
@@ -165,6 +187,26 @@ fn frame(sheet: usize, clip: usize, index: usize, tone: Tone) -> Option<Handle> 
     }
     c.insert(key, handle.clone());
     Some(handle)
+}
+
+/// Resamples a square frame to `px` square (Catmull-Rom: sharp, no ringing round the eyes), in premultiplied alpha.
+pub(crate) fn shrink(mut rgba: ::image::RgbaImage, px: u32) -> ::image::RgbaImage {
+    for p in rgba.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
+        }
+    }
+    let mut out = ::image::imageops::resize(&rgba, px, px, ::image::imageops::FilterType::CatmullRom);
+    for p in out.pixels_mut() {
+        let a = p[3] as u32;
+        if a > 0 {
+            for c in 0..3 {
+                p[c] = ((p[c] as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ widget
@@ -259,6 +301,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Bot {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if let Event::Window(iced::window::Event::Rescaled(s)) = event {
+            set_scale(*s);
+        }
         if !matches!(event, Event::Window(iced::window::Event::RedrawRequested(_))) || !layout.bounds().intersects(viewport) {
             return;
         }
@@ -286,15 +331,18 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Bot {
         }
         let (clip, index) = self.pick(tree.state.downcast_ref::<State>().start.elapsed().as_secs_f32());
         let (sheet, tone) = self.source();
-        let Some(handle) = frame(sheet, clip, index, tone) else { return };
+        // On whole device pixels, at the frame's own size: one texel per pixel, nothing to blur.
+        let k = scale();
         let side = b.width * OVERSCAN;
-        let target = Rectangle {
-            x: b.x - (side - b.width) / 2.0,
-            y: b.y - (side - b.width) / 2.0 - b.width * RISE,
-            width: side,
-            height: side,
-        };
-        image::Renderer::draw_image(renderer, image::Image::new(handle), target, *viewport);
+        let px = (side * k).round().max(1.0);
+        let x = ((b.x - (side - b.width) / 2.0) * k).round() / k;
+        let y = ((b.y - (side - b.width) / 2.0 - b.width * RISE) * k).round() / k;
+        let Some(handle) = frame(sheet, clip, index, tone, px as u32) else { return };
+        let target = Rectangle { x, y, width: px / k, height: px / k };
+        let mut img = image::Image::new(handle);
+        img.filter_method = image::FilterMethod::Nearest;
+        img.snap = true;
+        image::Renderer::draw_image(renderer, img, target, *viewport);
     }
 }
 
@@ -316,7 +364,7 @@ mod tests {
                 assert!(!c.frames.is_empty());
             }
             assert!(s[IDLE].frames.len() > 60 && s[WORKING].frames.len() > 30);
-            assert!(frame(i, STILL, 0, Tone::Ramp(1)).is_some());
+            assert!(frame(i, STILL, 0, Tone::Ramp(1), 0).is_some() && frame(i, STILL, 0, Tone::Ramp(1), 24).is_some());
         }
         assert_eq!(RAMPS.len(), 2 * TONES * 768);
     }

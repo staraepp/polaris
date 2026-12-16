@@ -1,0 +1,17 @@
+[package]
+name = "polaris-frog"
+description = "Frogurt: a real 3D frog mascot (SDF mesh, PBR, baked studio lighting) for wgpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Both are already in the dependency tree through iced.
+glam = "0.25"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = { version = "27", default-features = false, features = ["wgsl", "metal", "vulkan", "dx12"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }

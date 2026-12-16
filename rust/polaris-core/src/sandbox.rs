@@ -26,7 +26,7 @@ pub struct SandboxSpec {
 }
 
 /// Home subpaths the agents need to log in and keep their session history.
-const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".local/share/opencode", ".local/state/opencode"];
+const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".gemini", ".local/share/opencode", ".local/state/opencode"];
 const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude", ".config/claude", ".config/opencode"];
 /// Inside the writable folders: what configures commands to run. The flag says
 /// whether it is a folder, so a missing one can be created and then locked.
@@ -42,6 +42,10 @@ const LOCKED: &[(&str, bool)] = &[
     (".codex/config.toml", false),
     (".codex/AGENTS.md", false),
     (".codex/skills", true),
+    // Antigravity: its MCP servers, plugins and rules run or steer commands.
+    (".gemini/config", true),
+    (".gemini/settings.json", false),
+    (".gemini/GEMINI.md", false),
 ];
 
 /// Creates the missing [`LOCKED`] entries of agents that are set up here, so

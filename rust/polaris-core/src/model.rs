@@ -8,16 +8,23 @@ pub enum ProviderKind {
     Codex,
     #[serde(rename = "opencode")]
     OpenCode,
+    /// Google's Antigravity CLI (`agy`), driven over ACP.
+    Antigravity,
+    /// Any other agent that speaks ACP, added in Settings (`State::acp_agents`). The thread's
+    /// model is `acp:<agent id>`. Not in [`ProviderKind::ALL`]: it has no CLI of its own to find.
+    Acp,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 3] = [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::OpenCode];
+    pub const ALL: [ProviderKind; 4] = [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::OpenCode, ProviderKind::Antigravity];
 
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::Claude => "Claude Code",
             ProviderKind::Codex => "Codex",
             ProviderKind::OpenCode => "OpenCode",
+            ProviderKind::Antigravity => "Antigravity",
+            ProviderKind::Acp => "ACP agent",
         }
     }
 
@@ -25,7 +32,7 @@ impl ProviderKind {
     pub fn models(self) -> &'static [&'static str] {
         match self {
             ProviderKind::Claude => &["Default", "opus", "sonnet", "haiku"],
-            ProviderKind::Codex | ProviderKind::OpenCode => &["Default"],
+            ProviderKind::Codex | ProviderKind::OpenCode | ProviderKind::Antigravity | ProviderKind::Acp => &["Default"],
         }
     }
 
@@ -34,6 +41,8 @@ impl ProviderKind {
             ProviderKind::Claude => "claude",
             ProviderKind::Codex => "codex",
             ProviderKind::OpenCode => "opencode",
+            ProviderKind::Antigravity => "agy",
+            ProviderKind::Acp => "acp",
         }
     }
 }
@@ -150,12 +159,49 @@ pub struct Thread {
     /// this agent as one of its tabs, and lists (sidebar, palette, dashboard) leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// A git worktree this thread works in instead of the project folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeRef>,
+}
+
+/// The app's mascot (Settings → Appearance → Mascot).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mascot {
+    /// The Polaris star: a 3D pet that reacts to what the agent does and likes being petted.
+    #[default]
+    Star,
+    /// The Electron app's bots, with the activity orb while a turn runs.
+    Orbie,
+    /// Frogurt, the 3D frog.
+    Frog,
+}
+
+impl Mascot {
+    pub const ALL: [Mascot; 3] = [Mascot::Star, Mascot::Orbie, Mascot::Frog];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mascot::Star => "Polaris star",
+            Mascot::Orbie => "Orbie",
+            Mascot::Frog => "Frogurt",
+        }
+    }
+}
+
+/// A worktree made for a thread: where it is, its branch, and the branch it started from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorktreeRef {
+    pub path: PathBuf,
+    pub branch: String,
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 impl Thread {
     /// An empty thread.
     pub fn new(id: String, project_id: String, provider: ProviderKind, title: String, updated_at: u64) -> Thread {
-        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new(), lead: None }
+        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new(), lead: None, worktree: None }
     }
 
     /// The reasoning level a turn runs with: the picked one, or the closest its model offers.
@@ -204,6 +250,9 @@ pub struct Settings {
     /// An installed font family picked from the list (an uploaded font wins over it).
     #[serde(default)]
     pub font_family: Option<String>,
+    /// Text drawn slightly heavier, as macOS font smoothing (and the Electron app) draws it.
+    #[serde(default = "yes")]
+    pub font_smoothing: bool,
     /// Always show the composer's usage button, not just the percent left under 20 %.
     #[serde(default)]
     pub usage_always_show: bool,
@@ -253,6 +302,12 @@ pub struct Settings {
     /// Tell each agent which other agents work in the same project (`team.rs`).
     #[serde(default = "yes")]
     pub team_briefing: bool,
+    /// The activity orb's look per state, as (state, variant); a state not listed uses its default.
+    #[serde(default)]
+    pub orb_looks: Vec<(String, String)>,
+    /// Which mascot keeps you company: the pet on the composer, the avatars and the new-thread hero.
+    #[serde(default)]
+    pub mascot: Mascot,
     /// Your own picture at the top of the sidebar (a file in the data folder), instead of the artwork.
     #[serde(default)]
     pub banner: Option<String>,
@@ -271,6 +326,32 @@ pub struct UsageRecord {
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
+}
+
+/// An agent run over ACP: the program, its arguments and the variables it needs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AcpAgent {
+    /// Lower-case letters, digits, `.`, `_`, `-`: it names the model id `acp:<id>`.
+    pub id: String,
+    pub name: String,
+    /// A program name (found on `PATH`) or an absolute path. Never a shell line.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    #[serde(default)]
+    pub version: String,
+    /// "registry" or "custom".
+    #[serde(default)]
+    pub source: String,
+}
+
+impl AcpAgent {
+    /// The model id a thread uses to pick this agent.
+    pub fn model_id(&self) -> String {
+        format!("acp:{}", self.id)
+    }
 }
 
 /// An uploaded font, copied into `<home>/fonts/`.
@@ -333,6 +414,9 @@ pub struct State {
     pub themes: Vec<crate::themes::CustomTheme>,
     #[serde(default)]
     pub hosts: Vec<SshHost>,
+    /// Agents that speak ACP, from the registry or added by hand (Settings → ACP Agents).
+    #[serde(default)]
+    pub acp_agents: Vec<AcpAgent>,
     #[serde(default)]
     pub layout: Layout,
 }
@@ -341,6 +425,13 @@ impl State {
     /// The thread an agent belongs to: its lead's id, or its own when it leads.
     pub fn lead_of<'a>(&'a self, id: &'a str) -> &'a str {
         self.threads.iter().find(|t| t.id == id).and_then(|t| t.lead.as_deref()).unwrap_or(id)
+    }
+
+    /// A checkout or another agent binds the draft to its original project.
+    pub fn movable_draft(&self, id: &str) -> bool {
+        let crew = self.crew(id);
+        matches!(crew.as_slice(), [t] if t.id == id && t.lead.is_none() && t.messages.is_empty()
+            && t.session_id.is_none() && t.worktree.is_none() && t.seed.is_none())
     }
 
     /// Every agent of a thread, the lead first, then the others in the order they joined.
@@ -418,6 +509,25 @@ pub fn new_id(prefix: &str) -> String {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn project_picker_only_moves_independent_drafts() {
+        let mut state: State = serde_json::from_str("{}").unwrap();
+        let mut th = Thread::new("t".into(), "p".into(), ProviderKind::Claude, "draft".into(), 0);
+        th.draft = "unsent".into();
+        state.threads.push(th.clone());
+        assert!(state.movable_draft("t"));
+        state.threads[0].session_id = Some("session".into());
+        assert!(!state.movable_draft("t"));
+        state.threads[0].session_id = None;
+        state.threads[0].worktree = Some(WorktreeRef { path: "checkout".into(), branch: "test".into(), base: None });
+        assert!(!state.movable_draft("t"));
+        state.threads[0].worktree = None;
+        th.id = "agent".into();
+        th.lead = Some("t".into());
+        state.threads.push(th);
+        assert!(!state.movable_draft("t") && !state.movable_draft("agent"));
+    }
 
     #[test]
     fn layout_and_drafts_round_trip() {
