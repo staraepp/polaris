@@ -9,14 +9,13 @@ Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3
 > [!IMPORTANT]
 > **This native rewrite does not have all the features of the Electron app.** Missing here:
 >
-> - **Updates:** none in the app. The Electron app still has them: [macOS (Apple Silicon)](https://polaris.sstarvfx.com/download/Polaris-mac.dmg), [Windows (x64)](https://polaris.sstarvfx.com/download/Polaris-windows.exe).
-> - **macOS and Windows:** new. They build and pass tests, but nobody has used them yet. See [Downloads](#downloads) for what differs.
+> - **Updates:** Settings → Updates rebuilds the Linux app from source; the AppImage and macOS app are not replaced, so download those again. The Electron app's own builds are [macOS (Apple Silicon)](https://polaris.sstarvfx.com/download/Polaris-mac.dmg) and [Windows (x64)](https://polaris.sstarvfx.com/download/Polaris-windows.exe).
+> - **macOS and Windows:** built and tested on every push; see [Downloads](#downloads) for what differs.
 > - **Agents:** Claude Code, Codex, Antigravity, OpenCode and configurable ACP agents. No approving single tool calls: you pick an access level per thread.
 > - **Workspace:** plain-text documents only. No Excalidraw whiteboards, rich-text docs or skill editing.
 > - **Coding tools:** system terminal, Git worktrees and manual checkpoint restore. Pull requests are GitHub only.
 > - **Remote:** SSH projects only, with no git panel or attachments. No device pairing, network access, T3 Connect or mobile app.
-> - **Look and extras:** no voice input, video backgrounds, keyword flames, gooey effects, calm palette or dashboard customizing. SnapShots carry no app text.
-> - **Usage:** no Codex limits.
+> - **Look and extras:** no voice input, video backgrounds, keyword flames, gooey effects or dashboard customizing. Calm mode stops the decorative motion, but not the Electron app's warm palette and shorter wording. SnapShots carry no app text.
 >
 > Some newer parts are lightly tested: SSH against a real second machine, a full Codex turn under isolation, the agent installers, and the pull request actions that change GitHub.
 
@@ -26,11 +25,11 @@ The screenshot above is an earlier home page, with real data from a running inst
 
 - **Greeting and Orbie**, the assistant's bot. Every project gets its own bot.
 - **Spend and tokens**: total, this week, today, and tokens per turn.
-- **Usage limits**: your Claude 5-hour and weekly limits, with time until reset.
+- **Usage limits**: Claude's 5-hour and weekly limits, plus Codex, Antigravity and OpenCode limits, with time until reset.
 - **Models used** and **models by project**.
 - **Start, Threads and Activity**: jump into a new thread, pick up an old one, see the last 18 weeks as a heatmap.
 
-More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, several agents in one thread as tabs, a project panel with branch, changed files, file search and context, an import of your threads from the Electron Polaris, isolated projects, scheduled tasks, pull requests, SnapShots, your own themes and backgrounds, and your own font.
+More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, several agents in one thread as tabs, a project panel with branch, changed files, file search and context, an import of your threads from the Electron Polaris, isolated projects, scheduled tasks, pull requests, SnapShots, Calm mode, your own themes and backgrounds, and your own font.
 
 ## Downloads
 

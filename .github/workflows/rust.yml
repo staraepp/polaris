@@ -119,7 +119,8 @@ jobs:
             done
           fi
           [ -n "$iscc" ] || { echo "Inno Setup (ISCC.exe) not found" >&2; exit 1; }
-          "$iscc" "/DAppVersion=$version" "/DArchLabel=${{ matrix.arch }}" "/DArchitectures=$inno_arch" "packaging/windows.iss"
+          # `-d` rather than `/D`: Git Bash on Windows rewrites `/D...` switches as paths.
+          "$iscc" "-dAppVersion=$version" "-dArchLabel=${{ matrix.arch }}" "-dArchitectures=$inno_arch" "packaging/windows.iss"
 
       - name: Start the built program
         run: |

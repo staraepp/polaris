@@ -179,7 +179,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Also in
 
-"Choose folder…" uses `kdialog` or `zenity` (typing a path still works), ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude: opus/sonnet/haiku; Codex has no list yet).
+"Choose folder…" uses `kdialog` or `zenity` (typing a path still works), ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude and Codex models from `catalog::MODELS`, plus Antigravity and OpenCode's discovered models and any ACP agents).
 
 ## Work steps and typing
 
@@ -201,7 +201,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Not ported yet
 
-Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, calm palette, pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), embedded terminal.
+Excalidraw boards and rich-text docs, skills studio (editing), voice, video backgrounds, keyword flames shader, liquid-gooey, Calm mode's palette and shorter wording (Calm mode here only stops the decorative motion), pairing and T3 Connect, SnapShot accessibility text, forges other than GitHub, customizing the dashboard, other providers (Cursor, Grok, ...), embedded terminal.
 
 ## Composer lists and copying
 

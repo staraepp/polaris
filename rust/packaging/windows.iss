@@ -1,5 +1,5 @@
 ; Windows installer for Polaris Rust, built with Inno Setup 6:
-;   ISCC.exe /DAppVersion=0.1.0 /DArchLabel=x86_64 /DArchitectures=x64compatible packaging\windows.iss
+;   ISCC.exe -dAppVersion=0.1.0 -dArchLabel=x86_64 -dArchitectures=x64compatible packaging\windows.iss
 ; ArchLabel ends up in the file name (x86_64 or aarch64); Architectures is
 ; x64compatible for x64 and arm64 for the ARM64 build.
 #ifndef AppVersion
