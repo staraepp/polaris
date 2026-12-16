@@ -55,9 +55,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $target = Join-Path $env:RUNNER_TEMP "Polaris"
-          $home = Join-Path $env:RUNNER_TEMP "polaris-home"
-          New-Item -ItemType Directory -Force $home | Out-Null
-          $env:POLARIS_HOME = $home
+          $stateDir = Join-Path $env:RUNNER_TEMP "polaris-home"
+          New-Item -ItemType Directory -Force $stateDir | Out-Null
+          $env:POLARIS_HOME = $stateDir
           & (Join-Path $target "polaris.exe") --snapshot screen
           $code = $LASTEXITCODE
           if ($code -ne 1) { throw "polaris.exe --snapshot screen exited with $code, expected 1" }
@@ -93,7 +93,7 @@ jobs:
         run: |
           home=$(mktemp -d)
           status=0
-          POLARIS_HOME="$home" "$RUNNER_TEMP/bin/polaris" --snapshot screen || status=$?
+          POLARIS_HOME="$state_dir" "$RUNNER_TEMP/bin/polaris" --snapshot screen || status=$?
           test "$status" = 1
 
       - name: Uninstall with the live script
