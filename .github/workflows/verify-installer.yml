@@ -1,0 +1,102 @@
+# On-demand check that the published installers actually install and run.
+name: Verify installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag to verify
+        required: true
+        default: rust-latest
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows installer (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: windows-latest }
+          - { arch: aarch64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE_TAG: ${{ inputs.release }}
+    steps:
+      - name: Download and verify checksum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP "download"
+          gh release download $env:RELEASE_TAG --repo "${{ github.repository }}" --pattern "Polaris-windows-${{ matrix.arch }}-setup.exe*" --dir $dir
+          $exe = Join-Path $dir "Polaris-windows-${{ matrix.arch }}-setup.exe"
+          $expected = ((Get-Content "$exe.sha256" -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch: $actual != $expected" }
+          Write-Host "Downloaded $exe (SHA-256 $actual)"
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = Join-Path (Join-Path $env:RUNNER_TEMP "download") "Polaris-windows-${{ matrix.arch }}-setup.exe"
+          $target = Join-Path $env:RUNNER_TEMP "Polaris"
+          $p = Start-Process -FilePath $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=$target" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer exited with $($p.ExitCode)" }
+          if (-not (Test-Path (Join-Path $target "polaris.exe"))) { throw "polaris.exe was not installed in $target" }
+
+      - name: Run the installed program
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $target = Join-Path $env:RUNNER_TEMP "Polaris"
+          $home = Join-Path $env:RUNNER_TEMP "polaris-home"
+          New-Item -ItemType Directory -Force $home | Out-Null
+          $env:POLARIS_HOME = $home
+          & (Join-Path $target "polaris.exe") --snapshot screen
+          $code = $LASTEXITCODE
+          if ($code -ne 1) { throw "polaris.exe --snapshot screen exited with $code, expected 1" }
+          Write-Host "Installed polaris.exe ran and exited with expected status 1"
+
+      - name: Uninstall silently
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $target = Join-Path $env:RUNNER_TEMP "Polaris"
+          $uninst = Join-Path $target "unins000.exe"
+          if (-not (Test-Path $uninst)) { throw "uninstaller not found at $uninst" }
+          $p = Start-Process -FilePath $uninst -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstaller exited with $($p.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path (Join-Path $target "polaris.exe")) { throw "polaris.exe still present after uninstall" }
+
+  linux:
+    name: Linux install script
+    runs-on: ubuntu-22.04
+    env:
+      RELEASE_TAG: ${{ inputs.release }}
+    steps:
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1 libwayland-client0 libxkbcommon0
+
+      - name: Install with the live script
+        run: |
+          curl -fsSL https://polaris.sstarvfx.com/install.sh | sh -s -- --dir "$RUNNER_TEMP/bin" --version "$RELEASE_TAG"
+          test -x "$RUNNER_TEMP/bin/polaris"
+
+      - name: Run the installed program
+        run: |
+          home=$(mktemp -d)
+          status=0
+          POLARIS_HOME="$home" "$RUNNER_TEMP/bin/polaris" --snapshot screen || status=$?
+          test "$status" = 1
+
+      - name: Uninstall with the live script
+        run: |
+          curl -fsSL https://polaris.sstarvfx.com/install.sh | sh -s -- --dir "$RUNNER_TEMP/bin" --uninstall
+          test ! -e "$RUNNER_TEMP/bin/polaris"

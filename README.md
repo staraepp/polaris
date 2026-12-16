@@ -33,7 +33,7 @@ More in the app: a composer glow that follows how hard the agent is thinking, a 
 
 ## Downloads
 
-Every push to `main` updates the [`rust-latest` release](https://github.com/staraepp/polaris/releases/tag/rust-latest) and the _Rust_ workflow under [Actions](https://github.com/staraepp/polaris/actions/workflows/rust.yml); tagged `rust-v*` releases are gathered into a draft release there too.
+Every push to `main` updates the rolling [`rust-latest` release](https://github.com/staraepp/polaris/releases/tag/rust-latest) and the _Rust_ workflow under [Actions](https://github.com/staraepp/polaris/actions/workflows/rust.yml); tagged `rust-v*` builds collect into a release there too (the first is [`rust-v0.1.0`](https://github.com/staraepp/polaris/releases/tag/rust-v0.1.0)).
 
 | System                       | File                                               |
 | ---------------------------- | -------------------------------------------------- |
