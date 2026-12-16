@@ -32,3 +32,6 @@ opt-level = 3
 # Text rendering with macOS-like font smoothing (see vendor/cosmic-text/POLARIS-PATCH.md).
 [patch.crates-io]
 cosmic-text = { path = "vendor/cosmic-text" }
+# winit 0.30.13 with Wayland file drag and drop; see vendor/winit/POLARIS-PATCH.md. Drop once
+# iced moves to winit 0.31, which has drag and drop upstream.
+winit = { path = "vendor/winit" }
