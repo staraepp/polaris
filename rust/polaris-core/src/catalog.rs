@@ -1,5 +1,6 @@
 //! Models, reasoning levels and access modes offered in the composer.
-//! Model ids come from the Electron app's `model-manifest.json`.
+//! Claude ids come from the Electron app's `model-manifest.json`; Codex ids are
+//! asked from the signed-in account's app-server (`model/list`) at startup.
 
 use crate::model::ProviderKind;
 use serde::{Deserialize, Serialize};
@@ -16,11 +17,6 @@ pub const MODELS: &[ModelInfo] = &[
     ModelInfo { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: ProviderKind::Claude },
     ModelInfo { id: "claude-fable-5-2", name: "Claude Fable 5.2", provider: ProviderKind::Claude },
     ModelInfo { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: ProviderKind::Claude },
-    ModelInfo { id: "gpt-6-astra", name: "GPT-6 Astra", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-6-luna", name: "GPT-6 Luna", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-daybreak-blue-latest", name: "GPT Daybreak Blue", provider: ProviderKind::Codex },
-    ModelInfo { id: "gpt-daybreak-red-latest", name: "GPT Daybreak Red", provider: ProviderKind::Codex },
 ];
 
 /// OpenCode's own models (OpenCode Zen), which every OpenCode offers without setup. Listed even
@@ -42,12 +38,19 @@ pub const OPENCODE_MODELS: &[ModelInfo] = &[
 /// Stands in for "an ACP agent" where a provider needs one default model; not listed in pickers.
 pub const ACP_FALLBACK: ModelInfo = ModelInfo { id: "acp:", name: "ACP agent", provider: ProviderKind::Acp };
 
+/// Stands in for "Codex chooses" where a default model is needed before the app-server's list
+/// arrives; not listed in pickers, and a thread with no pick sends no model at all.
+pub const CODEX_FALLBACK: ModelInfo = ModelInfo { id: "codex", name: "Codex default", provider: ProviderKind::Codex };
+
 /// Antigravity picks its own model until one is chosen; `agy models` lists the rest.
 pub const ANTIGRAVITY_MODELS: &[ModelInfo] = &[ModelInfo { id: "default", name: "Antigravity default", provider: ProviderKind::Antigravity }];
 
 static DISCOVERED: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_ACP: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_AGY: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_CODEX: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_CODEX_DEFAULT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+static DISCOVERED_CODEX_EFFORTS: std::sync::RwLock<Vec<(&'static str, Vec<&'static str>)>> = std::sync::RwLock::new(Vec::new());
 static LEAKED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// Gives a string the `'static` lifetime `ModelInfo` wants, once per distinct value.
@@ -88,6 +91,68 @@ pub fn set_acp_agents(agents: &[(String, String)]) {
 /// Whether `agy models` has been read: it asks Google, so it is asked once per run.
 pub fn antigravity_models_known() -> bool {
     !DISCOVERED_AGY.read().unwrap().is_empty()
+}
+
+/// Whether the app-server's model list has been read.
+pub fn codex_models_known() -> bool {
+    !DISCOVERED_CODEX.read().unwrap().is_empty()
+}
+
+/// Stores the signed-in account's Codex models, which one the server calls default, and the
+/// reasoning levels each model reported supporting.
+pub fn set_codex_models(list: &[(String, String)], default_id: Option<&str>, efforts: &[(String, Vec<String>)]) {
+    *DISCOVERED_CODEX.write().unwrap() = list.iter().map(|(id, name)| ModelInfo { id: intern(id), name: intern(name), provider: ProviderKind::Codex }).collect();
+    *DISCOVERED_CODEX_DEFAULT.write().unwrap() = default_id.map(intern);
+    *DISCOVERED_CODEX_EFFORTS.write().unwrap() = efforts.iter().map(|(id, levels)| (intern(id), levels.iter().map(|l| intern(l)).collect())).collect();
+}
+
+/// The app-server's default Codex model, once its list has been read.
+pub fn codex_default_id() -> Option<&'static str> {
+    *DISCOVERED_CODEX_DEFAULT.read().unwrap()
+}
+
+/// Effort ids the picker has levels for; the server's `ultra` and `persistent` are modes of
+/// their own, not levels, so they are not offered.
+const CODEX_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// What `model/list` gives: `(id, display name)` pairs, the server's default id, and the
+/// reasoning levels each model reported.
+pub type CodexModels = (Vec<(String, String)>, Option<String>, Vec<(String, Vec<String>)>);
+
+/// `(id, display name)` pairs, the default id, and per-model reasoning levels from a
+/// `model/list` result; hidden models and duplicates are left out, and the display name
+/// falls back to the id.
+pub fn parse_codex_models(result: &serde_json::Value) -> CodexModels {
+    let mut seen = std::collections::HashSet::new();
+    let mut list = vec![];
+    let mut default = None;
+    let mut efforts = vec![];
+    for m in result["data"].as_array().into_iter().flatten() {
+        if m["hidden"].as_bool() == Some(true) {
+            continue;
+        }
+        let Some(id) = m["id"].as_str().or_else(|| m["model"].as_str()) else { continue };
+        if id.is_empty() || !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let name = m["displayName"].as_str().filter(|n| !n.is_empty()).unwrap_or(id);
+        if m["isDefault"].as_bool() == Some(true) && default.is_none() {
+            default = Some(id.to_owned());
+        }
+        list.push((id.to_owned(), name.to_owned()));
+        let levels: Vec<String> = m["supportedReasoningEfforts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["reasoningEffort"].as_str())
+            .filter(|e| CODEX_EFFORTS.contains(e))
+            .map(str::to_owned)
+            .collect();
+        if !levels.is_empty() {
+            efforts.push((id.to_owned(), levels));
+        }
+    }
+    (list, default, efforts)
 }
 
 /// Stores the output of `agy models`: a "Fetching…" line, then `id<TAB>name` per model.
@@ -131,6 +196,7 @@ pub fn models() -> Vec<ModelInfo> {
     v.extend_from_slice(OPENCODE_MODELS);
     v.extend_from_slice(ANTIGRAVITY_MODELS);
     v.extend(DISCOVERED_AGY.read().unwrap().iter().copied());
+    v.extend(DISCOVERED_CODEX.read().unwrap().iter().copied());
     v.extend(DISCOVERED_ACP.read().unwrap().iter().copied());
     let found = DISCOVERED.read().unwrap();
     v.extend(found.iter().filter(|m| !OPENCODE_MODELS.iter().any(|k| k.id == m.id)).copied());
@@ -197,7 +263,7 @@ pub fn find_model(id: &str) -> Option<ModelInfo> {
 
 /// The model shown when a thread has none picked.
 pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
-    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain([&ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
+    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain([&CODEX_FALLBACK, &ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
 }
 
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
@@ -207,7 +273,7 @@ pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
         Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| id.to_owned()),
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
-            ProviderKind::Codex => "Codex".into(),
+            ProviderKind::Codex => codex_default_id().and_then(find_model).map(|m| m.name.to_owned()).unwrap_or_else(|| "Codex".into()),
             ProviderKind::OpenCode => "OpenCode".into(),
             ProviderKind::Antigravity => "Antigravity".into(),
             ProviderKind::Acp => "ACP agent".into(),
@@ -238,19 +304,30 @@ pub const DEFAULT_LEVEL: &str = "medium";
 /// Which reasoning levels each model offers, as `(provider, part of the model id, levels)`.
 /// The first row whose provider matches and whose part is in the id wins; an empty part
 /// matches every model of that provider (also a thread with no model picked).
-/// Ultracode and Ultrathink are Claude Code keywords; Codex has no level above `xhigh`, and
-/// OpenCode's variants stop at `max`, so those agents do not list what would repeat a level.
+/// Ultracode and Ultrathink are Claude Code keywords; Codex levels come from `model/list`
+/// when known (this table is then only the fallback), and OpenCode's variants stop at `max`,
+/// so those agents do not list what would repeat a level.
 const MODEL_LEVELS: &[(ProviderKind, &str, &[&str])] = &[
     (ProviderKind::Claude, "opus", &["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]),
     (ProviderKind::Claude, "fable", &["low", "medium", "high", "xhigh", "max", "ultracode", "ultrathink"]),
     (ProviderKind::Claude, "haiku", &["low", "medium", "high"]),
     (ProviderKind::Claude, "", &["low", "medium", "high", "max", "ultrathink"]),
-    (ProviderKind::Codex, "", &["low", "medium", "high", "xhigh"]),
+    (ProviderKind::Codex, "", &["low", "medium", "high", "xhigh", "max"]),
     (ProviderKind::OpenCode, "", &["low", "medium", "high", "max"]),
 ];
 
 /// The reasoning levels the effort picker offers for a model, in `LEVELS` order.
+/// A Codex model the app-server listed offers exactly the levels it reported.
 pub fn levels_for(provider: ProviderKind, model: Option<&str>) -> Vec<&'static Level> {
+    if provider == ProviderKind::Codex {
+        let reported = model.and_then(|model| {
+            let all = DISCOVERED_CODEX_EFFORTS.read().unwrap();
+            all.iter().find(|(id, _)| id.eq_ignore_ascii_case(model)).map(|(_, levels)| levels.clone())
+        });
+        if let Some(levels) = reported.filter(|levels| !levels.is_empty()) {
+            return LEVELS.iter().filter(|l| levels.contains(&l.id)).collect();
+        }
+    }
     let id = model.unwrap_or_default().to_ascii_lowercase();
     let ids = MODEL_LEVELS.iter().find(|(p, part, _)| *p == provider && id.contains(part)).map(|(_, _, l)| *l).unwrap_or(&["low", "medium", "high"]);
     LEVELS.iter().filter(|l| ids.contains(&l.id)).collect()
@@ -288,7 +365,8 @@ pub fn effort_args(provider: ProviderKind, level: &str) -> (Option<&'static str>
         (_, "high") => (Some("high"), None),
         (_, "xhigh") => (Some("xhigh"), None),
         (ProviderKind::Claude, "max") => (Some("max"), None),
-        (ProviderKind::Codex | ProviderKind::OpenCode, "max") => (Some("xhigh"), None),
+        (ProviderKind::Codex, "max") => (Some("max"), None),
+        (ProviderKind::OpenCode, "max") => (Some("xhigh"), None),
         (_, "ultracode") => (Some("xhigh"), Some("ultracode")),
         (_, "ultrathink") => (Some("high"), Some("ultrathink")),
         _ => (Some("medium"), None),
@@ -414,12 +492,12 @@ mod tests {
     #[test]
     fn levels_and_modes() {
         assert_eq!(effort_args(ProviderKind::Claude, "ultrathink"), (Some("high"), Some("ultrathink")));
-        assert_eq!(effort_args(ProviderKind::Codex, "max").0, Some("xhigh"));
+        assert_eq!(effort_args(ProviderKind::Codex, "max").0, Some("max"));
         assert_eq!(Access::Full.claude_mode(), "bypassPermissions");
         assert_eq!(Access::AutoEdits.codex_sandbox(true), "danger-full-access");
         assert_eq!(Access::Supervised.codex_sandbox(true), "danger-full-access", "the outer sandbox mounts the project read-only");
         assert_eq!(Access::Supervised.codex_sandbox(false), "read-only");
-        assert_eq!(default_model(ProviderKind::Codex).id, "gpt-6-astra");
+        assert_eq!(default_model(ProviderKind::Codex).id, "codex");
     }
 
     #[test]
@@ -429,7 +507,7 @@ mod tests {
         assert!(!ids(ProviderKind::Claude, Some("claude-sonnet-5-5")).contains(&"ultracode"));
         assert!(!ids(ProviderKind::Claude, Some("claude-haiku-5-5")).contains(&"max"));
         assert_eq!(ids(ProviderKind::Claude, None), ids(ProviderKind::Claude, Some("claude-sonnet-5-5")), "no pick is Sonnet");
-        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6-astra")), ["low", "medium", "high", "xhigh"]);
+        assert_eq!(ids(ProviderKind::Codex, Some("gpt-6.3-astra")), ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(ids(ProviderKind::OpenCode, Some("opencode/big-pickle")), ["low", "medium", "high", "max"]);
         for m in models() {
             assert!(ids(m.provider, Some(m.id)).contains(&DEFAULT_LEVEL), "{} offers the default", m.id);
@@ -437,11 +515,26 @@ mod tests {
     }
 
     #[test]
+    fn codex_models_come_from_the_app_server_list() {
+        let result = serde_json::json!({"data": [
+            {"id": "gpt-x", "displayName": "GPT X", "hidden": false, "isDefault": true,
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "ultra"}, {"reasoningEffort": "max"}]},
+            {"id": "gpt-y", "model": "gpt-y", "hidden": true},
+            {"model": "gpt-z", "hidden": false},
+            {"id": "gpt-x", "hidden": false},
+        ]});
+        let (list, default, efforts) = parse_codex_models(&result);
+        assert_eq!(list, vec![("gpt-x".to_string(), "GPT X".to_string()), ("gpt-z".to_string(), "gpt-z".to_string())]);
+        assert_eq!(default.as_deref(), Some("gpt-x"));
+        assert_eq!(efforts, vec![("gpt-x".to_string(), vec!["low".to_string(), "max".to_string()])]);
+    }
+
+    #[test]
     fn a_level_the_model_lacks_falls_to_the_closest() {
         assert_eq!(effective_level(ProviderKind::Claude, Some("claude-opus-5-5"), Some("ultracode")), "ultracode");
         assert_eq!(effective_level(ProviderKind::Claude, Some("claude-sonnet-5-5"), Some("ultracode")), "max");
         assert_eq!(effective_level(ProviderKind::Codex, None, Some("ultracode")), "xhigh");
-        assert_eq!(effective_level(ProviderKind::Codex, None, Some("max")), "xhigh");
+        assert_eq!(effective_level(ProviderKind::Codex, None, Some("max")), "max");
         assert_eq!(effective_level(ProviderKind::OpenCode, None, Some("xhigh")), "max");
         assert_eq!(effective_level(ProviderKind::Codex, None, Some("ultrathink")), "high");
         assert_eq!(effective_level(ProviderKind::Claude, Some("claude-haiku-5-5"), Some("max")), "high");

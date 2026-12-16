@@ -243,7 +243,8 @@ impl App {
             }
             any = true;
             let locked = !self.provider_available(m.provider);
-            let selected = thread.model.as_deref() == Some(m.id) || (thread.model.is_none() && catalog::default_model(thread.provider).id == m.id && m.provider == thread.provider);
+            let selected = thread.model.as_deref() == Some(m.id)
+                || (thread.model.is_none() && m.provider == thread.provider && (catalog::default_model(thread.provider).id == m.id || catalog::codex_default_id() == Some(m.id)));
             let starred = fav.iter().any(|f| f == m.id);
             let main = button(
                 row![
