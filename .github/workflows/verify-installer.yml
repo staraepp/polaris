@@ -58,9 +58,8 @@ jobs:
           $stateDir = Join-Path $env:RUNNER_TEMP "polaris-home"
           New-Item -ItemType Directory -Force $stateDir | Out-Null
           $env:POLARIS_HOME = $stateDir
-          & (Join-Path $target "polaris.exe") --snapshot screen
-          $code = $LASTEXITCODE
-          if ($code -ne 1) { throw "polaris.exe --snapshot screen exited with $code, expected 1" }
+          $p = Start-Process -FilePath (Join-Path $target "polaris.exe") -ArgumentList "--snapshot", "screen" -Wait -PassThru
+          if ($p.ExitCode -ne 1) { throw "polaris.exe --snapshot screen exited with $($p.ExitCode), expected 1" }
           Write-Host "Installed polaris.exe ran and exited with expected status 1"
 
       - name: Uninstall silently
