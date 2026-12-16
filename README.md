@@ -2,7 +2,7 @@
 
 A native home for your coding agents on Linux, macOS and Windows. Polaris runs **Claude Code**, **Codex**, **Google Antigravity** and **OpenCode** side by side with your own subscriptions, in one fast window written in Rust: no Electron, no webview, no Node.
 
-![Polaris dashboard](docs/screenshots/dashboard.webp)
+![Polaris home dashboard](docs/screenshots/home.webp)
 
 Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT). `main` is the native app, in [`rust/`](./rust). The TypeScript/Electron app it grew from lives on the [`electron` branch](https://github.com/staraepp/polaris/tree/electron).
 
@@ -19,17 +19,20 @@ Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3
 >
 > Some newer parts are lightly tested: SSH against a real second machine, a full Codex turn under isolation, the agent installers, and the pull request actions that change GitHub.
 
-## Showcase
+## Screenshots
 
-The screenshot above is an earlier home page, with real data from a running install:
+Captured from the native Rust app with synthetic demo data. Above is the **home dashboard**: Orbie's greeting, a new thread button for each project, recent threads, today's spend and remaining limits across Claude, Codex, Antigravity and OpenCode Go, and models used.
 
-- **Greeting and Orbie**, the assistant's bot. Every project gets its own bot.
-- **Spend and tokens**: total, this week, today, and tokens per turn.
-- **Usage limits**: Claude's 5-hour and weekly limits, plus Codex, Antigravity and OpenCode limits, with time until reset.
-- **Models used** and **models by project**.
-- **Start, Threads and Activity**: jump into a new thread, pick up an old one, see the last 18 weeks as a heatmap.
+| Threads and project panel | Usage limits |
+| :---: | :---: |
+| [![Polaris chat thread with the project panel open](docs/screenshots/chat.webp)](docs/screenshots/chat.webp) | [![Polaris usage limits](docs/screenshots/limits.webp)](docs/screenshots/limits.webp) |
+| **Threads and project panel.** Chat with changed-file cards and composer model, effort and access pickers, plus a project panel with agents, file tree, branch, context and live activity. | **Usage limits.** Claude, Codex, Antigravity and OpenCode Go windows with remaining percentages and reset times. |
+| [![Polaris cost and tokens usage page](docs/screenshots/cost.webp)](docs/screenshots/cost.webp) | [![Polaris pull requests with inline diff](docs/screenshots/pull-requests.webp)](docs/screenshots/pull-requests.webp) |
+| **Cost and tokens.** Totals, a daily chart and a per-model breakdown across providers, from the last 24 hours to a year. | **Pull requests.** Lists GitHub pull requests through your `gh` sign-in, with summary, comments, reviews, changed files and inline diff; review, comment, check out or merge from here. |
+| [![Polaris scheduled tasks](docs/screenshots/tasks.webp)](docs/screenshots/tasks.webp) | [![Polaris appearance settings](docs/screenshots/appearance.webp)](docs/screenshots/appearance.webp) |
+| **Scheduled tasks.** Prompts that run in a project at fixed times or intervals while Polaris is open. | **Appearance.** Calm mode, mascots, color scheme, themes, and your own font and background. |
 
-More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, several agents in one thread as tabs, a project panel with branch, changed files, file search and context, an import of your threads from the Electron Polaris, isolated projects, scheduled tasks, pull requests, SnapShots, Calm mode, your own themes and backgrounds, and your own font.
+More in the app: a composer glow that follows how hard the agent is thinking, a rainbow border while you type, Discord Rich Presence, several agents in one thread as tabs, a project panel with branch, changed files, file search and context, imports from the Electron Polaris, T3 Code or OpenCode, isolated projects, pull requests, SnapShots, Calm mode, your own themes and backgrounds, and your own font.
 
 ## Downloads
 
