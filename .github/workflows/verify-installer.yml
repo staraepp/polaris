@@ -92,7 +92,7 @@ jobs:
         run: |
           home=$(mktemp -d)
           status=0
-          POLARIS_HOME="$state_dir" "$RUNNER_TEMP/bin/polaris" --snapshot screen || status=$?
+          POLARIS_HOME="$home" "$RUNNER_TEMP/bin/polaris" --snapshot screen || status=$?
           test "$status" = 1
 
       - name: Uninstall with the live script
