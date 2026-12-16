@@ -34,18 +34,26 @@ More in the app: a composer glow that follows how hard the agent is thinking, a 
 
 ## Downloads
 
-Every build of `main` is on the _Rust_ workflow under [Actions](https://github.com/staraepp/polaris/actions/workflows/rust.yml) (sign in to GitHub to download):
+Every push to `main` updates the [`rust-latest` release](https://github.com/staraepp/polaris/releases/tag/rust-latest) and the _Rust_ workflow under [Actions](https://github.com/staraepp/polaris/actions/workflows/rust.yml); tagged `rust-v*` releases are gathered into a draft release there too.
 
-| System                       | File                                          |
-| ---------------------------- | --------------------------------------------- |
-| Linux, x86_64 and ARM64      | `.AppImage` (any distro), `.deb` or `.tar.gz` |
-| macOS 11 or later, universal | `.dmg` or `.zip` (Intel and Apple silicon)    |
-| Windows, x64 and ARM64       | `.zip` with `polaris.exe`                     |
+| System                       | File                                               |
+| ---------------------------- | -------------------------------------------------- |
+| Linux, x86_64 and ARM64      | `.AppImage` (any distro), `.deb` or `.tar.gz`      |
+| macOS 11 or later, universal | `.dmg` or `.zip` (Intel and Apple silicon)         |
+| Windows, x64 and ARM64       | `-setup.exe` installer or `.zip` with `polaris.exe` |
+
+On Linux, one line installs the latest build as `polaris` in `~/.local/bin`:
+
+```sh
+curl -fsSL https://polaris.sstarvfx.com/install.sh | sh
+```
+
+Pass `--deb`, `--appimage`, `--dir DIR`, `--version TAG` or `--uninstall` through `sh -s --` (for example `curl -fsSL https://polaris.sstarvfx.com/install.sh | sh -s -- --deb`). The script is [`rust/packaging/install.sh`](./rust/packaging/install.sh) and downloads from the `rust-latest` release.
 
 The Linux builds need glibc 2.35 or later. Make the AppImage executable (`chmod +x`) and run it. Nothing is signed by Apple or Microsoft:
 
 - **macOS:** drag **Polaris Rust** to Applications, then right-click it and choose **Open**. If macOS says it is damaged, run `xattr -dr com.apple.quarantine "/Applications/Polaris Rust.app"`.
-- **Windows:** SmartScreen shows "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **Windows:** the `-setup.exe` installer puts Polaris in your user folder with Start Menu and desktop shortcuts (no admin prompt). SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**.
 
 What differs outside Linux: no isolation; no pasting images or files from the clipboard (drop or attach them); on macOS no Claude usage limits (Claude Code keeps that sign-in in the Keychain, which Polaris does not read); on Windows SnapShots capture the whole screen only, installing OpenCode needs Node.js, and OpenCode installed that way may refuse prompts that contain line breaks.
 

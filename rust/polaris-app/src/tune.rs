@@ -643,6 +643,15 @@ fn draw_bolt(f: &mut Frame, at: Point, size: f32, color: Color) {
 
 // ---------------------------------------------------------------- pill and popover views
 
+fn pill_background(t: Tokens, open: bool) -> Color {
+    if !open {
+        return t.accent;
+    }
+    // Resolve translucent accents against the composer before mixing opaque RGB.
+    let base = crate::theme::edge(t.card, t.accent);
+    crate::theme::mix_pub(base, t.foreground, 0.06)
+}
+
 impl App {
     /// The composer's model pill: a bolt, the model and the tier. Opens [`PopupKind::Tune`].
     pub fn tune_pill<'a>(&'a self, t: Tokens, thread: &'a Thread, compact: bool) -> El<'a> {
@@ -660,7 +669,7 @@ impl App {
         )
         .on_press(Msg::OpenPopup(PopupKind::Tune))
         .padding([8, 14])
-        .flat(Some(if open { crate::theme::mix_pub(t.accent, t.foreground, 0.06) } else { t.accent }), t.accent, t.foreground, 999.0);
+        .flat(Some(pill_background(t, open)), t.accent, t.foreground, 999.0);
         crate::anim::probe(b, move |r| Msg::PillAt(PopupKind::Tune, r))
     }
 
@@ -761,6 +770,19 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_the_picker_keeps_the_pill_close_to_its_composer_color() {
+        for t in [Tokens::dark(), Tokens::light()] {
+            let closed = crate::theme::edge(t.card, pill_background(t, false));
+            let open = pill_background(t, true);
+            assert_eq!(open.a, 1.0);
+            for (a, b) in [(closed.r, open.r), (closed.g, open.g), (closed.b, open.b)] {
+                assert!((a - b).abs() <= 0.061);
+            }
+            assert!((open.r - t.foreground.r).abs() > 0.6);
+        }
+    }
 
     #[test]
     fn levels_sit_at_the_five_stops() {
