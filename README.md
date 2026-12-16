@@ -99,7 +99,7 @@ Settings → Providers installs, updates and signs in to the agents, and shows w
 - Antigravity: install the [Antigravity CLI](https://antigravity.google/docs/cli/install) (`agy`), then `agy login`
 - OpenCode: install [OpenCode](https://opencode.ai), then `opencode auth login`
 
-Optional extras (`git`, `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with where data lives and how to uninstall.
+Optional extras (`git`, the xdg portal or `kdialog`/`zenity` for folder dialogs, `xdg-open`, the Discord app) are listed in [`rust/README.md`](./rust/README.md#install-on-linux), together with where data lives and how to uninstall.
 
 ## Run from a checkout
 
