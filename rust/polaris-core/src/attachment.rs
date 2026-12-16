@@ -158,7 +158,7 @@ fn ext_for(mime: &str) -> &'static str {
 pub async fn from_clipboard() -> Result<Vec<Attachment>> {
     use std::time::Duration;
 
-    // Polaris may have hidden WAYLAND_DISPLAY from the window library; main saves it.
+    // With POLARIS_X11, main hides WAYLAND_DISPLAY from the window library and saves it here.
     let wayland = std::env::var("POLARIS_WAYLAND_DISPLAY").or_else(|_| std::env::var("WAYLAND_DISPLAY")).ok();
     let run = |ty: Option<String>| {
         let wayland = wayland.clone();

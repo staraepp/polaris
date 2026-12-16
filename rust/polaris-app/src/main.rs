@@ -45,12 +45,15 @@ mod update_view;
 mod usage_view;
 mod view;
 
-/// winit 0.30 cannot receive dropped files on Wayland (only on X11), so on a
-/// Wayland session the window runs through XWayland. `POLARIS_WAYLAND=1` keeps native Wayland.
+/// The vendored winit receives dropped files on Wayland (see `vendor/winit`), so native
+/// Wayland is the default. `POLARIS_X11=1` forces the window through XWayland on Wayland
+/// sessions, for compositors without `wl_data_device_manager`; `POLARIS_WAYLAND=1` opts out.
 fn prefer_x11_for_file_drops() {
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
     let has_x11 = std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
-    if wayland && has_x11 && std::env::var_os("POLARIS_WAYLAND").is_none() {
+    let want_x11 = std::env::var_os("POLARIS_X11").is_some();
+    let want_wayland = std::env::var_os("POLARIS_WAYLAND").is_some();
+    if should_force_x11(wayland, has_x11, want_x11, want_wayland) {
         // SAFETY: called first in main, before any other thread exists.
         unsafe {
             // Kept for `wl-paste`, which reads the clipboard for pasted files and images.
@@ -62,6 +65,10 @@ fn prefer_x11_for_file_drops() {
     }
 }
 
+fn should_force_x11(wayland: bool, has_x11: bool, want_x11: bool, want_wayland: bool) -> bool {
+    wayland && has_x11 && want_x11 && !want_wayland
+}
+
 fn main() -> iced::Result {
     polaris_core::platform::repair_path();
     // A desktop shortcut runs this: capture and leave, without a window.
@@ -71,4 +78,23 @@ fn main() -> iced::Result {
     prefer_x11_for_file_drops();
     desktop_entry::ensure();
     app::run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_force_x11;
+
+    #[test]
+    fn wayland_is_the_default() {
+        assert!(!should_force_x11(true, true, false, false));
+        assert!(!should_force_x11(true, true, false, true));
+    }
+
+    #[test]
+    fn x11_is_forced_only_when_asked_and_available() {
+        assert!(should_force_x11(true, true, true, false));
+        assert!(!should_force_x11(true, true, true, true));
+        assert!(!should_force_x11(true, false, true, false));
+        assert!(!should_force_x11(false, true, true, false));
+    }
 }

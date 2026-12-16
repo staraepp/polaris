@@ -26,7 +26,7 @@ That downloads the newest `main` build (the rolling `rust-latest` release) and p
 
 On aarch64 or without building yourself, use the release install above or download the files from the `rust-latest` release.
 
-The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
+The window is drawn with wgpu (Vulkan, falling back to software rendering). It runs on Wayland when available, else X11, and files can be dragged onto the window either way; set `POLARIS_X11=1` to force X11 on a Wayland session. A working GPU driver is recommended.
 
 **2. Build and install**
 
