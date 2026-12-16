@@ -1,6 +1,6 @@
 # Polaris (Rust, native)
 
-A native rewrite of Polaris in Rust, with no webview and no Node. The TypeScript/Electron app on the [`electron` branch](https://github.com/staraepp/polaris/tree/electron) stays the reference for behavior and looks; `apps/...` paths below are on that branch. What the native app lacks is listed in the [main README](../README.md) and under _Not ported yet_. Screenshots of the current app are in the [main README](../README.md#screenshots).
+A native rewrite of Polaris in Rust, with no webview and no Node. The earlier TypeScript/Electron app is the reference for behavior and looks; `apps/...` paths below refer to that codebase. What the native app lacks is listed in the [main README](../README.md) and under _Not ported yet_. Screenshots of the current app are in the [main README](../README.md#screenshots).
 
 ## Install on Linux
 

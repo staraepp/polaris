@@ -1,6 +1,6 @@
 # AGENTS.md — Polaris
 
-Polaris is a personal **hard fork** of T3 Code (MIT), a GUI that wraps coding-agent CLIs. `main` is the native app for Linux, macOS and Windows, written in Rust. The TypeScript/Electron app it grew from is on the [`electron`](https://github.com/staraepp/polaris/tree/electron) branch: it stays the reference for behavior and looks, and paths such as `apps/web/...` in code comments and docs refer to that branch.
+Polaris is a personal **hard fork** of T3 Code (MIT), a GUI that wraps coding-agent CLIs. `main` is the native app for Linux, macOS and Windows, written in Rust. The earlier TypeScript/Electron app is the reference for behavior and looks; paths such as `apps/web/...` in code comments and docs refer to that codebase.
 
 Read this file first, then `rust/README.md` (what the app does and where).
 

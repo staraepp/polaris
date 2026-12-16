@@ -4,7 +4,7 @@ A native home for your coding agents on Linux, macOS and Windows. Polaris runs *
 
 ![Polaris home dashboard](docs/screenshots/home.webp)
 
-Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT). `main` is the native app, in [`rust/`](./rust). The TypeScript/Electron app it grew from lives on the [`electron` branch](https://github.com/staraepp/polaris/tree/electron).
+Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools (MIT). `main` is the native app, in [`rust/`](./rust). The earlier TypeScript/Electron app is no longer part of this repository.
 
 > [!IMPORTANT]
 > **This native rewrite does not have all the features of the Electron app.** Missing here:
@@ -133,7 +133,7 @@ Found a vulnerability? Please open a private security advisory on GitHub rather 
 ## Credits
 
 - **[T3 Code](https://github.com/pingdotgg/t3code)** by T3 Tools Inc. (MIT): the project Polaris is forked from.
-- **[Polaris for Electron](https://github.com/staraepp/polaris/tree/electron)** by staraepp: the fork of T3 Code this app rewrites in Rust.
+- **Polaris for Electron** by staraepp: the fork of T3 Code this app rewrites in Rust.
 - **[arcthurr](https://github.com/arcthurr)**: started the Rust rewrite.
 - **[Iced](https://github.com/iced-rs/iced)** (MIT): the Rust GUI toolkit.
 - **[Claude Code](https://claude.com/claude-code)** by Anthropic and **[Codex](https://github.com/openai/codex)** by OpenAI: the agents Polaris drives.
