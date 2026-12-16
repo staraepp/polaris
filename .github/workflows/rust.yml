@@ -101,9 +101,25 @@ jobs:
           cargo build --release -p polaris-app --locked
           mkdir -p ../dist/Polaris
           cp target/release/polaris.exe ../LICENSE ../dist/Polaris/
-          cd ../dist
-          7z a -tzip Polaris-windows-${{ matrix.arch }}.zip Polaris >/dev/null
-          rm -rf Polaris
+          (cd ../dist && 7z a -tzip Polaris-windows-${{ matrix.arch }}.zip Polaris >/dev/null && rm -rf Polaris)
+          # The installer: Inno Setup is preinstalled on the x64 image; install it when absent.
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          case "${{ matrix.arch }}" in
+            x86_64) inno_arch=x64compatible ;;
+            aarch64) inno_arch=arm64 ;;
+          esac
+          iscc=""
+          for p in "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe"; do
+            [ -x "$p" ] && { iscc=$p; break; }
+          done
+          if [ -z "$iscc" ]; then
+            choco install innosetup -y --no-progress
+            for p in "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/c/Program Files/Inno Setup 6/ISCC.exe"; do
+              [ -x "$p" ] && { iscc=$p; break; }
+            done
+          fi
+          [ -n "$iscc" ] || { echo "Inno Setup (ISCC.exe) not found" >&2; exit 1; }
+          "$iscc" "/DAppVersion=$version" "/DArchLabel=${{ matrix.arch }}" "/DArchitectures=$inno_arch" "packaging/windows.iss"
 
       - name: Start the built program
         run: |
@@ -131,6 +147,36 @@ jobs:
           name: polaris-${{ matrix.name }}
           path: dist/
           if-no-files-found: error
+
+  latest:
+    name: Rolling rust-latest release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the built files
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Update the rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          # rust-latest always holds the newest main build, so install.sh has a
+          # stable URL. It is never marked "Latest" (the Electron app's own
+          # releases use that) and stays a pre-release.
+          if ! gh release view rust-latest --repo "$REPO" >/dev/null 2>&1; then
+            gh release create rust-latest --repo "$REPO" --target "$SHA" \
+              --title "Polaris Rust (latest main build)" \
+              --notes "Latest build of main for Linux, macOS and Windows. Install on Linux with: curl -fsSL https://polaris.sstarvfx.com/install.sh | sh" \
+              --latest=false --prerelease
+          fi
+          gh release upload rust-latest dist/* --repo "$REPO" --clobber
 
   release:
     name: Draft release

@@ -6,6 +6,16 @@ A native rewrite of Polaris in Rust, with no webview and no Node. The TypeScript
 
 Polaris builds from source into one binary, `polaris`, and needs no Node or webview. Checked on Arch (CachyOS) with Rust 1.99; any Rust new enough for edition 2024 (1.85 or later) works.
 
+**Install a release (no build tools needed)**
+
+```sh
+curl -fsSL https://polaris.sstarvfx.com/install.sh | sh
+```
+
+That downloads the newest `main` build (the rolling `rust-latest` release) and puts `polaris` in `~/.local/bin`. `sh -s -- --help` lists `--deb`, `--appimage`, `--dir DIR`, `--version TAG` and `--uninstall`; `POLARIS_DOWNLOAD_BASE` points it at a mirror. The script is [`packaging/install.sh`](./packaging/install.sh), served at that URL on the Polaris server; it only downloads from GitHub releases otherwise.
+
+**Or build from source**
+
 **1. Build tools and libraries**
 
 | Distro          | Packages                                                                                                                                                   |
@@ -14,7 +24,7 @@ Polaris builds from source into one binary, `polaris`, and needs no Node or webv
 | Debian / Ubuntu | `sudo apt install build-essential git curl fontconfig libvulkan1 libxkbcommon0 libwayland-client0 pkg-config` and Rust from [rustup.rs](https://rustup.rs) |
 | Fedora          | `sudo dnf install gcc git curl fontconfig vulkan-loader libxkbcommon wayland-devel pkgconf` and Rust from [rustup.rs](https://rustup.rs)                   |
 
-On aarch64 or without building yourself, the _Rust_ workflow on GitHub Actions uploads a `polaris-rust-<arch>` binary for every push to `main`.
+On aarch64 or without building yourself, use the release install above or download the files from the `rust-latest` release.
 
 The window is drawn with wgpu (Vulkan, falling back to software rendering) and runs on Wayland or X11. A working GPU driver is recommended.
 
@@ -56,7 +66,7 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 
 ## macOS and Windows
 
-`polaris-core/src/platform.rs` holds what differs: home folder, finding programs (`.exe`, `.cmd`), opening links, file dialogs (`osascript`, PowerShell), font list and time zone. Discord uses a named pipe on Windows. Agent setup uses each maker's PowerShell installer on Windows (OpenCode: `npm`). SnapShots use `screencapture` on macOS and PowerShell on Windows (whole screen). Isolation (bubblewrap), the app-menu entry and clipboard attachments are Linux only. Packaging is in `packaging/` (the Linux AppImage is built with `appimagetool`, downloaded at a pinned version and checked by SHA-256); CI builds Linux (x86_64, ARM64), a universal macOS app and Windows (x64, ARM64), and a `rust-v*` tag collects them into a draft release. Sections below describe Linux unless they say otherwise.
+`polaris-core/src/platform.rs` holds what differs: home folder, finding programs (`.exe`, `.cmd`), opening links, file dialogs (`osascript`, PowerShell), font list and time zone. Discord uses a named pipe on Windows. Agent setup uses each maker's PowerShell installer on Windows (OpenCode: `npm`). SnapShots use `screencapture` on macOS and PowerShell on Windows (whole screen). Isolation (bubblewrap), the app-menu entry and clipboard attachments are Linux only. Packaging is in `packaging/`: `linux.sh` builds the `.AppImage` (with `appimagetool`, downloaded at a pinned version and checked by SHA-256), `.deb` and `.tar.gz`; `macos.sh` the universal `.dmg` and `.zip`; `windows.iss` the Inno Setup `-setup.exe`; and `install.sh` is the Linux one-line installer shown above. CI builds Linux (x86_64, ARM64), a universal macOS app and Windows (x64, ARM64), refreshes the rolling `rust-latest` release on every push to `main`, and a `rust-v*` tag collects them into a draft release. Sections below describe Linux unless they say otherwise.
 
 ## Run from a checkout
 
@@ -150,7 +160,7 @@ For screenshots without a screen grabber: `POLARIS_HOME=/tmp/copy POLARIS_SHOT=/
 
 Each composer button (model, effort, access) opens its pop-up right above itself (`anim::probe` reports the button's bounds). The effort pop-up lists only the reasoning levels the thread's model offers (`catalog::MODEL_LEVELS`: every level on Opus and Fable, no Extra High or Ultracode on Sonnet, Low to High on Haiku, Low to Extra High on Codex, Low to Max on OpenCode, whose variants stop there). Switching to a model without the picked level moves the thread to the closest one it has (Ultracode → Extra High or Max, Ultrathink → High), and older threads are sent with that closest level too (`catalog::effective_level`). The gauge button before Send is **Usage**: it reads the Claude 5-hour and weekly limits (`polaris-core/src/usage.rs`, the same endpoint Claude Code's `/usage` uses, via `curl`, token over stdin, read-only) when opened, on **Refresh**, at startup and every 5 minutes, so the composer knows the limits without the pop-up open (still read-only, and only the usage endpoint is called). Under 20 % left the composer shows "NN% left" in place of the gauge (amber under 20 %, red under 5 %); Settings → Appearance → _Always show usage left_ shows it all the time. The same pop-up, the dashboard and **Tools → Usage** also show Antigravity (`agy usage --json`) and OpenCode (`opencode stats` for the last 30 days, plus the Go plan limits when an OpenCode Go API key is stored); see `polaris-core/src/quota.rs`. Codex's limits come from `codex app-server`'s `account/rateLimits/read` (as the Electron app's probe; Codex asks OpenAI itself), read with the others. In a thread, the pop-up shows only that thread's agent, and the "NN% left" warning counts only the limits its model runs into: Claude's session and weekly plus the Opus or Sonnet weekly for that model, Codex's, and OpenCode Go's for `opencode-go/` models (OpenCode's free models have none). When the thread's limit is at 0 % or its last turn ended on a limit error, a bar over the composer says when it resets and has **Continue**, which sends "Continue where you left off." in the same session.
 
-**Model picker**: a filled star pins a model to the Starred tab and to the top of its agent's tab. OpenCode models show their maker's logo (Gemini, DeepSeek, Grok, Qwen, ...: `catalog::model_logo`, the SVGs in `assets/models/` from [Lobe Icons](https://github.com/lobehub/lobe-icons), MIT, notice next to them), also on the composer's model button.
+**Model picker**: Opening the picker subtly highlights the model pill over the composer, including with translucent theme accents. A filled star pins a model to the Starred tab and to the top of its agent's tab. OpenCode models show their maker's logo (Gemini, DeepSeek, Grok, Qwen, ...: `catalog::model_logo`, the SVGs in `assets/models/` from [Lobe Icons](https://github.com/lobehub/lobe-icons), MIT, notice next to them), also on the composer's model button.
 
 **Drafts and layout**: what you type and do not send stays with its thread (attachments too, until the app closes); switching threads swaps it, and drafts are saved in the state file (`Thread.draft`), so they are back after a restart. The window size, folded panel sections, open folders in the file tree, the Snoozed and Settled sections and the Usage and Import tabs are saved as `layout` in the state file and restored at start.
 
