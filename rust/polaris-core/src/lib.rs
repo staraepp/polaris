@@ -21,6 +21,8 @@ pub mod history;
 pub mod import;
 pub mod model;
 pub mod platform;
+#[cfg(target_os = "linux")]
+pub mod portal;
 pub mod provider;
 pub mod pulls;
 pub mod quota;

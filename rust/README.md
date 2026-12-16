@@ -52,7 +52,7 @@ The first start of `polaris` writes `~/.local/share/applications/polaris-rust.de
 | `agy` ([Antigravity CLI](https://antigravity.google/docs/cli/install))        | the Antigravity agent, its models and its usage                            |
 | `opencode`                                                                    | its usage in Tools → Usage                                                 |
 | `fc-list` (fontconfig)                                                        | the installed-font picker in Settings → Appearance                         |
-| `kdialog` or `zenity`                                                         | "Choose folder", font, theme and background dialogs                        |
+| xdg portal (`xdg-desktop-portal`), else `kdialog` or `zenity`               | "Choose folder", font, theme and background dialogs                        |
 | `xdg-open`                                                                    | opening folders and links                                                  |
 | `bwrap` (bubblewrap)                                                          | isolated projects                                                          |
 | `gh` (GitHub CLI), signed in                                                  | pull requests                                                              |
@@ -179,7 +179,7 @@ Each composer button (model, effort, access) opens its pop-up right above itself
 
 ## Also in
 
-"Choose folder…" uses `kdialog` or `zenity` (typing a path still works), ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude and Codex models from `catalog::MODELS`, plus Antigravity and OpenCode's discovered models and any ACP agents).
+"Choose folder…" uses the xdg portal when the desktop has one, else `kdialog` or `zenity` (typing a path still works), ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude and Codex models from `catalog::MODELS`, plus Antigravity and OpenCode's discovered models and any ACP agents).
 
 ## Work steps and typing
 

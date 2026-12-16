@@ -195,7 +195,21 @@ pub fn dialogs(os: &str, pick: Pick, title: &str, extensions: &[&str]) -> Vec<(&
 }
 
 /// Shows the system's dialog; empty when cancelled or none is available.
+/// On Linux the xdg portal goes first when the desktop has one.
 pub async fn pick(kind: Pick, title: &str, extensions: &[&str]) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if crate::portal::available() {
+        let title = title.to_owned();
+        let extensions: Vec<String> = extensions.iter().map(|e| e.to_string()).collect();
+        let shown = tokio::task::spawn_blocking(move || {
+            let exts: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            crate::portal::pick(kind, &title, &exts)
+        })
+        .await;
+        if let Ok(crate::portal::Outcome::Picked(paths)) = shown {
+            return paths;
+        }
+    }
     for (program, args) in dialogs(std::env::consts::OS, kind, title, extensions) {
         let Ok(out) = acmd(program).args(args).output().await else { continue };
         if out.status.success() {
@@ -210,6 +224,10 @@ pub async fn pick(kind: Pick, title: &str, extensions: &[&str]) -> Vec<PathBuf> 
 }
 
 pub fn has_dialog() -> bool {
+    #[cfg(target_os = "linux")]
+    if crate::portal::available() {
+        return true;
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     cfg!(any(windows, target_os = "macos")) || ["kdialog", "zenity"].iter().any(|p| crate::sandbox::find_in_path(p, &path).is_some())
 }

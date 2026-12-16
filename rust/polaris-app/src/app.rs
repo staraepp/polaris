@@ -2032,7 +2032,7 @@ impl App {
             Msg::FreshStart(mode) => return self.fresh_start(mode),
             Msg::PickAttachments => {
                 if !polaris_core::platform::has_dialog() {
-                    self.notice = Some("No file dialog found. Install zenity or kdialog, or drop files onto the window.".into());
+                    self.notice = Some("No file dialog found. Install xdg-desktop-portal, zenity or kdialog, or drop files onto the window.".into());
                     return Task::none();
                 }
                 return Task::perform(pick_files(), Msg::AttachPaths);
