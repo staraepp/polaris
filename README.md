@@ -9,8 +9,6 @@ Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3
 > [!IMPORTANT]
 > **This native rewrite does not have all the features of the Electron app.** Missing here:
 >
-> - **Updates:** Settings → Updates rebuilds the Linux app from source; the AppImage and macOS app are not replaced, so download those again. The Electron app's own builds are [macOS (Apple Silicon)](https://polaris.sstarvfx.com/download/Polaris-mac.dmg) and [Windows (x64)](https://polaris.sstarvfx.com/download/Polaris-windows.exe).
-> - **macOS and Windows:** built and tested on every push; see [Downloads](#downloads) for what differs.
 > - **Agents:** Claude Code, Codex, Antigravity, OpenCode and configurable ACP agents. No approving single tool calls: you pick an access level per thread.
 > - **Workspace:** plain-text documents only. No Excalidraw whiteboards, rich-text docs or skill editing.
 > - **Coding tools:** system terminal, Git worktrees and manual checkpoint restore. Pull requests are GitHub only.
