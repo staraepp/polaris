@@ -943,7 +943,7 @@ impl App {
                 .into()
         };
         col = col.push(fact("Model", polaris_core::catalog::model_name(thread.provider, thread.model.as_deref())));
-        col = col.push(fact("Reasoning", polaris_core::catalog::level_label(thread.level()).to_owned()));
+        col = col.push(fact("Reasoning", thread.reasoning_label()));
         col = col.push(fact("Session", if thread.session_id.is_some() { "continues".into() } else { "new".into() }));
         if thread.seed.is_some() {
             col = col.push(fact("Summary carried", "yes".into()));

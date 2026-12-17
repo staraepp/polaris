@@ -136,6 +136,8 @@ pub struct Thread {
     /// low / medium / high; `None` is the provider's default.
     #[serde(default)]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
     #[serde(default)]
     pub access: crate::catalog::Access,
     #[serde(default)]
@@ -201,12 +203,22 @@ pub struct WorktreeRef {
 impl Thread {
     /// An empty thread.
     pub fn new(id: String, project_id: String, provider: ProviderKind, title: String, updated_at: u64) -> Thread {
-        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new(), lead: None, worktree: None }
+        Thread { id, project_id, provider, title, session_id: None, model: None, effort: None, fast: false, access: Default::default(), messages: vec![], updated_at, seed: None, settled: None, snoozed_until: None, snoozed_at: None, draft: String::new(), lead: None, worktree: None }
     }
 
     /// The reasoning level a turn runs with: the picked one, or the closest its model offers.
     pub fn level(&self) -> &'static str {
         crate::catalog::effective_level(self.provider, self.model.as_deref(), self.effort.as_deref())
+    }
+
+    /// Fast is only available when this Codex model advertises the tier.
+    pub fn fast_tier(&self) -> Option<crate::catalog::FastTier> {
+        (self.provider == ProviderKind::Codex).then(|| crate::catalog::fast_tier(self.model.as_deref())).flatten()
+    }
+
+    pub fn reasoning_label(&self) -> String {
+        let level = crate::catalog::level_label(self.level());
+        if self.fast && self.fast_tier().is_some() { format!("{level}, Fast") } else { level.to_owned() }
     }
 
     /// New activity from the user brings the thread back to the inbox.

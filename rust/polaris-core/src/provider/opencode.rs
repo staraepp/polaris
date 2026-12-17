@@ -17,6 +17,51 @@ pub(crate) fn is_v2(version: &str) -> bool {
     major.parse::<u32>().is_ok_and(|m| m >= 2)
 }
 
+/// Read variants from the installed CLI, with a bounded probe so discovery can finish offline.
+pub async fn refresh_variants(program: &std::path::Path, version: &str) {
+    let mut cmd = crate::platform::acmd(program);
+    let v2 = is_v2(version);
+    if v2 {
+        cmd.args(["api", "GET", "/api/model"]);
+    } else {
+        cmd.args(["models", "--verbose"]);
+    }
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await else { return };
+    if !output.status.success() {
+        return;
+    }
+    if v2 {
+        if let Ok(catalog) = serde_json::from_slice(&output.stdout) {
+            crate::catalog::set_opencode_variants(&catalog);
+        }
+    } else {
+        let catalog = verbose_catalog(&String::from_utf8_lossy(&output.stdout));
+        crate::catalog::set_opencode_variants(&catalog);
+    }
+}
+
+/// OpenCode 1.x prints each qualified model id followed by its JSON record.
+fn verbose_catalog(output: &str) -> Value {
+    let mut data = vec![];
+    let mut rest = output.trim_start();
+    while let Some((heading, tail)) = rest.split_once('\n') {
+        rest = tail.trim_start();
+        let Some((provider, id)) = heading.trim().split_once('/') else { continue };
+        if heading.trim().contains(char::is_whitespace) {
+            continue;
+        }
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let Some(Ok(model)) = stream.next() else { continue };
+        rest = rest[stream.byte_offset()..].trim_start();
+        let variants: Vec<_> = model["variants"].as_object().into_iter().flatten()
+            .filter(|(_, value)| value["disabled"].as_bool() != Some(true))
+            .map(|(id, _)| serde_json::json!({"id": id})).collect();
+        data.push(serde_json::json!({"providerID": provider, "id": id, "variants": variants}));
+    }
+    serde_json::json!({"data": data})
+}
+
 fn args(req: &TurnRequest, v2: bool) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = vec!["run".into(), "--format".into(), "json".into()];
     // 2.x runs turns in a background service by default, which would sit outside
@@ -29,7 +74,7 @@ fn args(req: &TurnRequest, v2: bool) -> Vec<std::ffi::OsString> {
         a.push(id.into());
     }
     // OpenCode's "variant" is its reasoning effort; only the ends are portable across models.
-    let effort = variant(req.effort.as_deref().unwrap_or(crate::catalog::DEFAULT_LEVEL));
+    let effort = req.effort.as_deref().filter(|&level| level != DEFAULT_MODEL);
     if let Some(m) = req.model.as_deref().filter(|m| *m != DEFAULT_MODEL) {
         a.push("--model".into());
         a.push(match effort.filter(|_| v2) {
@@ -37,29 +82,14 @@ fn args(req: &TurnRequest, v2: bool) -> Vec<std::ffi::OsString> {
             None => m.into(),
         });
     }
-    let level = req.effort.as_deref().unwrap_or(crate::catalog::DEFAULT_LEVEL);
     if let Some(v) = effort.filter(|_| !v2) {
         a.push("--variant".into());
         a.push(v.into());
     }
     let prompt = crate::attachment::prompt_with_paths(&req.prompt, &req.attachments);
-    let prompt = match crate::catalog::effort_args(req.provider, level).1 {
-        Some(k) => format!("{k}\n\n{prompt}"),
-        None => prompt,
-    };
     a.push("--".into());
     a.push(prompt.into());
     a
-}
-
-fn variant(level: &str) -> Option<&'static str> {
-    match level {
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" | "ultrathink" => Some("high"),
-        "xhigh" | "max" | "ultracode" => Some("max"),
-        _ => None,
-    }
 }
 
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<()> {
@@ -275,6 +305,23 @@ mod tests {
     }
 
     #[test]
+    fn sends_exact_variant_and_leaves_default_alone() {
+        let mut req = TurnRequest {
+            provider: crate::model::ProviderKind::OpenCode,
+            model: Some("opencode-go/example".into()),
+            effort: Some("none".into()),
+            service_tier: None,
+            project_dir: ".".into(), prompt: "test".into(), attachments: vec![],
+            session_id: None, access: Default::default(), sandbox: false, remote: None, acp: None,
+        };
+        assert!(args(&req, true).iter().any(|arg| arg == "opencode-go/example#none"));
+        assert!(args(&req, false).windows(2).any(|pair| pair[0] == "--variant" && pair[1] == "none"));
+        req.effort = Some("default".into());
+        assert!(args(&req, true).iter().any(|arg| arg == "opencode-go/example"));
+        assert!(!args(&req, false).iter().any(|arg| arg == "--variant"));
+    }
+
+    #[test]
     fn reports_step_context_with_cached_tokens() {
         let mut tokens = json!({"input": 100, "output": 20, "reasoning": 10, "cache": {"read": 1000, "write": 50}});
         assert_eq!(step_context(&tokens), Some(AgentEvent::Context { used: Some(1180), window: None }));
@@ -305,11 +352,5 @@ mod tests {
         ]});
         assert_eq!(context_limit(&catalog, &json!({"providerID": "opencode-go", "id": "deepseek"})), Some(1000000));
         assert_eq!(context_limit(&catalog, &json!({"providerID": "other", "id": "deepseek"})), None);
-    }
-
-    #[test]
-    fn variants() {
-        assert_eq!(variant("medium"), Some("medium"));
-        assert_eq!(variant("max"), Some("max"));
     }
 }

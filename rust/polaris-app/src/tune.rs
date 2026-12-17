@@ -1,78 +1,33 @@
-//! The composer's model picker: a pill ("⚡ Model Tier ▾") that opens a popover with Model, Effort and
-//! Mode rows and an Advanced view holding a five-stop intelligence slider. Translated from the
-//! `chatgpt-model-selector` web component (its CSS values are kept: sizes, easings, the spring).
-//!
-//! The slider is one canvas: header (back button, "Faster / Smarter" labels, the Ultra warning, each
-//! crossfading), track with five ticks, a fill that turns from solid blue into the Ultra gradient, a
-//! stream of sparkles flowing left inside the fill, the knob, and a ring of lavender beads that pops
-//! from the knob on reaching Ultra. It reads pointer and touch, snaps with the source's spring, and
-//! asks for its own frames, so nothing else is redrawn while it moves.
+//! The composer model popover and its animated reasoning slider.
 
 use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::uifont::text;
 use crate::view::*;
-use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
-use iced::widget::{button, column, container, row, space};
-use iced::{Alignment, Color, Length, Padding, Point, Rectangle, Renderer, Theme, mouse};
-use polaris_core::model::Thread;
+use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::widget::{button, column, row, tooltip};
+use iced::{Alignment, Color, Length, Point, Rectangle, Renderer, Theme, mouse};
+use polaris_core::{catalog::{self, Level}, model::Thread};
 use std::cell::RefCell;
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
-/// One stop of the slider: the name shown, what a screen reader says, and the effort level it sets.
-pub struct Tier {
-    pub name: &'static str,
-    pub level: &'static str,
+fn thread_levels(thread: &Thread) -> Vec<Level> {
+    catalog::levels_for(thread.provider, thread.model.as_deref())
 }
 
-pub const TIERS: [Tier; 5] = [
-    Tier { name: "Light", level: "low" },
-    Tier { name: "Medium", level: "medium" },
-    Tier { name: "High", level: "high" },
-    Tier { name: "Extra High", level: "xhigh" },
-    Tier { name: "Ultra", level: "max" },
-];
-
-/// The stop a reasoning level sits at. Ultrathink and Ultracode (keywords on top of High and
-/// Extra High) show the stop of the effort they run at.
-pub fn index_of(level: &str) -> usize {
-    match level {
-        "low" => 0,
-        "high" | "ultrathink" => 2,
-        "xhigh" | "ultracode" => 3,
-        "max" => 4,
-        _ => 1,
-    }
-}
-
-pub fn thread_index(thread: &Thread) -> usize {
-    index_of(thread.level())
-}
-
-/// Pop-up state kept by the app: which of the two views is showing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum View {
-    #[default]
-    Menu,
-    Advanced,
+fn stop_index(levels: &[Level], current: &str) -> usize {
+    levels.iter().position(|level| level.id == current).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- the web component's constants
 
-const BLUE: Color = Color::from_rgb(3.0 / 255.0, 113.0 / 255.0, 221.0 / 255.0); // #0371DD
 const VIOLET_TEXT: Color = Color::from_rgb(124.0 / 255.0, 58.0 / 255.0, 237.0 / 255.0); // #7C3AED
 const KNOB: f32 = 34.0;
 const TRACK_H: f32 = 28.0;
 const SLIDER_H: f32 = 38.0;
-const HEADER_H: f32 = 22.0;
-const PAD_TOP: f32 = 13.0;
-const PAD_X: f32 = 16.0;
-const PAD_BOTTOM: f32 = 15.0;
-const HEADER_GAP: f32 = 13.0;
-/// The canvas's height: everything of the Advanced view.
-pub const ADVANCED_H: f32 = PAD_TOP + HEADER_H + HEADER_GAP + SLIDER_H + PAD_BOTTOM;
+const PAD_X: f32 = 4.0;
 const SNAP_MS: f32 = 380.0;
 const BEADS: [Color; 4] = [
     Color::from_rgb(201.0 / 255.0, 176.0 / 255.0, 240.0 / 255.0), // #C9B0F0
@@ -119,10 +74,6 @@ fn ease_out(t: f32) -> f32 {
 }
 
 /// `cubic-bezier(0.2, 0, 0, 1)` (`--ease-swap`).
-fn ease_swap(t: f32) -> f32 {
-    bezier(0.2, 0.0, 0.0, 1.0, t)
-}
-
 fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     let at = |a: f32, b: f32, t: f32| 3.0 * a * (1.0 - t).powi(2) * t + 3.0 * b * (1.0 - t) * t * t + t.powi(3);
@@ -162,7 +113,9 @@ fn noise(n: u32) -> f32 {
 
 pub struct Slider {
     pub t: Tokens,
-    pub index: usize,
+    index: usize,
+    intervals: usize,
+    highlight_last: bool,
 }
 
 struct Sparkle {
@@ -195,14 +148,10 @@ struct Motion {
     burst_this_gesture: bool,
     /// A spring from `from` to `to` that began at `start`.
     snap: Option<(f32, f32, Instant)>,
-    /// The position drawn last frame.
-    shown: f32,
     /// A burst waiting for the knob to land.
     burst_when_landed: bool,
     last_burst: Option<Instant>,
-    hover: bool,
     ultra: (f32, f32, Instant),
-    layers: [(f32, f32, Instant); 3],
     sparkles: Vec<Sparkle>,
     sparkle_w: f32,
     beads: Vec<Bead>,
@@ -219,12 +168,9 @@ impl Motion {
             finger: None,
             burst_this_gesture: false,
             snap: None,
-            shown: 0.0,
             burst_when_landed: false,
             last_burst: None,
-            hover: false,
             ultra: (0.0, 0.0, long_ago),
-            layers: [(1.0, 1.0, long_ago), (0.0, 0.0, long_ago), (0.0, 0.0, long_ago)],
             sparkles: vec![],
             sparkle_w: 0.0,
             beads: vec![],
@@ -233,7 +179,7 @@ impl Motion {
     }
 
     /// The position to draw now.
-    fn position(&self, index: usize) -> f32 {
+    fn position(&self, selected: f32) -> f32 {
         if let Some(d) = self.drag {
             return d;
         }
@@ -243,7 +189,7 @@ impl Motion {
                 return lerp(from, to, spring(p));
             }
         }
-        index as f32 / 4.0
+        selected
     }
 
     fn snapping(&self) -> bool {
@@ -340,16 +286,21 @@ impl Default for SliderState {
 
 impl Slider {
     fn track(&self, bounds: Rectangle) -> Rectangle {
-        Rectangle { x: PAD_X, y: PAD_TOP + HEADER_H + HEADER_GAP + (SLIDER_H - TRACK_H) / 2.0, width: bounds.width - 2.0 * PAD_X, height: TRACK_H }
+        Rectangle { x: PAD_X, y: (SLIDER_H - TRACK_H) / 2.0, width: bounds.width - 2.0 * PAD_X, height: TRACK_H }
     }
 
     fn slider_box(&self, bounds: Rectangle) -> Rectangle {
-        Rectangle { x: PAD_X, y: PAD_TOP + HEADER_H + HEADER_GAP, width: bounds.width - 2.0 * PAD_X, height: SLIDER_H }
+        Rectangle { x: PAD_X, y: 0.0, width: bounds.width - 2.0 * PAD_X, height: SLIDER_H }
     }
 
-    fn back_box() -> Rectangle {
-        Rectangle { x: PAD_X - 8.0, y: PAD_TOP - 5.0, width: 98.0, height: 32.0 }
+    fn position(&self, index: usize) -> f32 {
+        index as f32 / self.intervals as f32
     }
+
+    fn highlighted(&self, index: usize) -> bool {
+        self.highlight_last && index == self.intervals
+    }
+
 }
 
 fn pointer(event: &iced::Event) -> Option<(Option<u64>, Point, Phase)> {
@@ -381,11 +332,9 @@ impl canvas::Program<Msg> for Slider {
         if m.seen != Some(self.index) {
             let first = m.seen.is_none();
             m.seen = Some(self.index);
-            if first {
-                m.shown = self.index as f32 / 4.0;
-            } else if m.drag.is_none() && !m.snapping() {
+            if !first && m.drag.is_none() && !m.snapping() {
                 m.snap = None;
-                if self.index == 4 {
+                if self.highlighted(self.index) {
                     let w = self.track(bounds).width;
                     let (cx, cy) = (PAD_X + knob_x(w, 1.0), self.slider_box(bounds).y + SLIDER_H / 2.0);
                     m.burst(cx, cy);
@@ -406,16 +355,13 @@ impl canvas::Program<Msg> for Slider {
             match phase {
                 Phase::Down => {
                     if let Some(p) = here {
-                        if Self::back_box().contains(p) {
-                            return Some(canvas::Action::publish(Msg::TuneView(false)).and_capture());
-                        }
                         let padded = Rectangle { x: slider.x - 6.0, y: slider.y, width: slider.width + 12.0, height: slider.height };
                         if m.drag.is_none() && padded.contains(p) {
                             m.drag = Some(at(p));
                             m.finger = finger;
                             m.burst_this_gesture = false;
                             m.snap = None;
-                            let near = (at(p) * 4.0).round() as usize;
+                            let near = (at(p) * self.intervals as f32).round() as usize;
                             action = Some(if near != self.index { canvas::Action::publish(Msg::TuneTier(near)).and_capture() } else { canvas::Action::capture() });
                         }
                     }
@@ -430,26 +376,21 @@ impl canvas::Program<Msg> for Slider {
                         };
                         let pos = pos_at(x - track.x, track.width);
                         m.drag = Some(pos);
-                        let near = (pos * 4.0).round() as usize;
+                        let near = (pos * self.intervals as f32).round() as usize;
                         action = Some(if near != self.index { canvas::Action::publish(Msg::TuneTier(near)).and_capture() } else { canvas::Action::capture() });
-                    } else if finger.is_none() {
-                        let over = cursor.position_in(bounds).is_some_and(|p| slider.contains(p));
-                        if over != m.hover {
-                            m.hover = over;
-                        }
                     }
                 }
                 Phase::Up => {
                     if let (Some(pos), true) = (m.drag, m.finger == finger) {
                         m.drag = None;
                         m.finger = None;
-                        let target = (pos * 4.0).round() as usize;
-                        let celebrate = target == 4 && !m.burst_this_gesture;
+                        let target = (pos * self.intervals as f32).round() as usize;
+                        let celebrate = self.highlighted(target) && !m.burst_this_gesture;
                         if celebrate {
                             m.burst_this_gesture = true;
                         }
-                        let far = (pos * 4.0 - target as f32).abs() * (track.width - KNOB) / 4.0 > 2.0;
-                        m.snap = Some((pos, target as f32 / 4.0, Instant::now()));
+                        let far = (pos - self.position(target)).abs() * (track.width - KNOB) > 2.0;
+                        m.snap = Some((pos, self.position(target), Instant::now()));
                         if celebrate && far {
                             m.burst_when_landed = true;
                         } else if celebrate {
@@ -461,13 +402,10 @@ impl canvas::Program<Msg> for Slider {
                 }
             }
         }
-        if !cursor.is_over(bounds) && m.drag.is_none() {
-            m.hover = false;
-        }
         // The spring has landed: celebrate once.
         if m.burst_when_landed && !m.snapping() {
             m.burst_when_landed = false;
-            if self.index == 4 {
+            if self.highlighted(self.index) {
                 let (cx, cy) = (PAD_X + knob_x(track.width, 1.0), slider.y + SLIDER_H / 2.0);
                 m.burst(cx, cy);
             }
@@ -484,7 +422,6 @@ impl canvas::Program<Msg> for Slider {
             return mouse::Interaction::Grabbing;
         }
         match cursor.position_in(bounds) {
-            Some(p) if Self::back_box().contains(p) => mouse::Interaction::Pointer,
             Some(p) if self.slider_box(bounds).contains(p) => mouse::Interaction::Grab,
             _ => mouse::Interaction::None,
         }
@@ -498,52 +435,14 @@ impl canvas::Program<Msg> for Slider {
         m.seed(track.width, TRACK_H);
         m.step(track.width);
 
-        let ultra = self.index == 4;
-        let labels = !ultra && (m.hover || m.drag.is_some());
-        let want = [(!ultra && !labels) as u8 as f32, labels as u8 as f32, ultra as u8 as f32];
-        for (slot, to) in m.layers.iter_mut().zip(want) {
-            Motion::set_fade(slot, to, 200.0, ease_swap);
-        }
+        let ultra = self.highlighted(self.index);
         Motion::set_fade(&mut m.ultra, ultra as u8 as f32, 300.0, ease_out);
 
-        let pos = m.position(self.index);
-        m.shown = pos;
+        let pos = m.position(self.position(self.index));
         let mut f = Frame::new(renderer, bounds.size());
 
-        // --- header layers
-        let level = |i: usize| Motion::fade(m.layers[i], 200.0, ease_swap);
-        let rise = |a: f32| (1.0 - a) * 3.0;
-        let label = |content: &str, x: f32, y: f32, color: Color, bold: bool, align: iced::alignment::Horizontal| {
-            let mut font = crate::uifont::current();
-            if bold {
-                font.weight = iced::font::Weight::Semibold;
-            }
-            Text { content: content.to_owned(), position: Point::new(x, y), color, size: t.s(14.0).into(), font, align_x: align.into(), align_y: iced::alignment::Vertical::Center, ..Text::default() }
-        };
-        let hy = PAD_TOP + HEADER_H / 2.0;
-        let a = level(0);
-        if a > 0.01 {
-            let y = hy + rise(a);
-            f.fill_text(label("Advanced", PAD_X - 8.0 + 8.0, y, alpha(t.muted_foreground, a), false, iced::alignment::Horizontal::Left));
-            draw_chevron(&mut f, PAD_X + 8.0 + t.s(14.0) * 4.1 + 5.0, y, 11.0, alpha(t.muted_foreground, a * 0.6), true);
-            draw_bolt(&mut f, Point::new(bounds.width - PAD_X - 15.0, y - 7.5), 15.0, alpha(BLUE, a));
-        }
-        let a = level(1);
-        if a > 0.01 {
-            let y = hy + rise(a);
-            f.fill_text(label("Faster", PAD_X, y, alpha(t.muted_foreground, a), false, iced::alignment::Horizontal::Left));
-            f.fill_text(label("Smarter", bounds.width - PAD_X, y, alpha(t.muted_foreground, a), false, iced::alignment::Horizontal::Right));
-        }
-        let a = level(2);
-        if a > 0.01 {
-            let y = hy + rise(a);
-            // The web gradient (#7C3AED → #9333EA) on text: the middle of it, as canvas text has one colour.
-            let ink = Color::from_rgb(0.54, 0.22, 0.92);
-            f.fill_text(label("Consumes usage limits faster", bounds.width / 2.0, y, alpha(ink, a), true, iced::alignment::Horizontal::Center));
-        }
-
         // --- track
-        let track_bg = if t.dark { Color::from_rgb(0.22, 0.22, 0.24) } else { Color::from_rgb(225.0 / 255.0, 225.0 / 255.0, 228.0 / 255.0) };
+        let track_bg = t.muted;
         let tick = alpha(t.muted_foreground, 0.7);
         f.fill(&Path::rounded_rectangle(Point::new(track.x, track.y), track.size(), 999.0.into()), track_bg);
         let cx = track.x + knob_x(track.width, pos);
@@ -552,7 +451,7 @@ impl canvas::Program<Msg> for Slider {
         let mix = Motion::fade(m.ultra, 300.0, ease_out);
         // Fill: solid blue, with the Ultra gradient crossfaded over it. Clipped to the pill by its radius.
         let fill = Rectangle { x: track.x, y: track.y, width: fill_w, height: TRACK_H };
-        f.fill(&Path::rounded_rectangle(fill.position(), fill.size(), 999.0.into()), BLUE);
+        f.fill(&Path::rounded_rectangle(fill.position(), fill.size(), 999.0.into()), t.primary);
         if mix > 0.001 {
             let grad = canvas::gradient::Linear::new(Point::new(fill.x, 0.0), Point::new(fill.x + fill.width, 0.0))
                 .add_stop(0.0, alpha(Color::from_rgb(46.0 / 255.0, 97.0 / 255.0, 212.0 / 255.0), mix))
@@ -573,8 +472,8 @@ impl canvas::Program<Msg> for Slider {
             }
         });
         // Ticks sit on the track; the fill (drawn first) covers those it has passed, as in the web.
-        for i in 0..5 {
-            let x = track.x + knob_x(track.width, i as f32 / 4.0);
+        for i in 0..=self.intervals {
+            let x = track.x + knob_x(track.width, self.position(i));
             let covered = x <= track.x + fill_w;
             f.fill(&Path::circle(Point::new(x, cy), 2.5), if covered { Color { a: 0.0, ..tick } } else { tick });
         }
@@ -603,46 +502,6 @@ fn clock() -> f32 {
     START.get_or_init(Instant::now).elapsed().as_secs_f32()
 }
 
-/// A small chevron (11 px box): pointing right, or up.
-fn draw_chevron(f: &mut Frame, x: f32, y: f32, size: f32, color: Color, right: bool) {
-    let s = size / 12.0;
-    let path = Path::new(|b| {
-        if right {
-            b.move_to(Point::new(x + 4.25 * s - 6.0 * s, y - 3.5 * s));
-            b.line_to(Point::new(x + 7.75 * s - 6.0 * s, y));
-            b.line_to(Point::new(x + 4.25 * s - 6.0 * s, y + 3.5 * s));
-        } else {
-            b.move_to(Point::new(x - 3.5 * s, y + 1.75 * s));
-            b.line_to(Point::new(x, y - 1.75 * s));
-            b.line_to(Point::new(x + 3.5 * s, y + 1.75 * s));
-        }
-    });
-    f.stroke(&path, Stroke { width: 1.6 * s, style: canvas::Style::Solid(color), line_cap: canvas::LineCap::Round, line_join: canvas::LineJoin::Round, ..Stroke::default() });
-}
-
-/// The bolt (a 20 × 20 box, the path of the web component's SVG), drawn into `size` px at `at`.
-fn draw_bolt(f: &mut Frame, at: Point, size: f32, color: Color) {
-    let k = size / 20.0;
-    let p = |x: f32, y: f32| Point::new(at.x + x * k, at.y + y * k);
-    // The SVG's points with its 0.75 px rounded corners.
-    let path = Path::new(|b| {
-        b.move_to(p(11.983, 1.907));
-        b.quadratic_curve_to(p(11.2, 0.5), p(10.691, 1.25));
-        b.line_to(p(2.191, 10.75));
-        b.quadratic_curve_to(p(1.9, 12.0), p(2.75, 12.0));
-        b.line_to(p(9.322, 12.0));
-        b.line_to(p(8.017, 18.093));
-        b.quadratic_curve_to(p(8.8, 19.5), p(9.309, 18.75));
-        b.line_to(p(17.809, 9.25));
-        b.quadratic_curve_to(p(18.1, 8.0), p(17.25, 8.0));
-        b.line_to(p(10.678, 8.0));
-        b.close();
-    });
-    f.fill(&path, color);
-}
-
-// ---------------------------------------------------------------- pill and popover views
-
 fn pill_background(t: Tokens, open: bool) -> Color {
     if !open {
         return t.accent;
@@ -655,11 +514,11 @@ fn pill_background(t: Tokens, open: bool) -> Color {
 impl App {
     /// The composer's model pill: a bolt, the model and the tier. Opens [`PopupKind::Tune`].
     pub fn tune_pill<'a>(&'a self, t: Tokens, thread: &'a Thread, compact: bool) -> El<'a> {
-        let ultra = thread_index(thread) == 4;
+        let ultra = matches!(thread.level(), "max" | "ultra");
         let open = self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Tune);
-        let tier = TIERS[thread_index(thread)].name;
+        let tier = thread.reasoning_label();
         let mut label = row![text(polaris_core::catalog::model_name(thread.provider, thread.model.as_deref())).size(t.s(13.0)).wrapping(crate::uifont::Wrapping::None)].spacing(5).align_y(Alignment::Center);
-        if !compact {
+        if !compact && (thread.level() != "default" || thread.fast && thread.fast_tier().is_some()) {
             label = label.push(text(tier).size(t.s(13.0)).color(if ultra { VIOLET_TEXT } else { t.muted_foreground }).wrapping(crate::uifont::Wrapping::None));
         }
         let b = button(
@@ -673,97 +532,82 @@ impl App {
         crate::anim::probe(b, move |r| Msg::PillAt(PopupKind::Tune, r))
     }
 
-    /// The popover's content: the menu, or the Advanced view with the slider.
+    /// The model row and the sole reasoning control share a popover.
     pub fn tune_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
-        let key = self.tune_view as u64 + 1;
-        let body: El<'a> = match self.tune_view {
-            View::Menu => self.tune_menu(t, thread),
-            View::Advanced => canvas::Canvas::new(Slider { t, index: thread_index(thread) }).width(Length::Fill).height(ADVANCED_H).into(),
-        };
-        crate::anim::reveal(body, crate::view::popup_bg(t), 14.0).rise(5.0).duration(0.26).key(key).into()
-    }
+        let model = button(row![
+            text(catalog::model_name(thread.provider, thread.model.as_deref())).size(t.s(13.0)).width(Length::Fill),
+            icon("chevron-right", t.s(12.0), t.muted_foreground),
+        ].spacing(8).align_y(Alignment::Center))
+            .on_press(Msg::OpenPopup(PopupKind::Model)).width(Length::Fill).padding([8, 10])
+            .flat(Some(t.accent), t.row_hover, t.foreground, 8.0);
 
-    fn tune_menu<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
-        let hover = move |_: &iced::Theme, status: button::Status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed).then_some(iced::Background::Color(t.accent)),
-            text_color: t.foreground,
-            border: iced::Border { radius: 10.0.into(), ..Default::default() },
-            ..Default::default()
+        let mut header = row![text("Reasoning effort").size(t.s(13.0)).width(Length::Fill)]
+            .align_y(Alignment::Center);
+        if let Some(tier) = thread.fast_tier() {
+            let ink = if thread.fast { t.primary } else { t.muted_foreground };
+            let bolt = if thread.fast {
+                crate::icons::icon_filled("zap", t.s(15.0), ink)
+            } else {
+                icon("zap", t.s(15.0), ink)
+            };
+            let toggle = button(bolt).on_press(Msg::ToggleFast).padding(6)
+                .flat(thread.fast.then_some(t.accent), t.row_hover, ink, 7.0);
+            let tip = column![
+                text(tier.speed).size(t.s(12.0)).color(t.foreground),
+                text("More usage").size(t.s(11.0)).color(t.muted_foreground),
+            ].spacing(2);
+            header = header.push(tooltip(toggle, tip, tooltip::Position::Top).gap(5).padding(7)
+                .style(move |_| surface(t.card, t.border, 8.0)));
+        }
+
+        let levels = thread_levels(thread);
+        let mut effort = column![header].spacing(4);
+        if levels.len() > 1 {
+            effort = effort.push(canvas::Canvas::new(Slider {
+                t,
+                index: stop_index(&levels, thread.level()),
+                intervals: levels.len() - 1,
+                highlight_last: levels.last().is_some_and(|l| matches!(l.id, "max" | "ultra")),
+            }).width(Length::Fill).height(SLIDER_H));
+        }
+        let value = if levels.is_empty() && !(thread.fast && thread.fast_tier().is_some()) {
+            "Model default".to_owned()
+        } else {
+            thread.reasoning_label()
         };
-        let line = |name: &'static str, value: String, msg: Msg| -> El<'a> {
-            button(
-                row![
-                    text(name).size(t.s(14.0)).color(t.foreground).width(Length::Fill),
-                    text(value).size(t.s(14.0)).color(t.muted_foreground).wrapping(crate::uifont::Wrapping::None),
-                    icon("chevron-right", t.s(12.0), crate::theme::mix_pub(t.background, t.muted_foreground, 0.6)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .on_press(msg)
-            .width(Length::Fill)
-            .height(36)
-            .padding(Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 12.0 })
-            .style(hover)
-            .into()
-        };
-        let mode = match Some(thread.level()) {
-            Some("ultracode") => "Ultracode",
-            Some("ultrathink") => "Ultrathink",
-            _ => "Standard",
-        };
-        let advanced = button(row![text("Advanced").size(t.s(14.0)).color(t.muted_foreground), icon("chevron-up", t.s(11.0), t.muted_foreground)].spacing(5).align_y(Alignment::Center))
-            .on_press(Msg::TuneView(true))
-            .height(32)
-            .padding([0, 12])
-            .style(hover);
-        column![
-            line("Model", polaris_core::catalog::model_name(thread.provider, thread.model.as_deref()), Msg::OpenPopup(PopupKind::Model)),
-            line("Effort", TIERS[thread_index(thread)].name.to_owned(), Msg::TuneView(true)),
-            line("Mode", mode.to_owned(), Msg::OpenPopup(PopupKind::Effort)),
-            container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, iced::Color::TRANSPARENT, 0.0)),
-            advanced,
-        ]
-        .spacing(2)
-        .padding(Padding { top: 2.0, right: 2.0, bottom: 0.0, left: 2.0 })
-        .into()
+        effort = effort.push(text(value).size(t.s(12.0)).color(t.muted_foreground));
+        if let Some(level) = levels.iter().find(|l| l.id == thread.level()) && !level.hint.is_empty() {
+            effort = effort.push(text(level.hint).size(t.s(11.0)).color(t.muted_foreground));
+        }
+        column![model, effort.padding([4, 10])].spacing(7).into()
     }
 
     pub fn tune_update(&mut self, msg: &Msg) -> bool {
-        match msg {
-            Msg::TuneView(advanced) => {
-                self.tune_view = if *advanced { View::Advanced } else { View::Menu };
-                true
-            }
-            Msg::TuneTier(i) => {
-                self.set_tier((*i).min(4));
-                true
-            }
-            Msg::TuneStep(d) => {
-                if self.tune_view == View::Advanced && self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Tune) {
-                    if let Some(i) = self.active_thread.as_deref().and_then(|id| self.thread(id)).map(thread_index) {
-                        self.set_tier((i as i32 + d).clamp(0, 4) as usize);
-                    }
-                }
-                true
-            }
-            Msg::TuneEnd(top) => {
-                if self.tune_view == View::Advanced && self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Tune) {
-                    self.set_tier(if *top { 4 } else { 0 });
-                }
-                true
-            }
-            _ => false,
+        if !self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Tune) {
+            return false;
         }
-    }
-
-    fn set_tier(&mut self, index: usize) {
-        if let Some(tid) = self.active_thread.clone() {
-            if let Some(t) = self.store.thread_mut(&tid) {
-                t.effort = Some(polaris_core::catalog::effective_level(t.provider, t.model.as_deref(), Some(TIERS[index].level)).to_owned());
+        let Some(id) = self.active_thread.clone() else { return false };
+        let Some(thread) = self.store.thread_mut(&id) else { return false };
+        if matches!(msg, Msg::ToggleFast) {
+            if thread.fast_tier().is_some() {
+                thread.fast = !thread.fast;
+                self.persist();
             }
+            return true;
+        }
+        let levels = thread_levels(thread);
+        let last = levels.len().saturating_sub(1);
+        let index = match msg {
+            Msg::TuneTier(index) => *index,
+            Msg::TuneStep(delta) => (stop_index(&levels, thread.level()) as i32 + delta).clamp(0, last as i32) as usize,
+            Msg::TuneEnd(top) => if *top { last } else { 0 },
+            _ => return false,
+        };
+        if let Some(level) = levels.get(index) && level.id != thread.level() {
+            thread.effort = (level.id != "default").then(|| level.id.to_owned());
             self.persist();
         }
+        true
     }
 }
 
@@ -785,12 +629,10 @@ mod tests {
     }
 
     #[test]
-    fn levels_sit_at_the_five_stops() {
-        assert_eq!([index_of("low"), index_of("medium"), index_of("high"), index_of("xhigh"), index_of("max")], [0, 1, 2, 3, 4]);
-        assert_eq!((index_of("ultrathink"), index_of("ultracode"), index_of("anything")), (2, 3, 1));
-        for (i, tier) in TIERS.iter().enumerate() {
-            assert_eq!(index_of(tier.level), i, "{} maps back to its own stop", tier.name);
-        }
+    fn slider_indexes_only_the_options_it_renders() {
+        let levels = catalog::levels_for(polaris_core::model::ProviderKind::Claude, Some("claude-haiku-5-5"));
+        assert_eq!(levels.len(), 3);
+        assert_eq!(stop_index(&levels, "high"), 2);
     }
 
     #[test]
@@ -804,10 +646,8 @@ mod tests {
 
     #[test]
     fn easings_run_from_zero_to_one() {
-        for f in [ease_out, ease_swap] {
-            assert!(f(0.0).abs() < 1e-3 && (f(1.0) - 1.0).abs() < 1e-3);
-            assert!(f(0.5) > 0.5, "fast start");
-        }
+        assert!(ease_out(0.0).abs() < 1e-3 && (ease_out(1.0) - 1.0).abs() < 1e-3);
+        assert!(ease_out(0.5) > 0.5, "fast start");
     }
 
     #[test]

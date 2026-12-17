@@ -13,7 +13,7 @@ pub fn boot() -> Option<Task<Msg>> {
     // POLARIS_SHOT_POPUP=model|effort|access|usage opens that pop-up first.
     let popup = match std::env::var("POLARIS_SHOT_POPUP").as_deref() {
         Ok("model") => Some(crate::app::PopupKind::Model),
-        Ok("effort") => Some(crate::app::PopupKind::Effort),
+        Ok("effort") => Some(crate::app::PopupKind::Tune),
         Ok("access") => Some(crate::app::PopupKind::Access),
         Ok("usage") => Some(crate::app::PopupKind::Usage),
         Ok("project") => Some(crate::app::PopupKind::DraftProject),

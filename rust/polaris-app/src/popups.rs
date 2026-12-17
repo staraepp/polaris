@@ -82,7 +82,6 @@ impl App {
                 (column![iced::widget::scrollable(list).height(Length::Shrink), add].spacing(4).into(), 320.0)
             }
             PopupKind::Access => (self.access_popup(t, thread), 340.0),
-            PopupKind::Effort => (self.effort_popup(t, thread), 270.0),
             PopupKind::Model => (self.model_popup(t, thread), 430.0),
             PopupKind::Usage => (self.usage_popup(t, thread), 340.0),
             PopupKind::Tune => (self.tune_popup(t, thread), 290.0),
@@ -137,28 +136,6 @@ impl App {
                 .width(Length::Fill)
                 .padding([8, 10])
                 .flat(on.then_some(t.accent), t.accent, t.foreground, 8.0),
-            );
-        }
-        col.into()
-    }
-
-    fn effort_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
-        let cur = thread.level();
-        let mut col = Column::new().spacing(1);
-        // Only the levels this model offers.
-        let model = catalog::model_name(thread.provider, thread.model.as_deref());
-        col = col.push(container(text(format!("Reasoning · {model}")).size(t.s(11.0)).color(t.muted_foreground).wrapping(crate::uifont::Wrapping::WordOrGlyph)).padding([6, 10]));
-        for l in catalog::levels_for(thread.provider, thread.model.as_deref()) {
-            let mut c = column![text(l.label).size(t.s(13.0))].spacing(2);
-            if !l.hint.is_empty() {
-                c = c.push(text(l.hint).size(t.s(11.0)).color(t.muted_foreground));
-            }
-            col = col.push(
-                button(c)
-                    .on_press(Msg::PickLevel(l.id.to_owned()))
-                    .width(Length::Fill)
-                    .padding([7, 10])
-                    .flat((cur == l.id).then_some(t.accent), t.accent, t.foreground, 8.0),
             );
         }
         col.into()

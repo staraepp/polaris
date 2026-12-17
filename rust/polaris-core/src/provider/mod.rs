@@ -39,6 +39,8 @@ pub struct TurnRequest {
     pub session_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Codex service tier override for the turn.
+    pub service_tier: Option<String>,
     pub access: crate::catalog::Access,
     pub sandbox: bool,
     /// Run on this machine over ssh; `project_dir` is then a folder there.

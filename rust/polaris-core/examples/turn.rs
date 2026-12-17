@@ -1,4 +1,4 @@
-//! `cargo run -p polaris-core --example turn -- <claude|codex|opencode|antigravity> <dir> <sandbox:0|1> <prompt> [model]`
+//! `cargo run -p polaris-core --example turn -- <claude|codex|opencode|antigravity> <dir> <sandbox:0|1> <prompt> [model] [effort] [service-tier]`
 //! Runs one turn and prints the events. Handy for checking a driver without the UI.
 use polaris_core::model::ProviderKind;
 use polaris_core::provider::*;
@@ -23,7 +23,8 @@ async fn main() {
         remote: std::env::var("POLARIS_REMOTE").ok().map(|target| polaris_core::remote::Remote { target, port: None }),
         session_id: None,
         model: a.get(4).cloned(),
-        effort: None,
+        effort: a.get(5).cloned(),
+        service_tier: a.get(6).cloned(),
         access: Default::default(),
         acp: None,
     };
