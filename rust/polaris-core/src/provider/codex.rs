@@ -80,6 +80,9 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
                 for a in req.attachments.iter().filter(|a| a.inline_image()) {
                     turn["input"].as_array_mut().unwrap().push(json!({"type":"image","url":a.data_url()?}));
                 }
+                if let Some(tier) = &req.service_tier {
+                    turn["serviceTier"] = json!(tier);
+                }
                 let level = req.effort.as_deref().unwrap_or(crate::catalog::DEFAULT_LEVEL);
                 if let (Some(e), _) = crate::catalog::effort_args(req.provider, level) {
                     turn["effort"] = json!(e);

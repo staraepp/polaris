@@ -200,7 +200,6 @@ pub enum Flag {
 pub enum PopupKind {
     DraftProject,
     Model,
-    Effort,
     Access,
     Usage,
     Tune,
@@ -310,7 +309,7 @@ pub enum Msg {
     FrogPreview(polaris_frog::State),
     SetMascot(polaris_core::model::Mascot),
     FrogProbe,
-    TuneView(bool),
+    ToggleFast,
     TuneTier(usize),
     TuneStep(i32),
     TuneEnd(bool),
@@ -334,7 +333,6 @@ pub enum Msg {
     ModelQuery(String),
     SetRail(Rail),
     PickModel(String),
-    PickLevel(String),
     PickAccess(Access),
     ToggleFavorite(String),
     QuickModel(usize),
@@ -474,18 +472,19 @@ pub fn load_providers() -> Task<Msg> {
                         catalog::set_antigravity_models(&String::from_utf8_lossy(&o.stdout));
                     }
                 }
-                if let (ProviderKind::OpenCode, Some((path, _))) = (p, &found) {
+                if let (ProviderKind::OpenCode, Some((path, version))) = (p, &found) {
                     // OpenCode knows which models this machine can use.
                     if let Ok(o) = polaris_core::platform::acmd(path).arg("models").stdin(std::process::Stdio::null()).output().await {
                         catalog::set_opencode_models(&String::from_utf8_lossy(&o.stdout));
                     }
+                    provider::opencode::refresh_variants(path, version).await;
                 }
                 if let (ProviderKind::Codex, Some((path, _))) = (p, &found)
                     && !catalog::codex_models_known()
                 {
                     // The signed-in account's own list, from its app-server.
                     if let Ok(Ok((list, default, efforts))) = tokio::time::timeout(std::time::Duration::from_secs(20), provider::codex::fetch_models(path)).await {
-                        catalog::set_codex_models(&list, default.as_deref(), &efforts);
+                        catalog::set_codex_models(&list, default.as_deref(), efforts);
                     }
                 }
                 out.push((p, found));
@@ -595,7 +594,6 @@ pub struct App {
     pub updater: crate::update_view::Updater,
     pub conn: crate::connections::Connections,
     pub acp: crate::acp_view::AcpUi,
-    pub tune_view: crate::tune::View,
     /// The state Settings shows Frogurt in.
     pub frog_preview: polaris_frog::State,
     /// Whether the app has checked that the GPU frog draws (after it had a moment to).
@@ -684,7 +682,6 @@ impl App {
             setup: Default::default(),
             conn: Default::default(),
             acp: Default::default(),
-            tune_view: Default::default(),
             frog_preview: polaris_frog::State::Idle,
             frog_probed: false,
             palette: None,
@@ -1397,7 +1394,6 @@ impl App {
             }
             Msg::OpenPopup(kind) => {
                 self.popup = Some(Popup { kind });
-                self.tune_view = Default::default();
                 if kind == PopupKind::Usage {
                     let stale = self.usage.as_ref().is_none_or(|u| now_secs().saturating_sub(u.fetched_at) > 60);
                     let claude = if stale { self.fetch_usage() } else { Task::none() };
@@ -1431,6 +1427,7 @@ impl App {
                         if t.provider != m.provider {
                             t.provider = m.provider;
                             t.session_id = None; // another provider cannot resume this session
+                            t.fast = false;
                         }
                         t.model = Some(m.id.to_owned());
                         // A level the new model lacks becomes the closest one it has.
@@ -1463,15 +1460,6 @@ impl App {
                     if let Some(m) = catalog::models().get(n).filter(|m| self.provider_available(m.provider)) {
                         return self.update(Msg::PickModel(m.id.to_owned()));
                     }
-                }
-            }
-            Msg::PickLevel(id) => {
-                self.popup = None;
-                if let Some(tid) = self.active_thread.clone() {
-                    if let Some(t) = self.store.thread_mut(&tid) {
-                        t.effort = Some(id);
-                    }
-                    self.persist();
                 }
             }
             Msg::PickAccess(a) => {
@@ -1934,7 +1922,7 @@ impl App {
                 self.persist();
             }
             Msg::FrogProbe => self.frog_probed = true,
-            m @ (Msg::TuneView(_) | Msg::TuneTier(_) | Msg::TuneStep(_) | Msg::TuneEnd(_)) => {
+            m @ (Msg::ToggleFast | Msg::TuneTier(_) | Msg::TuneStep(_) | Msg::TuneEnd(_)) => {
                 self.tune_update(&m);
             }
             Msg::Snap(msg) => return self.snap_update(msg),
@@ -2326,8 +2314,12 @@ impl App {
             prompt: sent,
             attachments,
             session_id: thread.session_id.clone(),
-            model: thread.model.clone(),
-            effort: thread.effort.is_some().then(|| thread.level().to_owned()),
+            model: thread.model.clone().filter(|id| thread.provider != ProviderKind::Codex || id != catalog::CODEX_FALLBACK.id),
+            effort: (thread.effort.is_some() || thread.provider == ProviderKind::Codex)
+                .then(|| thread.level().to_owned()),
+            service_tier: (thread.provider == ProviderKind::Codex).then(|| {
+                thread.fast_tier().filter(|_| thread.fast).map_or("default", |tier| tier.id).to_owned()
+            }),
             access: thread.access,
             sandbox: project.isolated && remote.is_none(),
             remote: remote.map(|(r, _)| r),
@@ -2410,6 +2402,7 @@ impl App {
         if let Some(t) = self.store.thread_mut(&id) {
             t.model = old.model.clone();
             t.effort = old.effort.clone();
+            t.fast = old.fast;
             t.access = old.access;
             if mode == Fresh::Summary {
                 t.seed = Some(polaris_core::context::compact(&old));
