@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
 
 /// 0xRRGGBB by role name (`canvas`, `text`, `messageAction`, ...).
 pub type Colors = BTreeMap<String, u32>;
@@ -120,6 +122,29 @@ pub fn parse_file(json: &str) -> Result<CustomTheme> {
     Ok(CustomTheme { id, label: name.to_owned(), light, dark: dark_colors, only_dark })
 }
 
+/// Keep the current palette while a generator is replacing or rewriting its file.
+pub fn refresh_file(current: &mut Option<CustomTheme>, path: &Path) {
+    const MAX_BYTES: u64 = 64 * 1024;
+    let Ok(metadata) = path.metadata() else { return };
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return;
+    }
+    let Ok(file) = std::fs::File::open(path) else { return };
+    let mut json = String::new();
+    if file.take(MAX_BYTES + 1).read_to_string(&mut json).is_err() || json.len() as u64 > MAX_BYTES {
+        return;
+    }
+    let Ok(theme) = parse_file(&json) else { return };
+    let valid = match theme.only_dark {
+        Some(true) => !theme.dark.is_empty(),
+        Some(false) => !theme.light.is_empty(),
+        None => !theme.light.is_empty() && !theme.dark.is_empty(),
+    };
+    if valid && current.as_ref() != Some(&theme) {
+        *current = Some(theme);
+    }
+}
+
 pub fn serialize_file(t: &CustomTheme) -> String {
     let map = |c: &Colors| Value::Object(c.iter().map(|(k, v)| (k.clone(), json!(format!("#{v:06x}")))).collect::<Map<_, _>>());
     let (appearance, base, variants) = match t.only_dark {
@@ -146,6 +171,39 @@ mod tests {
         assert_eq!(parse_color("oklch(1 0 0)"), Some(0xffffff));
         assert_eq!(parse_color("oklch(0% 0 none)"), Some(0));
         assert_eq!((parse_color("red"), parse_color("#12345")), (None, None));
+    }
+
+    #[test]
+    fn generated_theme_reloads_and_keeps_last_valid_colors() {
+        let folder = std::env::temp_dir().join(crate::model::new_id("polaris-theme-test"));
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("theme.json");
+        let mut current = None;
+        refresh_file(&mut current, &file);
+        assert!(current.is_none());
+
+        let theme = |color: &str| format!(r##"{{"version":1,"name":"Generated","appearance":"light","colors":{{"canvas":"{color}"}},"variants":{{"dark":{{"canvas":"#000"}}}}}}"##);
+        std::fs::write(&file, theme("#fff")).unwrap();
+        refresh_file(&mut current, &file);
+        let first = current.clone().unwrap();
+        assert_eq!(first.light["canvas"], 0xffffff);
+        assert_eq!(first.dark["canvas"], 0x000000);
+
+        for invalid in ["{", &theme("invalid"), &" ".repeat(65_537)] {
+            std::fs::write(&file, invalid).unwrap();
+            refresh_file(&mut current, &file);
+            assert_eq!(current.as_ref(), Some(&first));
+        }
+        std::fs::remove_file(&file).unwrap();
+        refresh_file(&mut current, &file);
+        assert_eq!(current.as_ref(), Some(&first));
+
+        let replacement = folder.join("replacement.json");
+        std::fs::write(&replacement, theme("#eee")).unwrap();
+        std::fs::rename(replacement, &file).unwrap();
+        refresh_file(&mut current, &file);
+        assert_eq!(current.unwrap().light["canvas"], 0xeeeeee);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

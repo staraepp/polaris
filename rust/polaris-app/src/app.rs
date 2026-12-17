@@ -753,6 +753,7 @@ impl App {
             started_at: now_secs(),
             ticks: 0,
         };
+        app.refresh_matugen();
         crate::uifont::set(ui_family(app.settings()).as_deref());
         crate::uifont::set_code(app.settings().code_font_family.as_deref());
         // Before the first glyph is drawn: the glyph cache keeps whatever it rasterized first.
@@ -2151,6 +2152,7 @@ impl App {
             Msg::FamiliesLoaded(f) => self.font_families = f,
             Msg::Tick => {
                 self.ticks += 1;
+                self.refresh_matugen();
                 if std::mem::take(&mut self.save_soon) {
                     self.persist();
                 }
