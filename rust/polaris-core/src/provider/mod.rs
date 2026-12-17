@@ -25,6 +25,7 @@ pub enum AgentEvent {
     Cost { model: String, cost_usd: f64, input_tokens: u64, output_tokens: u64 },
     /// Tokens in the context window now, and the window's size; either may be unknown.
     Context { used: Option<u64>, window: Option<u64> },
+    OpenCodeContext { used: u64, window: Option<u64>, cache_hit: Option<f64> },
     Done,
     Error(String),
 }

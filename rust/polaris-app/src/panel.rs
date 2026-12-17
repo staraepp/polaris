@@ -142,6 +142,7 @@ pub struct Panel {
     pub note: Option<(String, bool)>,
     /// Per thread: tokens in the context now, and the window's size.
     pub context: HashMap<String, (Option<u64>, Option<u64>)>,
+    pub cache_hit: HashMap<String, Option<f64>>,
     /// The file search's text, and what it found (`None` while searching).
     pub filter: String,
     pub found: Option<Vec<String>>,
@@ -542,9 +543,9 @@ impl App {
         let (used, window) = self.panel.context.get(&thread.id).copied().unwrap_or_default();
         let context = match (used, window) {
             (Some(u), Some(w)) if w > 0 => {
-                let pct = (u * 100 / w).min(100);
-                let ink = if pct > 85 { t.error } else if pct > 60 { t.warning } else { t.muted_foreground };
-                tile("Context", format!("{pct}%"), small(format!("{} tokens", tokens_short(u)), ink), Section::Context)
+                let pct = (100.0 * u as f64 / w as f64).min(100.0);
+                let ink = if pct > 85.0 { t.error } else if pct > 60.0 { t.warning } else { t.muted_foreground };
+                tile("Context", format!("{pct:.1}%"), small(format!("{} tokens", tokens_short(u)), ink), Section::Context)
             }
             (Some(u), _) => tile("Context", tokens_short(u), small("tokens".into(), t.muted_foreground), Section::Context),
             _ => tile("Context", "—".into(), small(if thread.session_id.is_some() { "continues".into() } else { "new".into() }, t.muted_foreground), Section::Context),
@@ -881,7 +882,7 @@ impl App {
     fn context_badge(&self, thread: &Thread) -> Option<String> {
         let (used, window) = self.panel.context.get(&thread.id).copied().unwrap_or_default();
         match (used, window) {
-            (Some(u), Some(w)) if w > 0 => Some(format!("{}%", (u * 100 / w).min(100))),
+            (Some(u), Some(w)) if w > 0 => Some(format!("{:.1}%", (100.0 * u as f64 / w as f64).min(100.0))),
             (Some(u), None) => Some(tokens_short(u)),
             _ => None,
         }
@@ -893,7 +894,7 @@ impl App {
         match used {
             Some(u) => {
                 let (big, line) = match window {
-                    Some(w) if w > 0 => (format!("{}%", (u * 100 / w).min(100)), format!("{} of {} tokens", tokens_short(u), tokens_short(w))),
+                    Some(w) if w > 0 => (format!("{:.1}%", (100.0 * u as f64 / w as f64).min(100.0)), format!("{u} / {w} tokens")),
                     _ => (tokens_short(u), "tokens in context".to_owned()),
                 };
                 col = col.push(row![text(big).size(t.s(20.0)), text(line).size(t.s(11.0)).color(t.muted_foreground)].spacing(8).align_y(Alignment::Center));
@@ -910,13 +911,19 @@ impl App {
                 }
             }
             None => {
-                let why = if thread.provider == polaris_core::model::ProviderKind::Claude {
+                let why = if matches!(thread.provider, polaris_core::model::ProviderKind::Claude | polaris_core::model::ProviderKind::OpenCode) {
                     "Shown after the agent's next reply in this session."
                 } else {
                     "This agent does not report how full its context is."
                 };
                 col = col.push(text(why).size(t.s(11.0)).color(t.muted_foreground).wrapping(Wrapping::WordOrGlyph));
             }
+        }
+        if let Some(Some(rate)) = self.panel.cache_hit.get(&thread.id) {
+            col = col.push(row![
+                text("Prompt cache hit rate").size(t.s(11.0)).color(t.muted_foreground).width(Length::Fill),
+                text(format!("{rate:.1}%")).size(t.s(12.0)),
+            ].align_y(Alignment::Center));
         }
         let users = thread.messages.iter().filter(|m| matches!(m, Message::User { .. })).count();
         let tools = thread.messages.iter().filter(|m| matches!(m, Message::Tool { .. })).count();
