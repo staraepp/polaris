@@ -2473,6 +2473,11 @@ impl App {
                 }
                 return;
             }
+            AgentEvent::OpenCodeContext { used, window, cache_hit } => {
+                self.panel.context.insert(thread_id.to_owned(), (Some(*used), *window));
+                self.panel.cache_hit.insert(thread_id.to_owned(), *cache_hit);
+                return;
+            }
             AgentEvent::Context { used, window } => {
                 let c = self.panel.context.entry(thread_id.to_owned()).or_default();
                 c.0 = used.or(c.0);
@@ -2546,7 +2551,7 @@ impl App {
                 cache.push(None);
             }
             AgentEvent::Done => self.finish_turn(thread_id),
-            AgentEvent::Model(_) | AgentEvent::Cost { .. } | AgentEvent::Context { .. } => {}
+            AgentEvent::Model(_) | AgentEvent::Cost { .. } | AgentEvent::Context { .. } | AgentEvent::OpenCodeContext { .. } => {}
         }
     }
 

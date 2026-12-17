@@ -106,6 +106,7 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
     let version = probe.stdin(Stdio::null()).output().await;
     let v2 = version.is_ok_and(|o| is_v2(&String::from_utf8_lossy(&o.stdout)));
     let mut cmd = super::spawn_command(req, &program, &args(req, v2), &[("OPENCODE_CONFIG_CONTENT", req.access.opencode_permission().to_string())])?;
+    let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -119,15 +120,16 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
         s
     });
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut session_sent = false;
+    let mut session = None;
     let mut errored = false;
+    let mut step_used = None;
     let mut started = std::collections::HashSet::new();
 
     while let Some(line) = lines.next_line().await? {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        if !session_sent {
+        if session.is_none() {
             if let Some(id) = msg["sessionID"].as_str() {
-                session_sent = true;
+                session = Some(id.to_owned());
                 let _ = tx.send(AgentEvent::Session(id.to_owned()));
             }
         }
@@ -166,6 +168,10 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
             }
             Some("step_finish") => {
                 let tokens = &part["tokens"];
+                if let Some(AgentEvent::Context { used, window }) = step_context(tokens) {
+                    step_used = used;
+                    let _ = tx.send(AgentEvent::Context { used, window });
+                }
                 let model = req.model.clone().filter(|m| m != DEFAULT_MODEL).unwrap_or_else(|| "opencode".into());
                 let _ = tx.send(AgentEvent::Cost {
                     model,
@@ -189,7 +195,74 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
         let m = if err.trim().is_empty() { format!("opencode exited with {status}") } else { short(err.trim(), 400) };
         let _ = tx.send(AgentEvent::Error(m));
     }
+    if status.success() && !errored && v2 && req.remote.is_none()
+        && let Some(session) = session
+        && let Some((latest, cache_hit)) = session_context(&crate::import::opencode_data_dir().join("opencode.db"), &session, started_at)
+        && let Some(AgentEvent::Context { used: Some(used), .. }) = step_context(&latest["tokens"])
+    {
+        let model = &latest["model"];
+        let window = model_window(&program, &req.project_dir, model).await;
+        let _ = tx.send(AgentEvent::OpenCodeContext { used: step_used.unwrap_or(used), window, cache_hit });
+    }
     Ok(())
+}
+
+/// OpenCode 2.x can omit step_finish from stdout. Read completed assistant
+/// messages from its local session, newest first, without writing to the database.
+fn session_context(path: &std::path::Path, session: &str, started_at: u64) -> Option<(Value, Option<f64>)> {
+    let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    read_session_context(&db, session, started_at)
+}
+
+fn read_session_context(db: &rusqlite::Connection, session: &str, started_at: u64) -> Option<(Value, Option<f64>)> {
+    let mut stmt = db.prepare("select data from session_message where session_id = ?1 and type = 'assistant' order by seq desc").ok()?;
+    let rows = stmt.query_map([session], |row| row.get::<_, String>(0)).ok()?;
+    let mut latest = None;
+    let (mut prompt, mut read) = (0.0, 0.0);
+    for row in rows {
+        let Ok(message) = serde_json::from_str::<Value>(&row.ok()?) else { continue };
+        let tokens = &message["tokens"];
+        let Some(input) = tokens["input"].as_u64() else { continue };
+        let cached = tokens["cache"]["read"].as_u64().unwrap_or_default() as f64;
+        read += cached;
+        prompt += input as f64 + cached + tokens["cache"]["write"].as_u64().unwrap_or_default() as f64;
+        if latest.is_none() && message["time"]["created"].as_u64().is_some_and(|created| created >= started_at) {
+            latest = Some(message);
+        }
+    }
+    Some((latest?, (prompt > 0.0).then(|| 100.0 * read / prompt)))
+}
+
+async fn model_window(program: &std::path::Path, dir: &std::path::Path, model: &Value) -> Option<u64> {
+    let mut cmd = crate::platform::acmd(program);
+    cmd.current_dir(dir).args(["api", "GET", "/api/model"]).stdin(Stdio::null()).kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output()).await.ok()?.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    context_limit(&serde_json::from_slice(&output.stdout).ok()?, model)
+}
+
+fn context_limit(catalog: &Value, model: &Value) -> Option<u64> {
+    let provider = model["providerID"].as_str()?;
+    let id = model["id"].as_str()?;
+    catalog["data"].as_array()?.iter()
+        .find(|entry| entry["providerID"].as_str() == Some(provider) && entry["id"].as_str() == Some(id))?
+        ["limit"]["context"].as_u64().filter(|&n| n > 0)
+}
+
+/// Each step reports its own context, including cached tokens. Do not sum steps.
+fn step_context(tokens: &Value) -> Option<AgentEvent> {
+    let used = tokens["total"].as_u64().filter(|&total| total > 0).or_else(|| {
+        let input = tokens["input"].as_u64()?;
+        Some(
+            input.saturating_add(tokens["output"].as_u64().unwrap_or(0))
+                .saturating_add(tokens["reasoning"].as_u64().unwrap_or(0))
+                .saturating_add(tokens["cache"]["read"].as_u64().unwrap_or(0))
+                .saturating_add(tokens["cache"]["write"].as_u64().unwrap_or(0)),
+        )
+    })?;
+    Some(AgentEvent::Context { used: Some(used), window: None })
 }
 
 /// OpenCode's lowercase tool ids, shown under the names the other drivers use.
@@ -246,5 +319,38 @@ mod tests {
         req.effort = Some("default".into());
         assert!(args(&req, true).iter().any(|arg| arg == "opencode-go/example"));
         assert!(!args(&req, false).iter().any(|arg| arg == "--variant"));
+    }
+
+    #[test]
+    fn reports_step_context_with_cached_tokens() {
+        let mut tokens = json!({"input": 100, "output": 20, "reasoning": 10, "cache": {"read": 1000, "write": 50}});
+        assert_eq!(step_context(&tokens), Some(AgentEvent::Context { used: Some(1180), window: None }));
+        tokens["total"] = json!(1170);
+        assert_eq!(step_context(&tokens), Some(AgentEvent::Context { used: Some(1170), window: None }));
+        assert_eq!(step_context(&Value::Null), None);
+    }
+
+    #[test]
+    fn reads_current_context_and_session_cache_rate() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("create table session_message (session_id text, type text, seq integer, data text)").unwrap();
+        for (seq, created, input, read, write) in [(1, 100, 50, 30, 20), (2, 200, 60, 40, 0)] {
+            let message = json!({"time": {"created": created}, "tokens": {"input": input, "cache": {"read": read, "write": write}}});
+            db.execute("insert into session_message values ('session', 'assistant', ?1, ?2)", rusqlite::params![seq, message.to_string()]).unwrap();
+        }
+        let (latest, rate) = read_session_context(&db, "session", 150).unwrap();
+        assert_eq!(step_context(&latest["tokens"]), Some(AgentEvent::Context { used: Some(100), window: None }));
+        assert_eq!(rate, Some(35.0));
+        assert!(read_session_context(&db, "session", 201).is_none());
+    }
+
+    #[test]
+    fn looks_up_context_limit_for_the_actual_provider_and_model() {
+        let catalog = json!({"data": [
+            {"providerID": "opencode", "id": "deepseek", "limit": {"context": 100000}},
+            {"providerID": "opencode-go", "id": "deepseek", "limit": {"context": 1000000}}
+        ]});
+        assert_eq!(context_limit(&catalog, &json!({"providerID": "opencode-go", "id": "deepseek"})), Some(1000000));
+        assert_eq!(context_limit(&catalog, &json!({"providerID": "other", "id": "deepseek"})), None);
     }
 }
