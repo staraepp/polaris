@@ -158,7 +158,7 @@ impl App {
         stack![
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
                 .on_press(Msg::CloseAdd),
-            container(crate::anim::reveal(card, t.card, 16.0).pop()).center(Length::Fill)
+            container(crate::anim::reveal(crate::view::solid(card), t.card, 16.0).pop()).center(Length::Fill)
         ]
         .into()
     }

@@ -53,6 +53,12 @@ pub fn md_style(t: Tokens) -> markdown::Style {
     style
 }
 
+/// A dialog or menu card over a backdrop that closes it: clicks on the card's
+/// own blank parts stop here instead of falling through to the backdrop.
+pub fn solid<'a>(card: impl Into<El<'a>>) -> El<'a> {
+    iced::widget::mouse_area(card).on_press(Msg::Nothing).on_right_press(Msg::Nothing).into()
+}
+
 pub fn surface(bg: Color, border: Color, radius: f32) -> container::Style {
     container::Style {
         background: Some(Background::Color(bg)),
@@ -328,6 +334,9 @@ impl App {
         if let Some(a) = self.add.as_ref().filter(|_| !capturing) {
             layers = layers.push(self.add_project_overlay(t, a));
         }
+        if let Some(np) = self.new_pull.as_ref().filter(|_| !capturing) {
+            layers = layers.push(self.new_pull_overlay(t, np));
+        }
         if let Some(pop) = &self.popup {
             layers = layers.push(self.popup_overlay(t, pop));
         }
@@ -467,7 +476,7 @@ impl App {
         });
         stack![
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Msg::FreshClose),
-            container(crate::anim::reveal(card, popup_bg(t), 16.0).pop()).center(Length::Fill)
+            container(crate::anim::reveal(solid(card), popup_bg(t), 16.0).pop()).center(Length::Fill)
         ]
         .into()
     }
@@ -505,7 +514,7 @@ impl App {
         });
         stack![
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Msg::CloseDiff),
-            container(crate::anim::reveal(card, t.card, 14.0).pop()).center(Length::Fill).padding(40)
+            container(crate::anim::reveal(solid(card), t.card, 14.0).pop()).center(Length::Fill).padding(40)
         ]
         .into()
     }
@@ -537,6 +546,7 @@ impl App {
                 item(if p.isolated { "Turn isolation off".into() } else { "Isolate this project".into() }, Msg::Isolate(id.clone(), !p.isolated), false),
                 item("Copy path".into(), Msg::CopyPath(id.clone()), false),
                 item("Open folder".into(), Msg::OpenFolder(id.clone()), false),
+                item("Create pull request…".into(), Msg::NewPull(crate::new_pull::NewPullMsg::Open(Some(id.clone()))), false),
                 sep(),
                 item(if p.hidden { "Show".into() } else { "Hide".into() }, Msg::SetHidden(id.clone(), !p.hidden), false),
                 item("Delete…".into(), delete_msg, true),
@@ -571,7 +581,7 @@ impl App {
             shadow: Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.25), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
             ..Default::default()
         });
-        let placed = container(crate::anim::reveal(popup, veil, 10.0)).padding(Padding {
+        let placed = container(crate::anim::reveal(solid(popup), veil, 10.0)).padding(Padding {
             top: menu.at.y.min((self.window.height - 330.0).max(0.0)),
             left: menu.at.x.min((self.window.width - 250.0).max(0.0)),
             right: 0.0,

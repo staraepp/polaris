@@ -392,7 +392,7 @@ impl App {
             ..Default::default()
         });
         let height = if menu.snoozing { 360.0 } else { 340.0 };
-        let placed = container(crate::anim::reveal(popup, bg, 12.0)).padding(Padding {
+        let placed = container(crate::anim::reveal(crate::view::solid(popup), bg, 12.0)).padding(Padding {
             top: menu.at.y.min((self.window.height - height).max(0.0)),
             left: menu.at.x.min((self.window.width - 270.0).max(0.0)),
             right: 0.0,

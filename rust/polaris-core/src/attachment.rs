@@ -152,10 +152,31 @@ fn ext_for(mime: &str) -> &'static str {
     }
 }
 
-/// What the system clipboard holds that we can attach: copied files, or an image.
-/// Reads through `wl-paste` (Wayland) or `xclip` (X11); with neither, or with only
-/// text on the clipboard, it returns nothing and the caller pastes text as usual.
-pub async fn from_clipboard() -> Result<Vec<Attachment>> {
+/// What a paste puts in the composer.
+#[derive(Debug, Clone)]
+pub enum Pasted {
+    /// Copied files, or an image, to attach.
+    Files(Vec<Attachment>),
+    /// Text to type in.
+    Text(String),
+    /// Nothing could be read: the caller asks the window's own clipboard.
+    Nothing,
+}
+
+/// Text types, best first. Wayland apps offer the MIME names, X11 ones the atoms.
+const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
+
+/// The text type to read from what the clipboard offers, if any.
+pub fn text_type(types: &str) -> Option<&'static str> {
+    TEXT_TYPES.into_iter().find(|t| types.lines().any(|l| l.trim().eq_ignore_ascii_case(t)))
+}
+
+/// What the system clipboard holds: copied files, then text, then an image.
+/// Text wins over an image offered beside it (a spreadsheet's cells come with a
+/// picture of them); an image alone is attached. Reads through `wl-paste`
+/// (Wayland) or `xclip` (X11), since the window library's own clipboard misses
+/// what many Wayland apps copy; with neither it returns `Nothing`.
+pub async fn from_clipboard() -> Result<Pasted> {
     use std::time::Duration;
 
     // With POLARIS_X11, main hides WAYLAND_DISPLAY from the window library and saves it here.
@@ -195,7 +216,7 @@ pub async fn from_clipboard() -> Result<Vec<Attachment>> {
         }
     };
 
-    let Some(types) = run(None).await else { return Ok(vec![]) };
+    let Some(types) = run(None).await else { return Ok(Pasted::Nothing) };
     let types = String::from_utf8_lossy(&types).into_owned();
     let has = |t: &str| types.lines().any(|l| l.trim() == t);
 
@@ -204,10 +225,17 @@ pub async fn from_clipboard() -> Result<Vec<Attachment>> {
             if let Some(bytes) = run(Some(t.into())).await {
                 let paths = parse_uri_list(&String::from_utf8_lossy(&bytes));
                 if !paths.is_empty() {
-                    return paths.iter().map(|p| import(p)).collect();
+                    return paths.iter().map(|p| import(p)).collect::<Result<Vec<_>>>().map(Pasted::Files);
                 }
             }
         }
+    }
+
+    if let Some(ty) = text_type(&types) {
+        return Ok(match run(Some(ty.into())).await {
+            Some(bytes) if !bytes.is_empty() => Pasted::Text(String::from_utf8_lossy(&bytes).into_owned()),
+            _ => Pasted::Nothing,
+        });
     }
 
     let image = if has("image/png") { Some("image/png".to_owned()) } else { types.lines().map(str::trim).find(|l| l.starts_with("image/")).map(str::to_owned) };
@@ -215,10 +243,10 @@ pub async fn from_clipboard() -> Result<Vec<Attachment>> {
         if let Some(bytes) = run(Some(mime.clone())).await.filter(|b| !b.is_empty()) {
             let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let name = format!("pasted-image-{secs}.{}", ext_for(&mime));
-            return Ok(vec![import_bytes(&name, &mime, &bytes, &dir())?]);
+            return Ok(Pasted::Files(vec![import_bytes(&name, &mime, &bytes, &dir())?]));
         }
     }
-    Ok(vec![])
+    Ok(Pasted::Nothing)
 }
 
 pub fn base64(bytes: &[u8]) -> String {
@@ -237,6 +265,15 @@ pub fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_is_read_in_the_best_type_offered() {
+        assert_eq!(text_type("text/html\ntext/plain\nUTF8_STRING\n"), Some("UTF8_STRING"));
+        assert_eq!(text_type("TEXT\nSTRING\n"), Some("STRING"));
+        assert_eq!(text_type("text/plain;charset=utf-8\ntext/plain\n"), Some("text/plain;charset=utf-8"));
+        assert_eq!(text_type("image/png\n"), None);
+        assert_eq!(text_type("text/html\n"), None);
+    }
 
     #[test]
     fn base64_matches_rfc4648() {

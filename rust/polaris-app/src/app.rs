@@ -199,7 +199,6 @@ pub enum Flag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PopupKind {
     DraftProject,
-    Model,
     Access,
     Usage,
     Tune,
@@ -349,6 +348,7 @@ pub enum Msg {
     Search(String),
     OpenAdd,
     CloseAdd,
+    NewPull(crate::new_pull::NewPullMsg),
     AddPick(Option<AddSource>),
     AddInput(String),
     AddDest(String),
@@ -416,7 +416,7 @@ pub enum Msg {
     Paste,
     /// Shift+Enter in the composer: a new line that keeps a "- " list going.
     NewLine,
-    Pasted(Result<Vec<polaris_core::attachment::Attachment>, String>),
+    Pasted(Result<polaris_core::attachment::Pasted, String>),
     PasteText(Option<String>),
     ResetFont,
     SetFont(String),
@@ -542,6 +542,7 @@ pub struct App {
     pub window: iced::Size,
     pub page: Page,
     pub add: Option<AddProject>,
+    pub new_pull: Option<crate::new_pull::NewPull>,
     pub popup: Option<Popup>,
     pub model_query: String,
     pub rail: Rail,
@@ -704,6 +705,7 @@ impl App {
             window: iced::Size::new(1280.0, 820.0),
             page: Page::Dashboard,
             add: None,
+            new_pull: None,
             popup: None,
             model_query: String::new(),
             rail: Rail::Claude,
@@ -1067,9 +1069,9 @@ impl App {
         self.md.insert(thread_id.to_owned(), cache);
     }
 
-    /// A dialog (new chat, add project, diff, palette) is open.
+    /// A dialog (new chat, add project, new pull request, diff, palette) is open.
     pub fn modal_open(&self) -> bool {
-        self.fresh_open || self.add.is_some() || self.diff.is_some() || self.palette.is_some()
+        self.fresh_open || self.add.is_some() || self.new_pull.is_some() || self.diff.is_some() || self.palette.is_some()
     }
 
     /// Every message goes through here: when a dialog opens, the window is
@@ -1400,7 +1402,7 @@ impl App {
                     return Task::batch([claude, self.fetch_quota(false)]);
                 }
                 self.model_query.clear();
-                if kind == PopupKind::Model {
+                if kind == PopupKind::Tune {
                     if let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) {
                         self.rail = match t.provider {
                             ProviderKind::Codex => Rail::Codex,
@@ -1418,7 +1420,11 @@ impl App {
             Msg::ModelQuery(q) => self.model_query = q,
             Msg::SetRail(r) => self.rail = r,
             Msg::PickModel(id) => {
-                self.popup = None;
+                // In the composer's picker the reasoning bar sits under the list:
+                // stay open so it can be set for the new model too.
+                if !self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Tune) {
+                    self.popup = None;
+                }
                 if let (Some(tid), Some(m)) = (self.active_thread.clone(), catalog::find_model(&id)) {
                     if !self.provider_available(m.provider) {
                         return Task::none();
@@ -1443,6 +1449,7 @@ impl App {
                     && self.active_thread.is_some()
                     && self.popup.is_none()
                     && self.add.is_none()
+                    && self.new_pull.is_none()
                     && self.menu.is_none()
 ;
                 if open {
@@ -1487,6 +1494,7 @@ impl App {
                 self.add = Some(AddProject::new());
             }
             Msg::CloseAdd => self.add = None,
+            Msg::NewPull(m) => return self.new_pull_update(m),
             Msg::AddPick(src) => {
                 if let Some(a) = &mut self.add {
                     a.source = src;
@@ -2060,8 +2068,9 @@ impl App {
                     Msg::Pasted,
                 );
             }
-            Msg::Pasted(Ok(found)) if found.is_empty() => return iced::clipboard::read().map(Msg::PasteText),
-            Msg::Pasted(Ok(found)) => self.attachments.extend(found),
+            Msg::Pasted(Ok(polaris_core::attachment::Pasted::Nothing)) => return iced::clipboard::read().map(Msg::PasteText),
+            Msg::Pasted(Ok(polaris_core::attachment::Pasted::Text(s))) => return self.update(Msg::PasteText(Some(s))),
+            Msg::Pasted(Ok(polaris_core::attachment::Pasted::Files(found))) => self.attachments.extend(found),
             Msg::Pasted(Err(e)) => self.notice = Some(e),
             Msg::PasteText(text) => {
                 if let Some(s) = text.filter(|s| !s.is_empty()) {
