@@ -82,9 +82,12 @@ impl App {
                 (column![iced::widget::scrollable(list).height(Length::Shrink), add].spacing(4).into(), 320.0)
             }
             PopupKind::Access => (self.access_popup(t, thread), 340.0),
-            PopupKind::Model => (self.model_popup(t, thread), 430.0),
             PopupKind::Usage => (self.usage_popup(t, thread), 340.0),
-            PopupKind::Tune => (self.tune_popup(t, thread), 290.0),
+            // One click shows both: the model list, and the reasoning bar under it.
+            PopupKind::Tune => {
+                let rule = container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0));
+                (column![self.model_popup(t, thread, self.model_list_height()), rule, self.tune_popup(t, thread)].spacing(8).into(), 430.0)
+            }
         };
         if popup.kind == PopupKind::DraftProject {
             let r = self.pill_at.get(&popup.kind).copied().unwrap_or_default();
@@ -93,28 +96,31 @@ impl App {
             let menu = container(content).width(w).max_height((self.window.height - top - 12.0).clamp(80.0, 320.0)).padding(6).style(popup_surface(t));
             return stack![
                 mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Msg::ClosePopup),
-                container(menu).padding(Padding { top, left, ..Padding::ZERO })
+                container(solid(menu)).padding(Padding { top, left, ..Padding::ZERO })
             ].into();
         }
         let bg = popup_bg(t);
-        let boxed = crate::anim::reveal(container(content).width(w).padding(6).style(popup_surface(t)), bg, 14.0);
-        // Above the button that opened it: left edges line up, except the usage
+        let r = self.pill_at.get(&popup.kind).copied();
+        let below = r.is_some_and(|r| opens_below(r, self.window.height, popup_height(popup.kind)));
+        // Grows away from the button: up when above it, down when below.
+        let boxed = crate::anim::reveal(solid(container(content).width(w).padding(6).style(popup_surface(t))), bg, 14.0).rise(if below { -8.0 } else { 8.0 });
+        // Next to the button that opened it: left edges line up, except the usage
         // button on the right, whose pop-up lines up with its right edge.
-        let (left, bottom) = match self.pill_at.get(&popup.kind) {
-            Some(r) => {
-                let x = if popup.kind == PopupKind::Usage { r.x + r.width - w - 12.0 } else { r.x - 6.0 };
-                (x, (self.window.height - r.y + 8.0).max(0.0))
-            }
-            None => (300.0, 140.0),
+        let left = match r {
+            Some(r) if popup.kind == PopupKind::Usage => r.x + r.width - w - 12.0,
+            Some(r) => r.x - 6.0,
+            None => 300.0,
         };
         let left = left.clamp(8.0, (self.window.width - w - 20.0).max(8.0));
+        let place = container(boxed).width(Length::Fill).height(Length::Fill);
+        let place = match r {
+            Some(r) if below => place.padding(Padding { top: r.y + r.height + 8.0, left, right: 0.0, bottom: 0.0 }),
+            Some(r) => place.align_bottom(Length::Fill).padding(Padding { top: 0.0, left, right: 0.0, bottom: (self.window.height - r.y + 8.0).max(0.0) }),
+            None => place.align_bottom(Length::Fill).padding(Padding { top: 0.0, left, right: 0.0, bottom: 140.0 }),
+        };
         stack![
             mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Msg::ClosePopup).on_right_press(Msg::ClosePopup),
-            container(boxed)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_bottom(Length::Fill)
-                .padding(Padding { top: 0.0, left, right: 0.0, bottom })
+            place
         ]
         .into()
     }
@@ -141,7 +147,17 @@ impl App {
         col.into()
     }
 
-    fn model_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
+    /// The model list's height: 250 px, less when the window is short, so the
+    /// picker and the reasoning bar fit on the roomier side of the composer.
+    fn model_list_height(&self) -> f32 {
+        let room = match self.pill_at.get(&PopupKind::Tune) {
+            Some(r) => r.y.max(self.window.height - r.y - r.height),
+            None => self.window.height,
+        };
+        (room - (popup_height(PopupKind::Tune) - MODEL_LIST_H) - 16.0).clamp(110.0, MODEL_LIST_H)
+    }
+
+    fn model_popup<'a>(&'a self, t: Tokens, thread: &'a Thread, list_h: f32) -> El<'a> {
         let fav = &self.settings().favorites;
         let rail_btn = |ic: El<'a>, r: Rail| -> El<'a> {
             let on = self.rail == r;
@@ -256,7 +272,7 @@ impl App {
         if !any {
             list = list.push(container(text(if self.rail == Rail::Starred && q.is_empty() { "Star a model to pin it here." } else { "No models match." }).size(t.s(12.0)).color(t.muted_foreground)).padding(12));
         }
-        row![container(rail).padding([8, 2]), column![search, container(smooth(t, list, key_of(&self.rail), false)).height(250)].spacing(8).width(Length::Fill)].spacing(8).into()
+        row![container(rail).padding([8, 2]), column![search, container(smooth(t, list, key_of(&self.rail), false)).height(list_h)].spacing(8).width(Length::Fill)].spacing(8).into()
     }
 
     /// The usage of the open thread's agent and a refresh button.
@@ -266,6 +282,28 @@ impl App {
         let updated = if thread.provider == ProviderKind::Claude { self.updated_line() } else { String::new() };
         column![top, body, text(updated).size(t.s(11.0)).color(t.muted_foreground)].spacing(12).padding([8, 10]).into()
     }
+}
+
+/// The model list's full height in the composer's picker.
+const MODEL_LIST_H: f32 = 250.0;
+
+/// About how tall a pop-up is, to choose the side of its button it opens on.
+fn popup_height(kind: PopupKind) -> f32 {
+    match kind {
+        // Search, list, rule and the reasoning bar with its labels.
+        PopupKind::Tune => MODEL_LIST_H + 190.0,
+        PopupKind::Access => 260.0,
+        PopupKind::Usage => 300.0,
+        PopupKind::DraftProject => 0.0,
+    }
+}
+
+/// Pop-ups open above their button; below only when it does not fit above
+/// and there is more room below (a new thread's composer near the top).
+fn opens_below(button: iced::Rectangle, window_h: f32, height: f32) -> bool {
+    let above = button.y - 8.0;
+    let under = window_h - button.y - button.height - 8.0;
+    above < height && under > above
 }
 
 /// "5 min", "2 h 14 min", "3 d 4 h".
@@ -318,4 +356,20 @@ pub fn usage_bar<'a>(t: Tokens, w: &polaris_core::usage::Window) -> El<'a> {
     ]
     .spacing(5)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_opens_below_only_when_it_cannot_fit_above() {
+        let h = popup_height(PopupKind::Tune);
+        // A chat's composer at the bottom: above.
+        assert!(!opens_below(iced::Rectangle::new(iced::Point::new(60.0, 800.0), iced::Size::new(200.0, 34.0)), 900.0, h));
+        // A new thread's composer near the top of a short window: below.
+        assert!(opens_below(iced::Rectangle::new(iced::Point::new(60.0, 190.0), iced::Size::new(200.0, 34.0)), 660.0, h));
+        // Too little room either way: the roomier side.
+        assert!(!opens_below(iced::Rectangle::new(iced::Point::new(60.0, 300.0), iced::Size::new(200.0, 34.0)), 500.0, h));
+    }
 }

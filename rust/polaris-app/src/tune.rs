@@ -512,7 +512,8 @@ fn pill_background(t: Tokens, open: bool) -> Color {
 }
 
 impl App {
-    /// The composer's model pill: a bolt, the model and the tier. Opens [`PopupKind::Tune`].
+    /// The composer's model pill: a bolt, the model and the tier. Opens [`PopupKind::Tune`],
+    /// the model list with the reasoning bar under it.
     pub fn tune_pill<'a>(&'a self, t: Tokens, thread: &'a Thread, compact: bool) -> El<'a> {
         let ultra = matches!(thread.level(), "max" | "ultra");
         let open = self.popup.as_ref().is_some_and(|p| p.kind == PopupKind::Tune);
@@ -532,15 +533,8 @@ impl App {
         crate::anim::probe(b, move |r| Msg::PillAt(PopupKind::Tune, r))
     }
 
-    /// The model row and the sole reasoning control share a popover.
+    /// The reasoning control under the model list in the composer's picker.
     pub fn tune_popup<'a>(&'a self, t: Tokens, thread: &'a Thread) -> El<'a> {
-        let model = button(row![
-            text(catalog::model_name(thread.provider, thread.model.as_deref())).size(t.s(13.0)).width(Length::Fill),
-            icon("chevron-right", t.s(12.0), t.muted_foreground),
-        ].spacing(8).align_y(Alignment::Center))
-            .on_press(Msg::OpenPopup(PopupKind::Model)).width(Length::Fill).padding([8, 10])
-            .flat(Some(t.accent), t.row_hover, t.foreground, 8.0);
-
         let mut header = row![text("Reasoning effort").size(t.s(13.0)).width(Length::Fill)]
             .align_y(Alignment::Center);
         if let Some(tier) = thread.fast_tier() {
@@ -579,7 +573,7 @@ impl App {
         if let Some(level) = levels.iter().find(|l| l.id == thread.level()) && !level.hint.is_empty() {
             effort = effort.push(text(level.hint).size(t.s(11.0)).color(t.muted_foreground));
         }
-        column![model, effort.padding([4, 10])].spacing(7).into()
+        effort.padding([4, 10]).into()
     }
 
     pub fn tune_update(&mut self, msg: &Msg) -> bool {

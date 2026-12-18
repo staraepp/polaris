@@ -447,11 +447,16 @@ impl App {
                 .padding([5, 10])
                 .flat(Some(t.accent), t.border, t.foreground, 8.0)
         };
-        let actions = row![
+        let mut actions = row![
             action("folder-open", "Open folder", Msg::OpenFolder(p.id.clone())),
             action(if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy path" }, Msg::CopyPath(p.id.clone())),
         ]
         .spacing(6);
+        // Pull requests come from a folder on this computer.
+        if p.remote.is_none() && !p.computer {
+            actions = actions.push(action("git-pull-request", "Pull request", Msg::NewPull(crate::new_pull::NewPullMsg::Open(Some(p.id.clone())))));
+        }
+        let actions = actions.wrap().vertical_spacing(6);
 
         let mut top = column![head].spacing(10);
         if !chips.is_empty() {

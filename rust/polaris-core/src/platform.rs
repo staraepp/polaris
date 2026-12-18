@@ -76,27 +76,94 @@ fn start(program: &str, args: &[&OsStr]) {
     }
 }
 
-/// Opens a folder or file with whatever the system uses for it.
-pub fn open_path(path: &Path) {
-    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    start(program, &[path.as_os_str()]);
+/// The openers to try for a path, in order: program and the arguments before
+/// the path (`None` marks the D-Bus file-manager call, which takes a URI).
+///
+/// On Linux `gio open` comes first: `xdg-open` outside a known desktop (Hyprland,
+/// Sway, ...) cannot read a quoted `Exec=` line and then hands folders to a web
+/// browser. For a folder the file manager's D-Bus service is next, and
+/// `xdg-open` is last.
+pub fn openers(os: &str, is_dir: bool) -> Vec<(&'static str, Vec<&'static str>)> {
+    match os {
+        "windows" => vec![("explorer", vec![])],
+        "macos" => vec![("open", vec![])],
+        _ => {
+            let mut v = vec![("gio", vec!["open"])];
+            if is_dir {
+                v.push((
+                    "gdbus",
+                    vec![
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.freedesktop.FileManager1",
+                        "--object-path",
+                        "/org/freedesktop/FileManager1",
+                        "--method",
+                        "org.freedesktop.FileManager1.ShowFolders",
+                    ],
+                ));
+            }
+            v.push(("xdg-open", vec![]));
+            v
+        }
+    }
 }
 
-/// Like `open_path`, but says when nothing could open it. On Linux `xdg-open`
-/// is tried first, then `gio open`; an opener still running after two seconds
-/// has started a program and counts as success.
-pub async fn open_path_checked(path: PathBuf) -> Result<(), String> {
-    let tries: &[(&str, &[&str])] = if cfg!(windows) {
-        &[("explorer", &[])]
-    } else if cfg!(target_os = "macos") {
-        &[("open", &[])]
+/// The arguments after an opener's own: the path, or for the D-Bus call the
+/// folder's `file://` URI as a GVariant string list and an empty startup id.
+fn opener_args(program: &str, path: &Path) -> Vec<std::ffi::OsString> {
+    if program == "gdbus" {
+        // `file_uri` percent-encodes quotes and backslashes, so the literal is safe.
+        let uri = file_uri(path);
+        vec![format!("['{uri}']").into(), "".into()]
     } else {
-        &[("xdg-open", &[]), ("gio", &["open"])]
-    };
+        vec![path.as_os_str().to_owned()]
+    }
+}
+
+/// `file://` URI for an absolute path, with everything but unreserved
+/// characters and `/` percent-encoded.
+pub fn file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Opens a folder or file with whatever the system uses for it, without
+/// waiting: the first opener that exists is started.
+pub fn open_path(path: &Path) {
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let is_dir = path.is_dir();
+        for (program, pre) in openers(std::env::consts::OS, is_dir) {
+            let mut c = cmd(program);
+            c.args(pre).args(opener_args(program, &path));
+            c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            if let Ok(mut child) = c.spawn() {
+                match child.wait() {
+                    Ok(s) if s.success() || cfg!(windows) => return,
+                    _ => continue,
+                }
+            }
+        }
+    });
+}
+
+/// Like `open_path`, but says when nothing could open it. An opener still
+/// running after two seconds has started a program and counts as success.
+pub async fn open_path_checked(path: PathBuf) -> Result<(), String> {
+    let is_dir = path.is_dir();
     let mut last = String::from("no program to open folders was found");
-    for (program, pre) in tries {
+    for (program, pre) in openers(std::env::consts::OS, is_dir) {
         let mut c = acmd(program);
-        c.args(*pre).arg(&path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        c.args(&pre).args(opener_args(program, &path)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         let Ok(mut child) = c.spawn() else { continue };
         let mut err = child.stderr.take();
         match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
@@ -308,6 +375,26 @@ pub fn open_terminal(dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_folders_never_go_to_xdg_open_first() {
+        let dir = openers("linux", true);
+        let names: Vec<_> = dir.iter().map(|(p, _)| *p).collect();
+        assert_eq!(names, ["gio", "gdbus", "xdg-open"]);
+        assert!(dir[1].1.contains(&"org.freedesktop.FileManager1.ShowFolders"));
+        let file: Vec<_> = openers("linux", false).iter().map(|(p, _)| *p).collect();
+        assert_eq!(file, ["gio", "xdg-open"]);
+        assert_eq!(openers("macos", true)[0].0, "open");
+        assert_eq!(openers("windows", true)[0].0, "explorer");
+    }
+
+    #[test]
+    fn file_uris_are_percent_encoded() {
+        assert_eq!(file_uri(Path::new("/home/a b/it's#1")), "file:///home/a%20b/it%27s%231");
+        let args = opener_args("gdbus", Path::new("/tmp/x'y"));
+        assert_eq!(args[0], "['file:///tmp/x%27y']");
+        assert_eq!(opener_args("gio", Path::new("/tmp/x"))[0], "/tmp/x");
+    }
 
     #[test]
     fn every_system_has_a_dialog() {

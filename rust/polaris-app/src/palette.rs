@@ -122,7 +122,7 @@ impl App {
         let card = container(column![input, list].spacing(8)).padding(10).width(560).style(move |_| surface(t.card, t.input, 14.0));
         stack![
             mouse_area(container(space()).width(Length::Fill).height(Length::Fill)).on_press(Msg::Palette(PaletteMsg::Close)),
-            container(crate::anim::reveal(mouse_area(card).on_press(Msg::Nothing), t.card, 14.0).pop()).center_x(Length::Fill).padding(iced::Padding { top: 90.0, right: 0.0, bottom: 0.0, left: 0.0 })
+            container(crate::anim::reveal(crate::view::solid(card), t.card, 14.0).pop()).center_x(Length::Fill).padding(iced::Padding { top: 90.0, right: 0.0, bottom: 0.0, left: 0.0 })
         ]
         .into()
     }

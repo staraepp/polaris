@@ -29,6 +29,7 @@ mod fx;
 mod hubs;
 mod icons;
 mod looks;
+mod new_pull;
 mod popups;
 mod providers_view;
 mod pulls_view;
