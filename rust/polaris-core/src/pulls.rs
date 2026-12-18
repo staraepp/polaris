@@ -479,6 +479,11 @@ pub struct RepoCheck {
     /// The repository at the root of its fork network.
     pub network: String,
     pub fork_of: Option<String>,
+    /// Your sign-in may push to this repository.
+    pub push: bool,
+    /// You may push to the repository the branch goes to; when not, the
+    /// branch goes to your fork of it instead.
+    pub can_push_branch: bool,
 }
 
 /// Reads `gh api repos/{repo}`; refuses what cannot take a pull request.
@@ -497,7 +502,8 @@ pub fn parse_repo_info(json: &str) -> Result<RepoCheck, String> {
     }
     let network = Some(text(&v["source"]["full_name"])).filter(|s| !s.is_empty()).unwrap_or_else(|| repo.clone());
     let fork_of = Some(text(&v["parent"]["full_name"])).filter(|s| !s.is_empty());
-    Ok(RepoCheck { url: text(&v["html_url"]), repo, default_branch, branches: vec![], network, fork_of })
+    let push = v["permissions"]["push"].as_bool().unwrap_or(false);
+    Ok(RepoCheck { url: text(&v["html_url"]), repo, default_branch, branches: vec![], network, fork_of, push, can_push_branch: push })
 }
 
 /// Checks that `repo` can take a pull request from this branch: it exists and
@@ -525,6 +531,7 @@ pub async fn check_repo(dir: PathBuf, repo: String, push_repo: Option<String>, f
                 check.repo
             ));
         }
+        check.can_push_branch = pushed.push;
     }
     if let Some(sha) = fork_point
         && api(format!("repos/{}/commits/{sha}", check.repo)).await.is_err()
@@ -541,6 +548,44 @@ pub async fn check_repo(dir: PathBuf, repo: String, push_repo: Option<String>, f
     check.branches.retain(|b| b != &check.default_branch);
     check.branches.insert(0, check.default_branch.clone());
     Ok(check)
+}
+
+/// The remote of this folder that points at `repo` on GitHub, if any.
+pub fn remote_for(dir: &Path, repo: &str) -> Option<String> {
+    let remotes = git_sync(dir, &["remote"])?;
+    remotes.lines().find(|r| git_sync(dir, &["remote", "get-url", r]).as_deref().and_then(github_repo).is_some_and(|g| g.eq_ignore_ascii_case(repo))).map(str::to_owned)
+}
+
+/// A name for a new remote: `fork`, else the GitHub login, else `fork-2`, ...
+fn free_remote_name(taken: &[&str], login: &str) -> String {
+    let mut names = vec!["fork".to_owned(), login.to_owned()];
+    names.extend((2..).take(50).map(|n| format!("fork-{n}")));
+    names.into_iter().find(|n| !taken.contains(&n.as_str())).unwrap_or_else(|| "fork-polaris".into())
+}
+
+/// Your fork of `upstream` on GitHub, made with `gh repo fork` when you have none. `owner/name`.
+async fn ensure_fork(dir: &Path, upstream: &str) -> Result<(String, String)> {
+    let me: Value = serde_json::from_str(&gh(dir, &["api", "user"], None).await?)?;
+    let login = text(&me["login"]);
+    if login.is_empty() {
+        bail!("GitHub did not say who you are.");
+    }
+    // Makes the fork, or says it already exists; never clones or touches remotes.
+    gh(dir, &["repo", "fork", upstream, "--clone=false", "--remote=false"], None).await.context("gh could not fork the repository")?;
+    let name = upstream.split_once('/').map_or(upstream, |(_, n)| n);
+    let network = |v: &Value| Some(text(&v["source"]["full_name"])).filter(|s| !s.is_empty());
+    let up: Value = serde_json::from_str(&gh(dir, &["api", &format!("repos/{upstream}")], None).await?)?;
+    let root = network(&up).unwrap_or_else(|| upstream.to_owned());
+    // The fork has the same name unless you already had a repository by it.
+    if let Ok(json) = gh(dir, &["api", &format!("repos/{login}/{name}")], None).await
+        && let Ok(v) = serde_json::from_str::<Value>(&json)
+        && network(&v).is_some_and(|n| n.eq_ignore_ascii_case(&root))
+    {
+        return Ok((text(&v["full_name"]), login));
+    }
+    let forks = gh(dir, &["api", "--paginate", &format!("repos/{upstream}/forks?per_page=100"), "--jq", &format!(".[] | select(.owner.login == \"{login}\") | .full_name")], None).await?;
+    let fork = forks.lines().next().map(str::trim).filter(|f| !f.is_empty()).context("GitHub made the fork but Polaris could not find it; try again in a moment.")?;
+    Ok((fork.to_owned(), login))
 }
 
 /// What "Create pull request" does, chosen in the dialog.
@@ -560,6 +605,9 @@ pub struct Plan {
     pub identity: Option<(String, String)>,
     /// Also keep them for every repository (`git config --global`).
     pub save_identity: bool,
+    /// You cannot push to the branch's repository: push to your fork of it
+    /// (made when you have none) and open the pull request from there.
+    pub via_fork: bool,
 }
 
 /// Why a name and email cannot sign a commit, if they cannot.
@@ -678,10 +726,40 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         args.extend(["commit", "-m", plan.title.trim()]);
         git_run(&dir, &args, 60).await.map_err(moved)?;
     }
-    git_run(&dir, &["push", "-u", &outline.remote, &format!("HEAD:refs/heads/{branch}")], 180).await.map_err(moved)?;
-    // From a fork the head is named with its owner (`owner:branch`).
-    let head = match outline.push_repo.as_deref().and_then(|p| p.split_once('/')) {
-        Some((owner, _)) if !outline.push_repo.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&plan.repo)) => format!("{owner}:{branch}"),
+    let refspec = format!("HEAD:refs/heads/{branch}");
+    // The repository the branch ends up in, for naming the head.
+    let pushed_to = if plan.via_fork {
+        let upstream = outline.push_repo.clone().unwrap_or_default();
+        let (fork, login) = ensure_fork(&dir, &upstream).await.map_err(moved)?;
+        let remote = match remote_for(&dir, &fork) {
+            Some(r) => r,
+            None => {
+                let remotes = git_sync(&dir, &["remote"]).unwrap_or_default();
+                let name = free_remote_name(&remotes.lines().collect::<Vec<_>>(), &login);
+                git_run(&dir, &["remote", "add", &name, &format!("https://github.com/{fork}.git")], 10).await.map_err(moved)?;
+                name
+            }
+        };
+        // A new fork takes GitHub a moment to be ready for pushes.
+        let mut tries = 0;
+        loop {
+            match git_run(&dir, &["push", "-u", &remote, &refspec], 180).await {
+                Ok(_) => break,
+                Err(e) if tries < 5 && { let m = e.to_string(); m.contains("not found") || m.contains("404") || m.contains("403") } => {
+                    tries += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                }
+                Err(e) => return Err(moved(e)),
+            }
+        }
+        Some(fork)
+    } else {
+        git_run(&dir, &["push", "-u", &outline.remote, &refspec], 180).await.map_err(moved)?;
+        outline.push_repo.clone()
+    };
+    // From another repository (a fork) the head is named with its owner (`owner:branch`).
+    let head = match pushed_to.as_deref().and_then(|p| p.split_once('/')) {
+        Some((owner, _)) if !pushed_to.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&plan.repo)) => format!("{owner}:{branch}"),
         _ => branch.clone(),
     };
     let mut args = vec!["pr", "create", "--repo", plan.repo.as_str(), "--base", plan.base.as_str(), "--head", head.as_str(), "--title", plan.title.trim(), "--body-file", "-"];
@@ -845,6 +923,17 @@ mod tests {
     }
 
     #[test]
+    fn pushing_rights_are_read_and_forks_get_a_free_remote_name() {
+        let r = parse_repo_info(r#"{"full_name":"up/r","default_branch":"main","size":1,"permissions":{"pull":true,"push":false}}"#).unwrap();
+        assert!(!r.push && !r.can_push_branch);
+        let r = parse_repo_info(r#"{"full_name":"up/r","default_branch":"main","size":1,"permissions":{"push":true}}"#).unwrap();
+        assert!(r.push && r.can_push_branch);
+        assert_eq!(free_remote_name(&["origin"], "me"), "fork");
+        assert_eq!(free_remote_name(&["origin", "fork"], "me"), "me");
+        assert_eq!(free_remote_name(&["origin", "fork", "me"], "me"), "fork-2");
+    }
+
+    #[test]
     fn numstat_lines_become_file_changes() {
         let f = numstat("3\t1\tsrc/a.rs\n-\t-\tlogo.png\n");
         assert_eq!((f[0].path.as_str(), f[0].added, f[0].removed), ("src/a.rs", 3, 1));
@@ -880,6 +969,10 @@ mod tests {
         assert_eq!(o.bases, ["main"]);
         assert_eq!((o.origin_repo.as_deref(), o.push_repo.as_deref()), (None, None), "a local origin is not GitHub");
         assert_eq!(o.fork_point.as_deref().map(str::len), Some(40));
+        git(&work, &["remote", "add", "mine", "git@github.com:me/work.git"]);
+        assert_eq!(remote_for(&work, "Me/Work").as_deref(), Some("mine"));
+        assert_eq!(remote_for(&work, "other/work"), None);
+        git(&work, &["remote", "remove", "mine"]);
         assert_eq!(o.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["Add two"]);
         assert_eq!((o.files.len(), o.files[0].added), (1, 1));
         assert_eq!(o.uncommitted.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b.txt"]);

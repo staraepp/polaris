@@ -751,17 +751,21 @@ impl App {
         }
         let go_label = if np.busy { "Pushing and creating…" } else { "Create pull request" };
         let can = !np.busy && o.gh && np.writing.is_none() && matches!(np.repo_state, RepoState::Ok(_)) && np.repo_edit.is_none();
+        // The note gets a line of its own, so a long branch name never squeezes the buttons.
+        col = col.push(label(&format!(
+            "Pushes {} to {} first.",
+            if needs_branch { np.branch.as_str() } else { o.branch.as_str() },
+            if plan_of(np, o).via_fork { "your fork" } else { o.remote.as_str() }
+        )));
         col = col.push(
             row![
-                label(&format!("Pushes {} to {} first.", if needs_branch { np.branch.as_str() } else { o.branch.as_str() }, o.remote)),
                 space::horizontal(),
-                button(text("Cancel").size(t.s(13.0))).on_press_maybe((!np.busy).then_some(wrap(NewPullMsg::Close))).padding([8, 16]).flat(None, t.accent, t.foreground, 10.0),
+                button(text("Cancel").size(t.s(13.0)).wrapping(crate::uifont::Wrapping::None)).on_press_maybe((!np.busy).then_some(wrap(NewPullMsg::Close))).padding([8, 16]).flat(None, t.accent, t.foreground, 10.0),
                 primary_button(t, go_label, can.then_some(wrap(NewPullMsg::Create))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         );
-        // Only as tall as the form; scrolls when the window is shorter.
         // Only as tall as the form; scrolls when the window is shorter.
         iced::widget::scrollable(col.padding(iced::Padding { top: 0.0, right: 12.0, bottom: 6.0, left: 0.0 }))
             .height(Length::Shrink)
@@ -832,6 +836,15 @@ impl App {
                     line[..1].make_ascii_uppercase();
                     col = col.push(text(line).size(t.s(11.0)).color(t.muted_foreground));
                 }
+                if !c.can_push_branch {
+                    let push = o.push_repo.as_deref().unwrap_or(&c.repo);
+                    col = col.push(banner(
+                        t,
+                        "git-fork",
+                        format!("Your GitHub account can't push to {push}, so your branch goes to your own fork of it (Polaris makes one with gh if you have none) and the pull request opens from there."),
+                        t.primary_text,
+                    ));
+                }
             }
             _ => {}
         }
@@ -851,6 +864,7 @@ fn plan_of(np: &NewPull, o: &Outline) -> Plan {
         commit: np.commit && !o.uncommitted.is_empty(),
         identity: o.needs_identity.then(|| (np.ident_name.trim().to_owned(), np.ident_email.trim().to_owned())),
         save_identity: o.needs_identity && np.save_identity,
+        via_fork: matches!(&np.repo_state, RepoState::Ok(c) if !c.can_push_branch),
     }
 }
 
@@ -890,7 +904,7 @@ fn banner<'a>(t: Tokens, ic: &'static str, msg: String, ink: Color) -> El<'a> {
 }
 
 fn primary_button<'a>(t: Tokens, label: &str, msg: Option<Msg>) -> El<'a> {
-    button(text(label.to_owned()).size(t.s(13.0)).color(t.primary_foreground))
+    button(text(label.to_owned()).size(t.s(13.0)).color(t.primary_foreground).wrapping(crate::uifont::Wrapping::None))
         .on_press_maybe(msg)
         .padding([8, 18])
         .style(move |_, status| iced::widget::button::Style {
