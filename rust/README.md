@@ -183,7 +183,7 @@ One click on the composer's model button opens the model list with the **Reasoni
 
 ## Also in
 
-"Choose folder…" uses the xdg portal when the desktop has one, else `kdialog` or `zenity` (typing a path still works), ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude models from `catalog::MODELS`, Codex models from the app-server's `model/list`, plus Antigravity and OpenCode's discovered models and any ACP agents).
+"Choose folder…" uses the Linux FileChooser portal when it supports folder selection (version 3 or newer). Polaris falls back to `kdialog` or `zenity` if the portal cannot open the dialog. You can also type a path. ✕ deletes a thread, the context menu stays inside the window, and a per-thread model picker (Claude models from `catalog::MODELS`, Codex models from the app-server's `model/list`, plus Antigravity and OpenCode's discovered models and any ACP agents).
 
 ## Work steps and typing
 

@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use zbus::blocking::{Connection, Proxy};
@@ -21,16 +20,12 @@ const DEST: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.portal.Request";
-const BUS: &str = "org.freedesktop.DBus";
 
-/// whether the session bus has a file portal. asked once, then remembered.
+/// Whether the file chooser is exposed by the current portal backend.
 pub fn available() -> bool {
-    static HAVE: OnceLock<bool> = OnceLock::new();
-    *HAVE.get_or_init(|| {
-        let Ok(conn) = Connection::session() else { return false };
-        let Ok(proxy) = Proxy::new(&conn, BUS, "/org/freedesktop/DBus", BUS) else { return false };
-        proxy.call::<_, _, bool>("NameHasOwner", &(DEST,)).unwrap_or(false)
-    })
+    let Ok(conn) = Connection::session() else { return false };
+    let Ok(chooser) = Proxy::new(&conn, DEST, PATH, CHOOSER) else { return false };
+    chooser.get_property::<u32>("version").is_ok()
 }
 
 pub enum Outcome {
@@ -54,12 +49,13 @@ fn handle_token() -> String {
     format!("polaris_portal_{}_{}_{}", std::process::id(), now, N.fetch_add(1, Ordering::Relaxed))
 }
 
-fn options<'a>(kind: Pick, title: &'a str, extensions: &[&str], token: &'a str) -> HashMap<&'a str, Value<'a>> {
+fn options<'a>(kind: Pick, extensions: &[&str], token: &'a str) -> HashMap<&'a str, Value<'a>> {
     let mut o: HashMap<&str, Value<'_>> = HashMap::new();
     o.insert("handle_token", Value::new(token));
-    o.insert("title", Value::new(title));
     o.insert("modal", Value::new(true));
-    if kind != Pick::Folder {
+    if kind == Pick::Folder {
+        o.insert("directory", Value::new(true));
+    } else {
         if kind == Pick::Files {
             o.insert("multiple", Value::new(true));
         }
@@ -78,23 +74,27 @@ pub fn pick(kind: Pick, title: &str, extensions: &[&str]) -> Outcome {
     let tag: String = sender.as_str().trim_start_matches(':').chars().map(|c| if c == '.' { '_' } else { c }).collect();
     let token = handle_token();
     let handle_path = format!("/org/freedesktop/portal/desktop/request/{tag}/{token}");
-    let opts = options(kind, title, extensions, &token);
-    let method = match kind {
-        Pick::Folder => "OpenDirectory",
-        _ => "OpenFile",
-    };
-    // subscribe before calling, or a fast answer could be missed.
-    let Ok(request) = Proxy::new(&conn, DEST, handle_path.as_str(), REQUEST) else { return Outcome::Unavailable };
-    let Ok(mut signals) = request.receive_signal("Response") else { return Outcome::Unavailable };
+    let opts = options(kind, extensions, &token);
     let Ok(chooser) = Proxy::new(&conn, DEST, PATH, CHOOSER) else { return Outcome::Unavailable };
-    let handle: OwnedObjectPath = match chooser.call(method, &("", &opts)) {
-        Ok(h) => h,
+    // Older portals ignore the directory option and would show a file picker.
+    if kind == Pick::Folder && !chooser.get_property::<u32>("version").is_ok_and(|version| version >= 3) {
+        return Outcome::Unavailable;
+    }
+    // Subscribe before calling, or a fast answer could be missed.
+    let Ok(request) = Proxy::new(&conn, DEST, handle_path.as_str(), REQUEST) else { return Outcome::Unavailable };
+    let alternate_request;
+    let Ok(mut signals) = request.receive_signal("Response") else { return Outcome::Unavailable };
+    let handle: OwnedObjectPath = match chooser.call("OpenFile", &open_file_args(title, opts)) {
+        Ok(handle) => handle,
         Err(_) => return Outcome::Unavailable,
     };
-    for msg in &mut signals {
-        if msg.header().path().is_some_and(|p| p.as_str() != handle.as_str() && p.as_str() != handle_path) {
-            continue;
-        }
+    if handle.as_str() != handle_path {
+        let Ok(proxy) = Proxy::new(&conn, DEST, handle.clone(), REQUEST) else { return Outcome::Unavailable };
+        alternate_request = proxy;
+        let Ok(alternate_signals) = alternate_request.receive_signal("Response") else { return Outcome::Unavailable };
+        signals = alternate_signals;
+    }
+    if let Some(msg) = signals.next() {
         let Ok((response, results)) = msg.body().deserialize::<(u32, HashMap<String, OwnedValue>)>() else { return Outcome::Unavailable };
         return match paths_from_response(response, &results) {
             Some(paths) => Outcome::Picked(paths),
@@ -102,6 +102,13 @@ pub fn pick(kind: Pick, title: &str, extensions: &[&str]) -> Outcome {
         };
     }
     Outcome::Unavailable
+}
+
+fn open_file_args<'a>(
+    title: &'a str,
+    options: HashMap<&'a str, Value<'a>>,
+) -> (&'static str, &'a str, HashMap<&'a str, Value<'a>>) {
+    ("", title, options)
 }
 
 fn paths_from_response(response: u32, results: &HashMap<String, OwnedValue>) -> Option<Vec<PathBuf>> {
@@ -199,15 +206,22 @@ mod tests {
     }
 
     #[test]
-    fn options_carry_title_and_filters() {
-        let opts = options(Pick::Files, "Attach files", &["ttf", "otf"], "tok");
-        let encoded = to_bytes(Context::new_dbus(LE, 0), &opts).unwrap();
-        let back: HashMap<String, OwnedValue> = encoded.deserialize().unwrap().0;
-        assert_eq!(<&str>::try_from(&back["title"]).unwrap(), "Attach files");
+    fn open_file_sends_title_and_options_in_separate_arguments() {
+        use zbus::zvariant::DynamicType;
+        type FileChooserArgs<'a> = (&'a str, &'a str, HashMap<String, OwnedValue>);
+
+        let opts = options(Pick::Files, &["ttf", "otf"], "tok");
+        let body = open_file_args("Attach files", opts);
+        assert_eq!(body.signature().to_string(), "(ssa{sv})");
+        let encoded = to_bytes(Context::new_dbus(LE, 0), &body).unwrap();
+        let ((parent, title, back), _): (FileChooserArgs, _) = encoded.deserialize().unwrap();
+        assert_eq!((parent, title), ("", "Attach files"));
         assert!(bool::try_from(&back["multiple"]).unwrap());
+        assert!(!back.contains_key("directory"));
         assert!(back.contains_key("filters"));
 
-        let folder = options(Pick::Folder, "Choose a folder", &[], "tok");
+        let folder = options(Pick::Folder, &[], "tok");
+        assert!(bool::try_from(&folder["directory"]).unwrap());
         assert!(!folder.contains_key("filters"));
         assert!(!folder.contains_key("multiple"));
         assert_eq!(filters(&[]), vec![]);

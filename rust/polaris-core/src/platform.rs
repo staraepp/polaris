@@ -265,7 +265,7 @@ pub fn dialogs(os: &str, pick: Pick, title: &str, extensions: &[&str]) -> Vec<(&
 /// On Linux the xdg portal goes first when the desktop has one.
 pub async fn pick(kind: Pick, title: &str, extensions: &[&str]) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
-    if crate::portal::available() {
+    {
         let title = title.to_owned();
         let extensions: Vec<String> = extensions.iter().map(|e| e.to_string()).collect();
         let shown = tokio::task::spawn_blocking(move || {
