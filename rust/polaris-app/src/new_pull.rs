@@ -441,8 +441,13 @@ impl App {
                     Ok(url) => np.done = Some(url),
                     Err(e) => np.error = Some(e),
                 }
-                // The branch, commits and changes moved: the panel reads them again.
-                let id = np.project_id.clone();
+                // The branch, commits and changes moved: the panel reads them again,
+                // and after a failure the form does too, so a second try starts from what is there now.
+                let (id, failed) = (np.project_id.clone(), np.done.is_none());
+                if failed && matches!(np.outline, Some(Ok(_))) {
+                    let base = Some(np.base.clone());
+                    return Task::batch([self.panel_update(crate::panel::PanelMsg::Refresh(id.clone())), self.load_outline(id, base)]);
+                }
                 return self.panel_update(crate::panel::PanelMsg::Refresh(id));
             }
             NewPullMsg::OpenLink => {

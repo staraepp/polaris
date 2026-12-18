@@ -563,29 +563,27 @@ fn free_remote_name(taken: &[&str], login: &str) -> String {
     names.into_iter().find(|n| !taken.contains(&n.as_str())).unwrap_or_else(|| "fork-polaris".into())
 }
 
-/// Your fork of `upstream` on GitHub, made with `gh repo fork` when you have none. `owner/name`.
+/// Your fork of `upstream` on GitHub, made when you have none: GitHub's fork
+/// call answers with the fork you already have, or makes one. `(owner/name, login)`.
 async fn ensure_fork(dir: &Path, upstream: &str) -> Result<(String, String)> {
-    let me: Value = serde_json::from_str(&gh(dir, &["api", "user"], None).await?)?;
-    let login = text(&me["login"]);
-    if login.is_empty() {
-        bail!("GitHub did not say who you are.");
+    let json = gh(dir, &["api", "-X", "POST", &format!("repos/{upstream}/forks")], None).await.context("GitHub could not make a fork")?;
+    parse_fork(&json, upstream).map_err(anyhow::Error::msg)
+}
+
+/// The fork GitHub answered with, after checking it is one of `upstream`.
+pub fn parse_fork(json: &str, upstream: &str) -> Result<(String, String), String> {
+    let v: Value = serde_json::from_str(json).map_err(|_| "GitHub sent an answer about the fork that could not be read.".to_owned())?;
+    let fork = text(&v["full_name"]);
+    let login = text(&v["owner"]["login"]);
+    let parent = text(&v["parent"]["full_name"]);
+    let source = text(&v["source"]["full_name"]);
+    if fork.is_empty() || login.is_empty() {
+        return Err("GitHub did not say where the fork is.".into());
     }
-    // Makes the fork, or says it already exists; never clones or touches remotes.
-    gh(dir, &["repo", "fork", upstream, "--clone=false", "--remote=false"], None).await.context("gh could not fork the repository")?;
-    let name = upstream.split_once('/').map_or(upstream, |(_, n)| n);
-    let network = |v: &Value| Some(text(&v["source"]["full_name"])).filter(|s| !s.is_empty());
-    let up: Value = serde_json::from_str(&gh(dir, &["api", &format!("repos/{upstream}")], None).await?)?;
-    let root = network(&up).unwrap_or_else(|| upstream.to_owned());
-    // The fork has the same name unless you already had a repository by it.
-    if let Ok(json) = gh(dir, &["api", &format!("repos/{login}/{name}")], None).await
-        && let Ok(v) = serde_json::from_str::<Value>(&json)
-        && network(&v).is_some_and(|n| n.eq_ignore_ascii_case(&root))
-    {
-        return Ok((text(&v["full_name"]), login));
+    if ![parent.as_str(), source.as_str()].iter().any(|p| p.eq_ignore_ascii_case(upstream)) && !fork.eq_ignore_ascii_case(upstream) {
+        return Err(format!("GitHub answered with {fork}, which is not a fork of {upstream}."));
     }
-    let forks = gh(dir, &["api", "--paginate", &format!("repos/{upstream}/forks?per_page=100"), "--jq", &format!(".[] | select(.owner.login == \"{login}\") | .full_name")], None).await?;
-    let fork = forks.lines().next().map(str::trim).filter(|f| !f.is_empty()).context("GitHub made the fork but Polaris could not find it; try again in a moment.")?;
-    Ok((fork.to_owned(), login))
+    Ok((fork, login))
 }
 
 /// What "Create pull request" does, chosen in the dialog.
@@ -683,9 +681,11 @@ async fn git_run(dir: &Path, args: &[&str], secs: u64) -> Result<String> {
         .output();
     let out = tokio::time::timeout(std::time::Duration::from_secs(secs), out).await.context("git took too long")??;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("hint:")).unwrap_or("git failed").trim().to_owned();
-        bail!("git {}: {line}", args.first().copied().unwrap_or_default());
+        // Git says some things ("nothing to commit") on stdout.
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let line = text.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("hint:")).unwrap_or("git failed").trim().to_owned();
+        let step = args.iter().find(|a| !a.starts_with('-') && !a.contains('=')).copied().unwrap_or_default();
+        bail!("git {step}: {line}");
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -720,7 +720,9 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         branch = b.clone();
     }
     let moved = |e: anyhow::Error| if plan.new_branch.is_some() { anyhow::anyhow!("{e:#} (You are now on branch {branch}; your changes are kept. Try again.)") } else { e };
-    if commit {
+    // Only what is still uncommitted now: a second try after a failed push must not fail here.
+    let pending = git_run(&dir, &["status", "--porcelain"], 30).await.map(|s| !s.trim().is_empty()).unwrap_or(true);
+    if commit && pending {
         git_run(&dir, &["add", "-A"], 60).await.map_err(moved)?;
         let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
         args.extend(["commit", "-m", plan.title.trim()]);
@@ -931,6 +933,16 @@ mod tests {
         assert_eq!(free_remote_name(&["origin"], "me"), "fork");
         assert_eq!(free_remote_name(&["origin", "fork"], "me"), "me");
         assert_eq!(free_remote_name(&["origin", "fork", "me"], "me"), "fork-2");
+    }
+
+    #[test]
+    fn forks_are_read_from_githubs_answer() {
+        let ok = r#"{"full_name":"me/polaris","owner":{"login":"me"},"parent":{"full_name":"up/polaris"},"source":{"full_name":"up/polaris"}}"#;
+        assert_eq!(parse_fork(ok, "up/polaris").unwrap(), ("me/polaris".to_owned(), "me".to_owned()));
+        let deep = r#"{"full_name":"me/p","owner":{"login":"me"},"parent":{"full_name":"mid/p"},"source":{"full_name":"up/p"}}"#;
+        assert!(parse_fork(deep, "up/p").is_ok() && parse_fork(deep, "mid/p").is_ok());
+        assert!(parse_fork(r#"{"full_name":"me/x","owner":{"login":"me"}}"#, "up/p").unwrap_err().contains("not a fork"));
+        assert!(parse_fork("{}", "up/p").is_err());
     }
 
     #[test]
