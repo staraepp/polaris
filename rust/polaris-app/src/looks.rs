@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const DIM: std::ops::RangeInclusive<u32> = 30..=90;
 const BLUR_MAX: u32 = 24;
+pub(crate) const MATUGEN_THEME_ID: &str = "matugen-live";
 const IMAGE_MAX_BYTES: u64 = 25 * 1024 * 1024;
 /// The editable colors, in the order shown.
 const ROLES: [(&str, &str); 10] = [
@@ -58,6 +59,7 @@ pub struct Looks {
     /// Half-typed color fields.
     pub typed: HashMap<&'static str, String>,
     pub note: Option<String>,
+    pub matugen: Option<CustomTheme>,
 }
 
 fn background_path(name: &str) -> PathBuf {
@@ -90,9 +92,22 @@ impl App {
         self.store.state.themes.iter().find(|t| &t.id == id)
     }
 
+    pub(crate) fn refresh_matugen(&mut self) {
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| polaris_core::platform::home().join(".cache"));
+        polaris_core::themes::refresh_file(&mut self.looks.matugen, &cache.join("matugen/polaris-theme.json"));
+    }
+
     /// The tokens a theme id would give.
     pub fn theme_tokens(&self, id: &str, dark: bool) -> Tokens {
-        match self.store.state.themes.iter().find(|t| t.id == id) {
+        let custom = if id == MATUGEN_THEME_ID {
+            self.looks.matugen.as_ref()
+        } else {
+            self.store.state.themes.iter().find(|t| t.id == id)
+        };
+        match custom {
             Some(theme) => Tokens::custom(theme, dark),
             None => Tokens::themed(id, dark),
         }
@@ -113,7 +128,7 @@ impl App {
     }
 
     fn free_id(&self, wanted: &str) -> String {
-        let taken = |id: &str| id == "polaris" || crate::palettes::THEMES.iter().any(|t| t.0 == id) || self.store.state.themes.iter().any(|t| t.id == id);
+        let taken = |id: &str| matches!(id, "polaris" | MATUGEN_THEME_ID) || crate::palettes::THEMES.iter().any(|t| t.0 == id) || self.store.state.themes.iter().any(|t| t.id == id);
         std::iter::once(wanted.to_owned()).chain((2..).map(|n| format!("{wanted}-{n}"))).find(|id| !taken(id)).unwrap_or_default()
     }
 

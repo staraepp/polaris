@@ -162,6 +162,9 @@ impl App {
     fn themes(&self, t: Tokens) -> El<'_> {
         let chosen = self.settings().theme.clone();
         let mut ids = vec![("polaris", "Polaris")];
+        if self.looks.matugen.is_some() || chosen == crate::looks::MATUGEN_THEME_ID {
+            ids.push((crate::looks::MATUGEN_THEME_ID, "Matugen (live)"));
+        }
         ids.extend(crate::palettes::THEMES.iter().map(|p| (p.0, p.1)));
         ids.extend(self.store.state.themes.iter().map(|x| (x.id.as_str(), x.label.as_str())));
         let orb = |look: Tokens| -> El<'_> {

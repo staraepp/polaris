@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "id": "matugen",
+  "name": "Matugen",
+  "appearance": "light",
+  "colors": {
+    "canvas": "{{colors.surface.light.hex}}",
+    "surface": "{{colors.surface_container_low.light.hex}}",
+    "surfaceRaised": "{{colors.surface_container.light.hex}}",
+    "text": "{{colors.on_surface.light.hex}}",
+    "mutedForeground": "{{colors.on_surface_variant.light.hex}}",
+    "border": "{{colors.outline_variant.light.hex}}",
+    "input": "{{colors.outline.light.hex}}",
+    "accent": "{{colors.primary.light.hex}}",
+    "messageAction": "{{colors.primary.light.hex}}",
+    "messageActionHover": "{{colors.primary.light.hex}}",
+    "messageActionForeground": "{{colors.on_primary.light.hex}}",
+    "sidebar": "{{colors.surface_dim.light.hex}}",
+    "sidebarRowHover": "{{colors.surface_container.light.hex}}",
+    "sidebarRowActive": "{{colors.surface_container_highest.light.hex}}",
+    "error": "{{colors.error.light.hex}}",
+    "errorSurface": "{{colors.error_container.light.hex}}",
+    "warning": "{{colors.tertiary.light.hex}}"
+  },
+  "variants": {
+    "dark": {
+      "canvas": "{{colors.surface.dark.hex}}",
+      "surface": "{{colors.surface_container_low.dark.hex}}",
+      "surfaceRaised": "{{colors.surface_container.dark.hex}}",
+      "text": "{{colors.on_surface.dark.hex}}",
+      "mutedForeground": "{{colors.on_surface_variant.dark.hex}}",
+      "border": "{{colors.outline_variant.dark.hex}}",
+      "input": "{{colors.outline.dark.hex}}",
+      "accent": "{{colors.primary.dark.hex}}",
+      "messageAction": "{{colors.primary.dark.hex}}",
+      "messageActionHover": "{{colors.primary.dark.hex}}",
+      "messageActionForeground": "{{colors.on_primary.dark.hex}}",
+      "sidebar": "{{colors.surface_container_low.dark.hex}}",
+      "sidebarRowHover": "{{colors.surface_container.dark.hex}}",
+      "sidebarRowActive": "{{colors.surface_container_highest.dark.hex}}",
+      "error": "{{colors.error.dark.hex}}",
+      "errorSurface": "{{colors.error_container.dark.hex}}",
+      "warning": "{{colors.tertiary.dark.hex}}"
+    }
+  }
+}
