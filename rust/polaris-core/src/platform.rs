@@ -32,6 +32,19 @@ pub fn home() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// The Forgejo CLI's (`fj`) sign-ins, where its `directories` crate puts them: the data folder
+/// for `forgejo-cli` (`$XDG_DATA_HOME`, else `~/.local/share`, on Linux).
+pub fn fj_keys_path() -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/forgejo-cli.forgejo-cli")
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData/Roaming")).join("forgejo-cli").join("forgejo-cli").join("data")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share")).join("forgejo-cli")
+    };
+    base.join("keys.json")
+}
+
 /// The file that starts this app: the AppImage itself when running from one,
 /// since the program inside it only exists while it runs.
 pub fn this_program() -> Option<PathBuf> {

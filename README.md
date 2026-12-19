@@ -11,7 +11,7 @@ Polaris is an open-source hard fork of [T3 Code](https://github.com/pingdotgg/t3
 >
 > - **Agents:** Claude Code, Codex, Antigravity, OpenCode and configurable ACP agents. No approving single tool calls: you pick an access level per thread.
 > - **Workspace:** plain-text documents only. No Excalidraw whiteboards, rich-text docs or skill editing.
-> - **Coding tools:** system terminal, Git worktrees and manual checkpoint restore. Pull requests are GitHub only.
+> - **Coding tools:** system terminal, Git worktrees and manual checkpoint restore. Pull requests work on GitHub and on Forgejo servers ([setup](docs/forgejo.md)); Forgejo support is new and lightly tested.
 > - **Remote:** SSH projects only, with no git panel or attachments. No device pairing, network access, T3 Connect or mobile app.
 > - **Look and extras:** no voice input, video backgrounds, keyword flames, gooey effects or dashboard customizing. Calm mode stops the decorative motion, but not the Electron app's warm palette and shorter wording. SnapShots carry no app text.
 >
@@ -26,7 +26,7 @@ Captured from the native Rust app with synthetic demo data. Above is the **home 
 | [![Polaris chat thread with the project panel open](docs/screenshots/chat.webp)](docs/screenshots/chat.webp) | [![Polaris usage limits](docs/screenshots/limits.webp)](docs/screenshots/limits.webp) |
 | **Threads and project panel.** Chat with changed-file cards and composer model, effort and access pickers, plus a project panel with agents, file tree, branch, context and live activity. | **Usage limits.** Claude, Codex, Antigravity and OpenCode Go windows with remaining percentages and reset times. |
 | [![Polaris cost and tokens usage page](docs/screenshots/cost.webp)](docs/screenshots/cost.webp) | [![Polaris pull requests with inline diff](docs/screenshots/pull-requests.webp)](docs/screenshots/pull-requests.webp) |
-| **Cost and tokens.** Totals, a daily chart and a per-model breakdown across providers, from the last 24 hours to a year. | **Pull requests.** Lists GitHub pull requests through your `gh` sign-in, with summary, comments, reviews, changed files and inline diff; review, comment, check out or merge from here. |
+| **Cost and tokens.** Totals, a daily chart and a per-model breakdown across providers, from the last 24 hours to a year. | **Pull requests.** Lists GitHub pull requests through your `gh` sign-in (or Forgejo ones through `fj`), with summary, comments, reviews, changed files and inline diff; review, comment, check out or merge from here. |
 | [![Polaris scheduled tasks](docs/screenshots/tasks.webp)](docs/screenshots/tasks.webp) | [![Polaris appearance settings](docs/screenshots/appearance.webp)](docs/screenshots/appearance.webp) |
 | **Scheduled tasks.** Prompts that run in a project at fixed times or intervals while Polaris is open. | **Appearance.** Calm mode, mascots, color scheme, themes, and your own font and background. |
 

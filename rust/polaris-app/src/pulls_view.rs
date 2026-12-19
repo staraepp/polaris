@@ -5,7 +5,7 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
-use iced::widget::{Column, button, column, container, markdown, row, space, text_input};
+use iced::widget::{Column, button, column, container, markdown, row, space};
 use iced::{Alignment, Color, Length, Padding, Task};
 use polaris_core::pulls::{self, Action, Checks, Detail, Listing, Pull, State, Who};
 use std::path::PathBuf;
@@ -208,10 +208,7 @@ impl App {
                 };
                 self.active_thread = Some(id);
                 self.page = Page::Chat;
-                self.editor = iced::widget::text_editor::Content::with_text(&format!(
-                    "Review pull request #{} of {} ({}). Read it with `gh pr view {} --comments` and `gh pr diff {}`, then tell me what is wrong or risky. Do not post anything.",
-                    p.number, p.repository, p.title, p.url, p.url
-                ));
+                self.editor = iced::widget::text_editor::Content::with_text(&pulls::review_prompt(&p));
             }
             PrMsg::Browser => {
                 if let Some(url) = self.prs.pick.as_deref().filter(|u| u.starts_with("https://")) {
@@ -266,7 +263,7 @@ impl App {
     }
 
     fn pull_view<'a>(&'a self, t: Tokens, p: &'a Pull) -> El<'a> {
-        let button_of = |ic: &'static str, label: &'static str, msg: PrMsg| {
+        let button_of = |ic: &'static str, label: String, msg: PrMsg| {
             button(row![icon(ic, t.s(13.0), t.foreground), text(label).size(t.s(12.5))].spacing(6).align_y(Alignment::Center))
                 .on_press_maybe((!self.prs.busy).then_some(Msg::Pr(msg)))
                 .padding([6, 10])
@@ -281,9 +278,9 @@ impl App {
             text(meta).size(t.s(12.0)).color(t.muted_foreground),
             row![text(format!("+{}", p.additions)).size(t.s(12.0)).color(t.primary_text), text(format!("−{}", p.deletions)).size(t.s(12.0)).color(t.error)].spacing(8),
             row![
-                button_of("bot", "Review in a thread", PrMsg::Review),
-                button_of("git-branch", "Check out", PrMsg::Checkout),
-                button_of("external-link", "Open on GitHub", PrMsg::Browser),
+                button_of("bot", "Review in a thread".into(), PrMsg::Review),
+                button_of("git-branch", "Check out".into(), PrMsg::Checkout),
+                button_of("external-link", format!("Open on {}", pulls::site_name(&p.url)), PrMsg::Browser),
             ]
             .spacing(8),
         ]
@@ -316,8 +313,8 @@ impl App {
             };
             let ask = row![
                 text(format!("{what} on {} #{}? Everyone with access will see it.", p.repository, p.number)).size(t.s(12.5)).width(Length::Fill),
-                button_of("check", "Confirm", PrMsg::Confirm),
-                button_of("x", "Cancel", PrMsg::Cancel),
+                button_of("check", "Confirm".into(), PrMsg::Confirm),
+                button_of("x", "Cancel".into(), PrMsg::Cancel),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
@@ -350,12 +347,9 @@ impl App {
             col = col.push(boxed(inner.into()));
         }
         if p.state == "open" {
-            let comment = text_input("Write a comment", &self.prs.comment)
-                .font(crate::uifont::current())
-                .on_input(|c| Msg::Pr(PrMsg::Comment(c)))
-                .size(t.s(13.0))
-                .padding([8, 10])
-                .style(move |_, s| input_style(t, s));
+            let comment = crate::fields::input("Write a comment", &self.prs.comment, |c| Msg::Pr(PrMsg::Comment(c)), |i| {
+                i.font(crate::uifont::current()).size(t.s(13.0)).padding([8, 10]).style(move |_, s| input_style(t, s))
+            });
             let act = |label: &'static str, msg: Option<Action>| {
                 button(text(label).size(t.s(12.5))).on_press_maybe(msg.filter(|_| !self.prs.busy).map(|a| Msg::Pr(PrMsg::Ask(a)))).padding([7, 12]).flat(Some(t.accent), t.border, t.foreground, 8.0)
             };
@@ -416,7 +410,7 @@ fn diff_view<'a>(t: Tokens, d: &'a Detail) -> El<'a> {
         lines = lines.push(cell);
     }
     if total > DIFF_LINES {
-        lines = lines.push(container(text(format!("{} more lines: open the pull request on GitHub to read them.", total - DIFF_LINES)).size(t.s(12.0)).color(t.muted_foreground)).padding(8));
+        lines = lines.push(container(text(format!("{} more lines: open the pull request on {} to read them.", total - DIFF_LINES, pulls::site_name(&d.url))).size(t.s(12.0)).color(t.muted_foreground)).padding(8));
     }
     let boxed = |body: El<'a>| container(body).width(Length::Fill).style(move |_| surface(Color::TRANSPARENT, t.border, 12.0));
     column![boxed(container(files).padding(14).into()), boxed(container(lines).padding([10, 1]).into())].spacing(12).into()

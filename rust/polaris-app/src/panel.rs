@@ -9,7 +9,7 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
-use iced::widget::{Column, button, column, container, row, space, text_input};
+use iced::widget::{Column, button, column, container, row, space};
 use iced::{Alignment, Background, Border, Color, Length, Padding, Task};
 use polaris_core::files::Entry;
 use polaris_core::git::Commit;
@@ -662,9 +662,8 @@ impl App {
         let id = p.id.clone();
         let search = row![
             icon("search", t.s(13.0), t.muted_foreground),
-            text_input("Find a file…", &self.panel.filter)
+            crate::fields::input("Find a file…", &self.panel.filter, move |q| Msg::Panel(PanelMsg::Filter(id.clone(), q)), |i| i
                 .font(crate::uifont::current())
-                .on_input(move |q| Msg::Panel(PanelMsg::Filter(id.clone(), q)))
                 .size(t.s(12.0))
                 .padding(0)
                 .style(move |_, _| iced::widget::text_input::Style {
@@ -674,7 +673,7 @@ impl App {
                     placeholder: t.muted_foreground,
                     value: t.foreground,
                     selection: t.primary_subtle,
-                }),
+                })),
         ]
         .spacing(7)
         .align_y(Alignment::Center);

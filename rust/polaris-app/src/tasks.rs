@@ -4,7 +4,7 @@ use crate::app::*;
 use crate::theme::Tokens;
 use crate::uifont::text;
 use crate::view::*;
-use iced::widget::{Column, button, column, container, row, space, text_editor, text_input};
+use iced::widget::{Column, button, column, container, row, space, text_editor};
 use iced::{Alignment, Length, Task as Cmd};
 use polaris_core::catalog::Access;
 use polaris_core::model::*;
@@ -381,13 +381,10 @@ impl App {
 
     fn task_form<'a>(&'a self, t: Tokens, d: &'a Draft) -> El<'a> {
         let edit = |e: Edit| Msg::Task(TaskMsg::Edit(e));
-        let input = |hint: &str, value: &str, f: fn(String) -> Edit| {
-            text_input(hint, value)
-                .font(crate::uifont::current())
-                .on_input(move |v| Msg::Task(TaskMsg::Edit(f(v))))
-                .size(t.s(13.0))
-                .padding([7, 10])
-                .style(move |_, s| input_style(t, s))
+        let input = |hint: &str, value: &str, f: fn(String) -> Edit, width: u32| -> El<'a> {
+            crate::fields::input(hint, value, move |v| Msg::Task(TaskMsg::Edit(f(v))), |i| {
+                i.font(crate::uifont::current()).size(t.s(13.0)).padding([7, 10]).width(width).style(move |_, s| input_style(t, s))
+            })
         };
         let prompt = text_editor(&d.prompt)
             .font(crate::uifont::current())
@@ -403,6 +400,7 @@ impl App {
                 value: t.foreground,
                 selection: t.primary_subtle,
             });
+        let prompt = crate::fields::editor(prompt, "task-prompt", &d.prompt, move |a| Msg::Task(TaskMsg::Edit(Edit::Prompt(a))));
         let projects: Vec<Choice> = self.store.state.projects.iter().filter(|p| !p.hidden).map(|p| Choice(p.id.clone(), p.name.clone())).collect();
         let project = projects.iter().find(|c| c.0 == d.project_id).cloned();
         let row_of = |label: &str, control: El<'a>| crate::settings_view::setting_row(t, label, "", control);
@@ -414,19 +412,19 @@ impl App {
                 days = days.push(button(text(*name).size(t.s(11.0)).color(ink)).on_press(edit(Edit::Weekday(i as u8))).padding([4, 7]).flat(Some(if on { t.primary } else { t.accent }), if on { t.primary_hover } else { t.border }, ink, 7.0));
             }
             column![
-                row_of("Time (24-hour)", input("09:00", &d.time, Edit::Time).width(90).into()),
+                row_of("Time (24-hour)", input("09:00", &d.time, Edit::Time, 90)),
                 crate::settings_view::setting_row(t, "Days", "None picked means every day.", days.into()),
             ]
             .into()
         } else {
-            row_of("Every", row![input("1", &d.every, Edit::Every).width(80), ghost_pick(t, vec![Unit::Minutes, Unit::Hours, Unit::Days], Some(d.unit), move |u| edit(Edit::Unit(u)))].spacing(8).align_y(Alignment::Center).into())
+            row_of("Every", row![input("1", &d.every, Edit::Every, 80), ghost_pick(t, vec![Unit::Minutes, Unit::Hours, Unit::Days], Some(d.unit), move |u| edit(Edit::Unit(u)))].spacing(8).align_y(Alignment::Center).into())
         };
         let kinds = crate::pages::segmented(t, vec![("At a time".into(), d.fixed, edit(Edit::Fixed(true))), ("On an interval".into(), !d.fixed, edit(Edit::Fixed(false)))]);
         let fields = crate::settings_view::card(
             t,
             Some(if d.id.is_some() { "Edit task" } else { "New task" }),
             vec![
-                row_of("Name", input("Morning summary", &d.title, Edit::Title).width(320).into()),
+                row_of("Name", input("Morning summary", &d.title, Edit::Title, 320)),
                 container(prompt).padding([14, 16]).into(),
                 row_of("Project", ghost_pick(t, projects, project, move |c: Choice| edit(Edit::Project(c.0))).into()),
                 row_of("Agent", row![provider_glyph(t, d.provider), ghost_pick(t, ProviderKind::ALL.to_vec(), Some(d.provider), move |p| edit(Edit::Provider(p)))].spacing(4).align_y(Alignment::Center).into()),

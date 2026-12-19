@@ -25,6 +25,7 @@ mod companion;
 mod cover;
 mod dashboard;
 mod desktop_entry;
+mod fields;
 mod fx;
 mod hubs;
 mod icons;
