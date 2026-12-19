@@ -306,6 +306,15 @@ pub struct Settings {
     pub background_dim: u32,
     #[serde(default)]
     pub background_blur: u32,
+    /// Transparent mode: the desktop and other windows show through this one.
+    #[serde(default)]
+    pub transparent: bool,
+    /// How solid the window is in transparent mode, percent.
+    #[serde(default = "sixty")]
+    pub transparent_opacity: u32,
+    /// Ask the desktop to blur what shows through (read when the window opens).
+    #[serde(default = "yes")]
+    pub transparent_blur: bool,
     /// The command palette has been opened once (a "First steps" item).
     #[serde(default)]
     pub palette_opened: bool,

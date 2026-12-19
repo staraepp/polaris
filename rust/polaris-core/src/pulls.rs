@@ -382,7 +382,7 @@ async fn forgejo_checkout(dir: &Path, host: &str, repo: &str, number: u64) -> Re
         .find(|r| git_sync(dir, &["remote", "get-url", r]).as_deref().and_then(|u| crate::forgejo::remote_repo(u, &hosts)).is_some_and(|(_, g)| g.eq_ignore_ascii_case(repo)))
         .with_context(|| format!("This folder has no remote for {repo} on {host}."))?
         .to_owned();
-    git_run(dir, &["fetch", &remote, &format!("refs/pull/{number}/head")], 180).await?;
+    git_run_forgejo(dir, host, &["fetch", &remote, &format!("refs/pull/{number}/head")], 180).await?;
     if git_sync(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_some() {
         git_run(dir, &["switch", &branch], 30).await?;
         git_run(dir, &["merge", "--ff-only", "FETCH_HEAD"], 60).await.map_err(|e| anyhow::anyhow!("{e:#} (You are on {branch}; it has commits the pull request lacks.)"))?;
@@ -1005,12 +1005,37 @@ pub fn check_plan(outline: &Outline, plan: &Plan) -> Result<(), String> {
 }
 
 async fn git_run(dir: &Path, args: &[&str], secs: u64) -> Result<String> {
+    git_run_env(dir, args, secs, &[]).await
+}
+
+/// Whether git failed for want of a sign-in, rather than for anything a token could not fix.
+fn needs_sign_in(error: &str) -> bool {
+    ["could not read Username", "could not read Password", "Authentication failed"].iter().any(|s| error.contains(s))
+}
+
+/// `git_run` for a command that talks to a Forgejo server: git's own sign-in first, then, when
+/// it has none that works, the one `fj` keeps.
+async fn git_run_forgejo(dir: &Path, host: &str, args: &[&str], secs: u64) -> Result<String> {
+    let refused = match git_run(dir, args, secs).await {
+        Err(e) if needs_sign_in(&e.to_string()) => e,
+        done => return done,
+    };
+    let token = crate::forgejo::working_token(host).await.map_err(|e| anyhow::anyhow!("{refused:#}. The fj sign-in did not work either: {e:#}"))?;
+    let sign_in = crate::forgejo::git_sign_in(host);
+    let args: Vec<&str> = sign_in.iter().map(String::as_str).chain(args.iter().copied()).collect();
+    git_run_env(dir, &args, secs, &[(crate::forgejo::GIT_TOKEN_ENV, &token)]).await
+}
+
+async fn git_run_env(dir: &Path, args: &[&str], secs: u64, env: &[(&str, &str)]) -> Result<String> {
     let out = crate::platform::acmd("git")
         .arg("-C")
         .arg(dir)
         .args(args)
         // Never wait on a password prompt nobody can see.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Messages in English: some are matched (`needs_sign_in`).
+        .env("LANGUAGE", "en")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1070,7 +1095,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         if plan.via_fork {
             return Err(moved(anyhow::anyhow!("You cannot push to {}. Fork it on {host}, add your fork as a remote, push your branch there and try again.", plan.repo)));
         }
-        git_run(&dir, &["push", "-u", &outline.remote, &refspec], 180).await.map_err(moved)?;
+        git_run_forgejo(&dir, host, &["push", "-u", &outline.remote, &refspec], 180).await.map_err(moved)?;
         let head = match outline.push_repo.as_deref().and_then(|p| p.split_once('/')) {
             Some((owner, _)) if !outline.push_repo.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&plan.repo)) => format!("{owner}:{branch}"),
             _ => branch.clone(),
@@ -1295,6 +1320,13 @@ mod tests {
         assert!(parse_fork(deep, "up/p").is_ok() && parse_fork(deep, "mid/p").is_ok());
         assert!(parse_fork(r#"{"full_name":"me/x","owner":{"login":"me"}}"#, "up/p").unwrap_err().contains("not a fork"));
         assert!(parse_fork("{}", "up/p").is_err());
+    }
+
+    #[test]
+    fn only_a_missing_sign_in_is_retried() {
+        assert!(needs_sign_in("git push: fatal: could not read Username for 'https://git.buwryy.net': terminal prompts disabled"));
+        assert!(needs_sign_in("git push: fatal: Authentication failed for 'https://git.buwryy.net/a/p.git/'"));
+        assert!(!needs_sign_in("git push: error: failed to push some refs to 'https://git.buwryy.net/a/p.git'"));
     }
 
     #[test]

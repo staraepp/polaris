@@ -178,6 +178,25 @@ pub async fn json(host: &str, method: &str, path: &str, body: Option<&Value>) ->
     serde_json::from_str(&text).with_context(|| format!("Unexpected answer from {host}"))
 }
 
+/// The variable that carries the token to git's credential helper.
+pub const GIT_TOKEN_ENV: &str = "POLARIS_FORGEJO_TOKEN";
+
+/// Git options that sign in to `host` with the token in `GIT_TOKEN_ENV`. Your own helpers are
+/// left out, so none of them saves a token that `fj` will replace. Git asks this helper only for
+/// `https://` addresses on that server, so the token goes nowhere else.
+pub fn git_sign_in(host: &str) -> [String; 4] {
+    // Git looks sign-ins up by server; `fj` also names a sub-path.
+    let server = host.split('/').next().unwrap_or(host);
+    let helper = format!("!f() {{ if test \"$1\" = get; then echo username=oauth2; echo \"password=${GIT_TOKEN_ENV}\"; fi; }}; f");
+    ["-c".into(), "credential.helper=".into(), "-c".into(), format!("credential.https://{server}.helper={helper}")]
+}
+
+/// A token `host` accepts now: asks it who you are first, which lets `fj` refresh an expired one.
+pub async fn working_token(host: &str) -> Result<String> {
+    get(host, "user").await?;
+    token(host).await
+}
+
 pub async fn get(host: &str, path: &str) -> Result<Value> {
     json(host, "GET", path, None).await
 }
@@ -220,6 +239,36 @@ mod tests {
         assert_eq!(pull_address("https://example.org/git/o/r/pulls/3#issuecomment-1", &h), Some(("example.org/git".into(), "o/r".into(), 3)));
         assert_eq!(pull_address("https://github.com/o/r/pull/3", &h), None);
         assert_eq!(pull_address("http://git.buwryy.net/o/r/pulls/3", &h), None);
+    }
+
+    #[test]
+    fn git_signs_in_to_that_server_only() {
+        use std::io::Write;
+        let ask = |host: &str, url: &str| {
+            let mut child = std::process::Command::new("git")
+                .args(git_sign_in(host))
+                .args(["credential", "fill"])
+                .env(GIT_TOKEN_ENV, "s3cret")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                // An empty askpass: never open a dialog on the machine running the tests.
+                .env("GIT_ASKPASS", "")
+                .env("SSH_ASKPASS", "")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(format!("url={url}\n\n").as_bytes()).unwrap();
+            String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+        };
+        assert!(ask("git.buwryy.net", "https://git.buwryy.net/a/p.git").contains("password=s3cret"));
+        assert!(ask("git.buwryy.net", "https://arthur@git.buwryy.net/a/p.git").contains("password=s3cret"));
+        assert!(ask("example.org/git", "https://example.org/git/o/r").contains("password=s3cret"));
+        assert!(ask("example.org:3000", "https://example.org:3000/o/r").contains("password=s3cret"));
+        for other in ["http://git.buwryy.net/a/p.git", "https://github.com/a/p.git", "https://git.buwryy.net.evil.com/a/p"] {
+            assert!(!ask("git.buwryy.net", other).contains("s3cret"), "{other}");
+        }
+        assert!(!git_sign_in("git.buwryy.net").concat().contains("s3cret"), "the token is never on the command line");
     }
 
     #[test]

@@ -421,7 +421,12 @@ pub fn sidebar_frame<'a>(app: &App, t: Tokens, head: El<'a>, body: El<'a>) -> El
         None => crate::cover::Source::Bytes(header_art(&st.theme, t.dark)),
     };
     // Rounded in its pixels to follow the window's corner, 1 px inside its border.
-    let picture: El<'a> = crate::cover::cover(source, BANNER, crate::cover::WINDOW_RADIUS - 1.0).into();
+    let picture = crate::cover::cover(source, BANNER, crate::cover::WINDOW_RADIUS - 1.0);
+    if app.glass().is_some() {
+        // No solid color to fade into: the picture itself thins out.
+        return stack![col].push_under(column![picture.fading()].width(Length::Fill).height(Length::Fill)).into();
+    }
+    let picture: El<'a> = picture.into();
     // A long fade from the picture into the sidebar, so it has no hard edge.
     let bg = app.sidebar_bg(t);
     let fade = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))

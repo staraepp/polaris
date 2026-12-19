@@ -112,6 +112,13 @@ pub fn oklch(l: f32, c: f32, h_deg: f32) -> Color {
 }
 
 impl Tokens {
+    /// These tokens for a see-through window: cards let `solid` (0 to 1) of themselves show.
+    /// Dialogs and pop-ups keep the solid tokens, so they stay readable over the page.
+    pub fn glass(self, solid: f32) -> Self {
+        let thin = |c: Color| alpha(c, c.a * solid);
+        Self { card: thin(self.card), muted: thin(self.muted), ..self }
+    }
+
     /// Scaled text size.
     pub fn s(&self, px: f32) -> f32 {
         (px * self.scale).round()
@@ -283,6 +290,16 @@ impl Tokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_thins_cards_only() {
+        let t = Tokens::light();
+        let g = t.glass(0.5);
+        assert_eq!((g.card.a, g.muted.a), (0.5, 0.5));
+        assert_eq!((g.foreground, g.background, g.sidebar), (t.foreground, t.background, t.sidebar));
+        // Already translucent colors get thinner, never more solid.
+        assert!(Tokens::dark().glass(0.5).muted.a < Tokens::dark().muted.a);
+    }
 
     #[test]
     fn oklch_matches_css() {
