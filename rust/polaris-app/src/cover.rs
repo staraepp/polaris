@@ -27,18 +27,26 @@ pub struct Cover {
     height: f32,
     /// Top-left corner radius in logical pixels.
     radius: f32,
+    fade: bool,
+}
+
+impl Cover {
+    /// Thins the picture to nothing at its lower edge, for a see-through surface.
+    pub fn fading(self) -> Self {
+        Self { fade: true, ..self }
+    }
 }
 
 pub fn cover(source: Source, height: f32, radius: f32) -> Cover {
-    Cover { source, height, radius }
+    Cover { source, height, radius, fade: false }
 }
 
-type Key = (Source, u32, u32, u32);
+type Key = (Source, u32, u32, u32, bool);
 
-fn render(source: &Source, w: u32, h: u32, r: f32) -> Option<Handle> {
+fn render(source: &Source, w: u32, h: u32, r: f32, fade: bool) -> Option<Handle> {
     static C: OnceLock<Mutex<HashMap<Key, Option<Handle>>>> = OnceLock::new();
     let cache = C.get_or_init(Default::default);
-    let key = (source.clone(), w, h, (r * 100.0) as u32);
+    let key = (source.clone(), w, h, (r * 100.0) as u32, fade);
     if let Some(h) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return h;
     }
@@ -48,7 +56,8 @@ fn render(source: &Source, w: u32, h: u32, r: f32) -> Option<Handle> {
             Source::File(p) => ::image::open(p).ok()?,
         }
         .into_rgba8();
-        Some(Handle::from_rgba(w, h, rounded(covered(&img, w, h), r).into_raw()))
+        let picture = rounded(covered(&img, w, h), r);
+        Some(Handle::from_rgba(w, h, if fade { faded(picture) } else { picture }.into_raw()))
     })();
     if let Ok(mut c) = cache.lock() {
         if c.len() > 32 {
@@ -89,6 +98,18 @@ fn rounded(mut img: ::image::RgbaImage, r: f32) -> ::image::RgbaImage {
     img
 }
 
+/// Fades the picture out downwards: full at the top, gone at the last row.
+fn faded(mut img: ::image::RgbaImage) -> ::image::RgbaImage {
+    let last = img.height().saturating_sub(1).max(1) as f32;
+    for (_, y, p) in img.enumerate_pixels_mut() {
+        let down = y as f32 / last;
+        // Smoothstep, so neither end shows a line.
+        let keep = 1.0 - down * down * (3.0 - 2.0 * down);
+        p[3] = (p[3] as f32 * keep).round() as u8;
+    }
+    img
+}
+
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Cover {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fixed(self.height))
@@ -106,7 +127,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Cover {
         let k = crate::bot::scale();
         let (x, y) = ((b.x * k).round(), (b.y * k).round());
         let (w, h) = (((b.x + b.width) * k).round() - x, ((b.y + b.height) * k).round() - y);
-        let Some(handle) = render(&self.source, w as u32, h as u32, self.radius * k) else { return };
+        let Some(handle) = render(&self.source, w as u32, h as u32, self.radius * k, self.fade) else { return };
         let mut img = image::Image::new(handle);
         img.filter_method = image::FilterMethod::Nearest;
         img.snap = true;
@@ -141,6 +162,13 @@ mod tests {
                 assert_eq!(out.get_pixel(i, j)[3], out.get_pixel(j, i)[3]);
             }
         }
+    }
+
+    #[test]
+    fn a_fading_picture_ends_clear() {
+        let out = faded(::image::RgbaImage::from_pixel(4, 40, ::image::Rgba([10, 200, 90, 255])));
+        assert_eq!((out.get_pixel(1, 0)[3], out.get_pixel(1, 39)[3]), (255, 0));
+        assert!((1..40).all(|y| out.get_pixel(1, y)[3] <= out.get_pixel(1, y - 1)[3]), "never brightens on the way down");
     }
 
     #[test]

@@ -54,7 +54,7 @@ Polaris links a project to the server through its `origin` remote:
 git clone https://git.example.com/owner/name.git
 ```
 
-SSH remotes (`git@git.example.com:owner/name.git`) are recognized too. Pushes from the _New pull request_ dialog go through git's own sign-in, so make sure `git push` already works in that folder. Over HTTPS, a credential helper (`git config --global credential.helper store`, or your desktop's keyring) with the same token as the password does that.
+SSH remotes (`git@git.example.com:owner/name.git`) are recognized too. Over HTTPS, pushes from the _New pull request_ dialog and _Check out_ use git's own sign-in if it has one that works, else your `fj` sign-in, so there is nothing more to set up. The token is given to git for that one command and only for that server; it is not saved anywhere. SSH remotes use your SSH key. `git push` in a terminal still needs a sign-in of its own (a credential helper, with a token as the password).
 
 ## 4. Use it in Polaris
 
@@ -71,4 +71,4 @@ Open the folder as a project in Polaris (or clone it from _Add project_).
 | "…refused the fj sign-in"                   | The token expired or was revoked. Sign in again.                                                                    |
 | The project's pull requests don't show up   | Check that `git remote get-url origin` points at the server, and that `fj auth list` shows that host.              |
 | "You cannot push to owner/name"             | Fork the repository on the server, add the fork as a remote (`git remote add fork …`), push your branch, try again. |
-| A push fails                                | Run `git push` in the folder yourself and set up git's sign-in (see step 3).                                        |
+| A push fails                                | Check that `fj -H git.example.com whoami` works and that your token may write to the repository. For SSH, check your key. |

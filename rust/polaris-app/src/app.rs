@@ -57,7 +57,10 @@ pub const DEFAULT_FONT_LABEL: &str = "System default";
 
 pub fn run() -> iced::Result {
     // The window opens at the size it had last time (screenshots keep the fixed size).
-    let saved = if std::env::var_os("POLARIS_SHOT").is_some() { None } else { Store::open_default().ok().and_then(|s| s.state.layout.window) };
+    let state = Store::open_default().ok().map(|s| s.state);
+    let saved = if std::env::var_os("POLARIS_SHOT").is_some() { None } else { state.as_ref().and_then(|s| s.layout.window) };
+    // iced sets blur only when it makes the window, so a change needs a restart.
+    let blur = state.is_some_and(|s| s.settings.transparent && s.settings.transparent_blur);
     // `POLARIS_SHOT_SIZE=1453x795` sets the window size for a screenshot.
     let forced = std::env::var("POLARIS_SHOT_SIZE").ok().and_then(|s| {
         let (w, h) = s.split_once('x')?;
@@ -72,6 +75,7 @@ pub fn run() -> iced::Result {
             size: iced::Size::new(w, h),
             decorations: false,
             transparent: true,
+            blur,
             icon: crate::desktop_entry::window_icon(),
             platform_specific: platform_window(),
             ..Default::default()
