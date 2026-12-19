@@ -6,7 +6,7 @@ use crate::settings_view::{card, setting_row, small_button};
 use crate::theme::Tokens;
 use crate::uifont::text;
 use crate::view::*;
-use iced::widget::{Column, column, container, row, text_input};
+use iced::widget::{Column, column, container, row};
 use iced::{Alignment, Length, Task};
 use polaris_core::acp_registry::{self, Launch, RegistryAgent};
 
@@ -102,15 +102,9 @@ impl App {
 
     pub fn s_acp(&self, t: Tokens) -> Column<'_, Msg> {
         let field = |hint: &'static str, value: &str, width: Length, f: Field, submit: Msg| -> El<'_> {
-            text_input(hint, value)
-                .font(crate::uifont::current())
-                .on_input(move |v| Msg::Acp(AcpMsg::Type(f, v)))
-                .on_submit(submit)
-                .size(t.s(13.0))
-                .padding([7, 10])
-                .width(width)
-                .style(move |_, s| input_style(t, s))
-                .into()
+            crate::fields::input(hint, value, move |v| Msg::Acp(AcpMsg::Type(f, v)), |i| {
+                i.font(crate::uifont::current()).on_submit(submit).size(t.s(13.0)).padding([7, 10]).width(width).style(move |_, s| input_style(t, s))
+            })
         };
         let note = |s: &str, bad: bool| -> El<'_> { text(s.to_owned()).size(t.s(12.0)).color(if bad { t.error } else { t.muted_foreground }).into() };
 

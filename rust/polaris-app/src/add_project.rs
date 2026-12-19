@@ -4,7 +4,7 @@ use crate::app::*;
 use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
-use iced::widget::{button, column, container, mouse_area, row, space, stack, text_input};
+use iced::widget::{button, column, container, mouse_area, row, space, stack};
 use crate::uifont::text;
 use iced::{Alignment, Background, Border, Color, Length, Shadow, Vector};
 use polaris_core::clone::Host;
@@ -44,11 +44,43 @@ impl AddProject {
     }
 }
 
-fn field<'a>(t: Tokens, placeholder: &str, value: &str, on: impl Fn(String) -> Msg + 'a) -> iced::widget::TextInput<'a, Msg> {
-    text_input(placeholder, value).font(crate::uifont::current()).on_input(on).size(t.s(13.0)).padding(10).style(move |_, s| input_style(t, s))
+fn field<'a>(
+    t: Tokens,
+    placeholder: &str,
+    value: &str,
+    on: impl Fn(String) -> Msg + 'a,
+    more: impl FnOnce(iced::widget::TextInput<'a, Msg>) -> iced::widget::TextInput<'a, Msg>,
+) -> El<'a> {
+    crate::fields::input(placeholder, value, on, |i| more(i.font(crate::uifont::current()).size(t.s(13.0)).padding(10).style(move |_, s| input_style(t, s))))
+}
+
+/// A clone URL as a short label: no scheme, no `.git`.
+fn clone_label(url: &str) -> &str {
+    let s = url.split_once("://").map_or(url, |(_, rest)| rest);
+    s.strip_suffix(".git").unwrap_or(s)
 }
 
 impl App {
+    /// The repositories cloned last; a click puts one in the box. Hidden once it is typed in.
+    fn recent_clones<'a>(&'a self, t: Tokens, host: Host, input: &str) -> El<'a> {
+        let typed = polaris_core::clone::clone_url(host, input).ok();
+        let picks: Vec<&String> = self.store.state.recent_clones.iter().filter(|u| typed.as_deref() != Some(u.as_str())).collect();
+        if picks.is_empty() {
+            return space().height(0).into();
+        }
+        let mut col = column![text("Recent").size(t.s(11.0)).color(t.muted_foreground)].spacing(2);
+        for url in picks {
+            col = col.push(
+                button(row![icon("history", t.s(12.0), t.muted_foreground), text(clone_label(url).to_owned()).size(t.s(12.0)).color(t.foreground)].spacing(8).align_y(Alignment::Center))
+                    .on_press(Msg::AddInput(url.clone()))
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .flat(None, t.accent, t.foreground, 8.0),
+            );
+        }
+        col.into()
+    }
+
     pub fn add_project_overlay<'a>(&'a self, t: Tokens, a: &'a AddProject) -> El<'a> {
         let head_left: El<'a> = match a.source {
             Some(src) => row![
@@ -101,7 +133,10 @@ impl App {
                     AddSource::New => ("Name", "my-project".to_owned()),
                     AddSource::Clone(h) => ("Repository", h.hint().to_owned()),
                 };
-                let mut col = column![label(prompt), field(t, &placeholder, &a.input, Msg::AddInput).on_submit(Msg::AddSubmit)].spacing(6);
+                let mut col = column![label(prompt), field(t, &placeholder, &a.input, Msg::AddInput, |i| i.on_submit(Msg::AddSubmit))].spacing(6);
+                if let AddSource::Clone(host) = src {
+                    col = col.push(self.recent_clones(t, host, &a.input));
+                }
                 if src == AddSource::Folder {
                     col = col.push(
                         button(row![icon("folder", t.s(13.0), t.foreground), text("Browse…").size(t.s(12.0))].spacing(6).align_y(Alignment::Center))
@@ -113,7 +148,7 @@ impl App {
                     col = col.push(label(if matches!(src, AddSource::New) { "Create in" } else { "Clone into" }));
                     col = col.push(
                         row![
-                            field(t, "~/projects", &a.dest, Msg::AddDest).width(Length::Fill),
+                            field(t, "~/projects", &a.dest, Msg::AddDest, |i| i.width(Length::Fill)),
                             button(text("Browse…").size(t.s(12.0))).on_press(Msg::AddBrowse).padding([9, 12]).flat(Some(t.accent), t.border, t.foreground, 8.0),
                         ]
                         .spacing(8),
@@ -161,5 +196,14 @@ impl App {
             container(crate::anim::reveal(crate::view::solid(card), t.card, 16.0).pop()).center(Length::Fill)
         ]
         .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clone_labels_are_short() {
+        assert_eq!(super::clone_label("https://github.com/o/r.git"), "github.com/o/r");
+        assert_eq!(super::clone_label("git@host:o/r.git"), "git@host:o/r");
     }
 }

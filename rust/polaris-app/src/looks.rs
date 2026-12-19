@@ -5,7 +5,7 @@ use crate::app::*;
 use crate::theme::Tokens;
 use crate::uifont::text;
 use crate::view::*;
-use iced::widget::{Column, column, container, image, row, slider, space, text_input};
+use iced::widget::{Column, column, container, image, row, slider, space};
 use iced::{Alignment, Background, Border, Color, Length, Task};
 use polaris_core::themes::{CustomTheme, parse_color, parse_file, serialize_file};
 use std::collections::HashMap;
@@ -336,13 +336,9 @@ impl App {
             row![small("Customize current", LookMsg::Customize, false), small("Import…", LookMsg::ImportTheme, false)].spacing(8).into(),
         )];
         if let Some(theme) = self.custom_theme() {
-            let name = text_input("Theme name", &theme.label)
-                .font(crate::uifont::current())
-                .on_input(|v| Msg::Look(LookMsg::Rename(v)))
-                .size(t.s(13.0))
-                .padding([6, 10])
-                .width(220)
-                .style(move |_, s| input_style(t, s));
+            let name = crate::fields::input("Theme name", &theme.label, |v| Msg::Look(LookMsg::Rename(v)), |i| {
+                i.font(crate::uifont::current()).size(t.s(13.0)).padding([6, 10]).width(220).style(move |_, s| input_style(t, s))
+            });
             rows.push(crate::settings_view::setting_row(t, "Name", "", row![name, small("Export", LookMsg::ExportTheme, false), small("Delete", LookMsg::Delete, true)].spacing(8).align_y(Alignment::Center).into()));
             let dark = t.dark;
             let current = self.theme_tokens(&theme.id, dark).colors();
@@ -355,13 +351,9 @@ impl App {
                     let shown = format!("#{value:06x}");
                     let typed = self.looks.typed.get(role).filter(|v| parse_color(v).is_none_or(|c| c == value)).cloned().unwrap_or(shown);
                     let swatch = Color::from_rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8);
-                    let field = text_input("#rrggbb", &typed)
-                        .font(crate::uifont::code_font())
-                        .on_input(move |v| Msg::Look(LookMsg::Color(role, v)))
-                        .size(t.s(12.0))
-                        .padding([5, 8])
-                        .width(104)
-                        .style(move |_, s| input_style(t, s));
+                    let field = crate::fields::input("#rrggbb", &typed, move |v| Msg::Look(LookMsg::Color(role, v)), |i| {
+                        i.font(crate::uifont::code_font()).size(t.s(12.0)).padding([5, 8]).width(104).style(move |_, s| input_style(t, s))
+                    });
                     let dot = container(space().width(20).height(20)).style(move |_| container::Style { background: Some(Background::Color(swatch)), border: Border { color: Color::from_rgba(0.5, 0.5, 0.5, 0.5), width: 1.0, radius: 6.0.into() }, ..Default::default() });
                     line = line.push(row![dot, text(*label).size(t.s(12.5)).width(Length::Fill), field].spacing(10).align_y(Alignment::Center).width(Length::FillPortion(1)));
                 }

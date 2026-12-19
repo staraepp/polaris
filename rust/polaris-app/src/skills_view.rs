@@ -6,7 +6,7 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
-use iced::widget::{Column, button, column, container, markdown, row, space, text_input};
+use iced::widget::{Column, button, column, container, markdown, row, space};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 use polaris_core::skills::Skill;
 use std::path::{Path, PathBuf};
@@ -92,12 +92,9 @@ impl App {
     pub fn skills_page(&self, t: Tokens) -> El<'_> {
         let home = polaris_core::platform::home();
         let q = self.skill_filter.to_lowercase();
-        let filter = text_input("Filter skills", &self.skill_filter)
-            .font(crate::uifont::current())
-            .on_input(Msg::SkillFilter)
-            .size(t.s(13.0))
-            .padding([7, 10])
-            .style(move |_, s| input_style(t, s));
+        let filter = crate::fields::input("Filter skills", &self.skill_filter, Msg::SkillFilter, |i| {
+            i.font(crate::uifont::current()).size(t.s(13.0)).padding([7, 10]).style(move |_, s| input_style(t, s))
+        });
         let mut list = Column::new().spacing(2);
         for name in ["REPOSITORY", "PERSONAL", "CLAUDE CODE", "CODEX", "OPENCODE", "TEMPLATES FROM POLARIS"] {
             let found: Vec<&Skill> = self

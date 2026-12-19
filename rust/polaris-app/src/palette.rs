@@ -5,7 +5,7 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::uifont::{Wrapping, text};
 use crate::view::*;
-use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text_input};
+use iced::widget::{Column, button, column, container, mouse_area, row, space, stack};
 use iced::{Alignment, Length, Task};
 
 pub const INPUT_ID: &str = "palette";
@@ -96,14 +96,9 @@ impl App {
     }
 
     pub fn palette_overlay<'a>(&'a self, t: Tokens, p: &'a Palette) -> El<'a> {
-        let input = text_input("Search commands, projects and threads", &p.query)
-            .id(INPUT_ID)
-            .font(crate::uifont::current())
-            .on_input(|q| Msg::Palette(PaletteMsg::Query(q)))
-            .on_submit(Msg::Palette(PaletteMsg::Run))
-            .size(t.s(14.0))
-            .padding([10, 12])
-            .style(move |_, s| input_style(t, s));
+        let input = crate::fields::input("Search commands, projects and threads", &p.query, |q| Msg::Palette(PaletteMsg::Query(q)), |i| {
+            i.id(INPUT_ID).font(crate::uifont::current()).on_submit(Msg::Palette(PaletteMsg::Run)).size(t.s(14.0)).padding([10, 12]).style(move |_, s| input_style(t, s))
+        });
         let mut list = Column::new().spacing(2);
         let found = self.commands(&p.query);
         if found.is_empty() {

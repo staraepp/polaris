@@ -15,6 +15,7 @@ pub mod context;
 pub mod discord;
 pub mod files;
 pub mod font;
+pub mod forgejo;
 pub mod clone;
 pub mod git;
 pub mod history;

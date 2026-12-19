@@ -11,7 +11,7 @@ use crate::tasks::Choice;
 use crate::theme::Tokens;
 use crate::uifont::text;
 use crate::view::*;
-use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text_editor, text_input};
+use iced::widget::{Column, button, column, container, mouse_area, row, space, stack, text_editor};
 use iced::futures::{SinkExt, future};
 use iced::{Alignment, Background, Border, Color, Length, Shadow, Task, Vector};
 use polaris_core::provider::{AgentEvent, TurnRequest};
@@ -213,9 +213,9 @@ impl App {
             return Task::none();
         }
         np.repo_state = RepoState::Checking;
-        let (push, fork_point) = (o.push_repo.clone(), o.fork_point.clone());
+        let (push, fork_point, forge) = (o.push_repo.clone(), o.fork_point.clone(), o.forge.clone());
         let r = repo.clone();
-        Task::perform(polaris_core::pulls::check_repo(dir, r, push, fork_point), move |res| wrap(NewPullMsg::RepoChecked(repo.clone(), res)))
+        Task::perform(polaris_core::pulls::check_repo(dir, forge, r, push, fork_point), move |res| wrap(NewPullMsg::RepoChecked(repo.clone(), res)))
     }
 
     fn new_pull_dir(&self, project_id: &str) -> Option<PathBuf> {
@@ -286,7 +286,7 @@ impl App {
                 np.outline = Some(r);
                 // Git cannot sign a commit: suggest the GitHub account's name and private email, once.
                 let ident = match &np.outline {
-                    Some(Ok(o)) if o.needs_identity && o.gh && !np.ident_asked => {
+                    Some(Ok(o)) if o.needs_identity && o.gh && o.forge.is_github() && !np.ident_asked => {
                         np.ident_asked = true;
                         let dir = self.new_pull_dir(&id);
                         dir.map(|d| Task::perform(async move { polaris_core::pulls::github_identity(d).await.map_err(|e| e.to_string()) }, |r| wrap(NewPullMsg::IdentityFound(r))))
@@ -303,7 +303,7 @@ impl App {
                             return Task::batch([ident, self.check_target()]);
                         }
                         None => {
-                            np.repo_state = RepoState::Failed("This folder was not cloned from GitHub: write the repository the pull request goes to.".into());
+                            np.repo_state = RepoState::Failed(format!("This folder was not cloned from {}: write the repository the pull request goes to.", o.forge.name()));
                             np.repo_edit = Some(String::new());
                         }
                     }
@@ -478,7 +478,11 @@ impl App {
             NewPullMsg::RepoSubmit => {
                 let Some(np) = &mut self.new_pull else { return Task::none() };
                 let Some(input) = np.repo_edit.clone() else { return Task::none() };
-                match polaris_core::pulls::parse_repo_input(&input) {
+                let forge = match &np.outline {
+                    Some(Ok(o)) => o.forge.clone(),
+                    _ => Default::default(),
+                };
+                match polaris_core::pulls::parse_repo_input(&input, &forge) {
                     Ok(repo) => {
                         np.repo = Some(repo);
                         np.repo_edit = None;
@@ -548,7 +552,7 @@ impl App {
 
     fn new_pull_done<'a>(&'a self, t: Tokens, url: &'a str) -> El<'a> {
         let links = row![
-            primary_button(t, "Open on GitHub", Some(wrap(NewPullMsg::OpenLink))),
+            primary_button(t, &format!("Open on {}", polaris_core::pulls::site_name(url)), Some(wrap(NewPullMsg::OpenLink))),
             button(text("Copy link").size(t.s(13.0))).on_press(wrap(NewPullMsg::CopyLink)).padding([8, 16]).flat(Some(t.accent), t.row_hover, t.foreground, 10.0),
             space::horizontal(),
             button(text("Close").size(t.s(13.0))).on_press(wrap(NewPullMsg::Close)).padding([8, 16]).flat(None, t.accent, t.foreground, 10.0),
@@ -590,7 +594,7 @@ impl App {
             col = col.push(banner(
                 t,
                 "triangle-alert",
-                "GitHub CLI (gh) wasn't found. Install it from cli.github.com, then sign in with gh auth login, to create pull requests.".into(),
+                "GitHub CLI (gh) wasn't found. Install it from cli.github.com, then sign in with gh auth login, to create pull requests. For a Forgejo server, sign in with fj (see docs/forgejo.md).".into(),
                 t.warning,
             ));
         }
@@ -607,7 +611,7 @@ impl App {
         }
         let needs_branch = o.needs_branch(&np.base);
         let from: El<'a> = if needs_branch {
-            text_input("new-branch-name", &np.branch).font(crate::uifont::current()).on_input(|s| wrap(NewPullMsg::Branch(s))).size(t.s(13.0)).padding([6, 8]).width(200).style(move |_, s| input_style(t, s)).into()
+            crate::fields::input("new-branch-name", &np.branch, |s| wrap(NewPullMsg::Branch(s)), |i| i.font(crate::uifont::current()).size(t.s(13.0)).padding([6, 8]).width(200).style(move |_, s| input_style(t, s)))
         } else {
             chip(t, &o.branch)
         };
@@ -677,12 +681,16 @@ impl App {
 
         if o.needs_identity && np.commit && !o.uncommitted.is_empty() {
             let field = |hint: &'static str, v: &'a str, f: fn(String) -> NewPullMsg| -> El<'a> {
-                text_input(hint, v).font(crate::uifont::current()).on_input(move |s| wrap(f(s))).size(t.s(13.0)).padding([6, 8]).style(move |_, s| input_style(t, s)).into()
+                crate::fields::input(hint, v, move |s| wrap(f(s)), |i| i.font(crate::uifont::current()).size(t.s(13.0)).padding([6, 8]).style(move |_, s| input_style(t, s)))
             };
             col = col.push(
                 column![
                     row![icon("user", t.s(14.0), t.warning), text("Git doesn't know who you are yet").size(t.s(13.0))].spacing(8).align_y(Alignment::Center),
-                    label("Every commit is signed with a name and email. Filled in from your GitHub account; the email is GitHub's private one, so your real address stays hidden."),
+                    label(if o.forge.is_github() {
+                        "Every commit is signed with a name and email. Filled in from your GitHub account; the email is GitHub's private one, so your real address stays hidden."
+                    } else {
+                        "Every commit is signed with a name and email. Use the ones you want to appear in the repository's history."
+                    }),
                     row![field("Name", &np.ident_name, NewPullMsg::IdentName), field("Email", &np.ident_email, NewPullMsg::IdentEmail)].spacing(8),
                     row![
                         column![text("Use for every repository").size(t.s(13.0)), label("Saves them in git (git config --global), so other commits work too")].spacing(2).width(Length::Fill),
@@ -695,7 +703,7 @@ impl App {
             );
         }
 
-        let title = text_input("Title", &np.title).font(crate::uifont::current()).on_input(|s| wrap(NewPullMsg::Title(s))).size(t.s(14.0)).padding(10).style(move |_, s| input_style(t, s));
+        let title = crate::fields::input("Title", &np.title, |s| wrap(NewPullMsg::Title(s)), |i| i.font(crate::uifont::current()).size(t.s(14.0)).padding(10).style(move |_, s| input_style(t, s)));
         let body = text_editor(&np.body)
             .font(crate::uifont::current())
             .placeholder("Description (Markdown): what changes and why")
@@ -712,6 +720,7 @@ impl App {
                 value: t.foreground,
                 selection: t.primary_subtle,
             });
+        let body = crate::fields::editor(body, "pull-body", &np.body, move |a| wrap(NewPullMsg::Body(a)));
         let writers = self.writer_choices();
         let writer = writers.iter().find(|c| Some(&c.0) == np.writer.as_ref()).cloned();
         let writing = np.writing.is_some();
@@ -782,11 +791,15 @@ impl App {
 /// Commits, and files, listed in the dialog before "…and N more".
 const LIST_MAX: usize = 6;
 
-/// The target repository's page: as GitHub gave it once checked, else built from its name.
+/// The target repository's page: as the forge gave it once checked, else built from its name.
 fn repo_url(np: &NewPull) -> Option<String> {
+    let forge = match &np.outline {
+        Some(Ok(o)) => o.forge.clone(),
+        _ => Default::default(),
+    };
     match &np.repo_state {
         RepoState::Ok(c) if !c.url.is_empty() => Some(c.url.clone()),
-        _ => np.repo.as_ref().map(|r| format!("https://github.com/{r}")),
+        _ => np.repo.as_ref().map(|r| forge.repo_url(r)),
     }
 }
 
@@ -797,13 +810,10 @@ impl App {
         let small = |label: &'static str, msg: Option<Msg>| -> El<'a> { button(text(label).size(t.s(12.0))).on_press_maybe(msg).padding([5, 10]).flat(Some(t.accent), t.border, t.foreground, 8.0) };
         let mut col = Column::new().spacing(6);
         if let Some(input) = &np.repo_edit {
-            let field = text_input("owner/name or its github.com address", input)
-                .font(crate::uifont::current())
-                .on_input(|v| wrap(NewPullMsg::RepoInput(v)))
-                .on_submit(wrap(NewPullMsg::RepoSubmit))
-                .size(t.s(13.0))
-                .padding([6, 8])
-                .style(move |_, s| input_style(t, s));
+            let hint = if o.forge.is_github() { "owner/name or its github.com address" } else { "owner/name or its address" };
+            let field = crate::fields::input(hint, input, |v| wrap(NewPullMsg::RepoInput(v)), |i| {
+                i.font(crate::uifont::current()).on_submit(wrap(NewPullMsg::RepoSubmit)).size(t.s(13.0)).padding([6, 8]).style(move |_, s| input_style(t, s))
+            });
             let mut r = row![lead, field, small("Check", (!np.busy && o.gh).then_some(wrap(NewPullMsg::RepoSubmit)))].spacing(8).align_y(Alignment::Center);
             if np.repo.is_some() {
                 r = r.push(small("Cancel", Some(wrap(NewPullMsg::RepoCancel))));
@@ -846,7 +856,11 @@ impl App {
                     col = col.push(banner(
                         t,
                         "git-fork",
-                        format!("Your GitHub account can't push to {push}, so your branch goes to your own fork of it (Polaris makes one with gh if you have none) and the pull request opens from there."),
+                        if o.forge.is_github() {
+                            format!("Your GitHub account can't push to {push}, so your branch goes to your own fork of it (Polaris makes one with gh if you have none) and the pull request opens from there.")
+                        } else {
+                            format!("Your account can't push to {push}. Fork it on {}, add the fork as a remote and push your branch there first.", o.forge.name())
+                        },
                         t.primary_text,
                     ));
                 }

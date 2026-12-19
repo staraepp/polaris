@@ -54,9 +54,8 @@ impl App {
         let new_thread = self.active_project_id().map(Msg::NewThread).unwrap_or(Msg::TogglePathInput);
         let search = row![
             icon("search", t.s(15.0), t.muted_foreground),
-            text_input("Search", &self.search)
+            crate::fields::input("Search", &self.search, Msg::Search, |i| i
                 .font(crate::uifont::current())
-                .on_input(Msg::Search)
                 .size(t.s(13.0))
                 .padding(0)
                 .style(move |_, _| text_input::Style {
@@ -67,7 +66,7 @@ impl App {
                     value: t.foreground,
                     selection: t.primary_subtle,
                 })
-                .width(Length::Fill),
+                .width(Length::Fill)),
             tool("folder", Msg::OpenAdd),
             tool("folder-plus", Msg::OpenAdd),
             tool("square-pen", new_thread),
@@ -108,13 +107,9 @@ impl App {
         let mut cards = Column::new().spacing(5).padding([0, 10]);
         if self.path_open {
             cards = cards.push(
-                text_input("Project folder path, then Enter", &self.path_input)
-                    .font(crate::uifont::current())
-                    .on_input(Msg::PathInput)
-                    .on_submit(Msg::AddProject)
-                    .size(t.s(13.0))
-                    .padding(8)
-                    .style(move |_, s| input_style(t, s)),
+                crate::fields::input("Project folder path, then Enter", &self.path_input, Msg::PathInput, |i| {
+                    i.font(crate::uifont::current()).on_submit(Msg::AddProject).size(t.s(13.0)).padding(8).style(move |_, s| input_style(t, s))
+                }),
             );
         }
         for th in &inbox {

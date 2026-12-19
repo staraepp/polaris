@@ -434,9 +434,26 @@ pub struct State {
     pub acp_agents: Vec<AcpAgent>,
     #[serde(default)]
     pub layout: Layout,
+    /// Clone URLs used last, newest first, offered again in Add project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_clones: Vec<String>,
 }
 
+/// How many clone URLs `recent_clones` keeps.
+pub const RECENT_CLONES: usize = 8;
+
 impl State {
+    /// Puts a clone URL first in `recent_clones`, once, keeping at most `RECENT_CLONES`.
+    pub fn note_clone(&mut self, url: &str) {
+        let url = url.trim().trim_end_matches('/');
+        if url.is_empty() {
+            return;
+        }
+        self.recent_clones.retain(|u| u != url);
+        self.recent_clones.insert(0, url.to_owned());
+        self.recent_clones.truncate(RECENT_CLONES);
+    }
+
     /// The thread an agent belongs to: its lead's id, or its own when it leads.
     pub fn lead_of<'a>(&'a self, id: &'a str) -> &'a str {
         self.threads.iter().find(|t| t.id == id).and_then(|t| t.lead.as_deref()).unwrap_or(id)
@@ -542,6 +559,21 @@ mod layout_tests {
         th.lead = Some("t".into());
         state.threads.push(th);
         assert!(!state.movable_draft("t") && !state.movable_draft("agent"));
+    }
+
+    #[test]
+    fn recent_clones_dedupe_cap_and_round_trip() {
+        let mut state: State = serde_json::from_str("{}").unwrap();
+        assert!(state.recent_clones.is_empty(), "old state files load");
+        for i in 0..10 {
+            state.note_clone(&format!("https://github.com/o/r{i}.git"));
+        }
+        state.note_clone("https://github.com/o/r5.git/");
+        assert_eq!(state.recent_clones.len(), RECENT_CLONES);
+        assert_eq!(state.recent_clones[0], "https://github.com/o/r5.git");
+        assert_eq!(state.recent_clones.iter().filter(|u| u.ends_with("r5.git")).count(), 1);
+        let back: State = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.recent_clones, state.recent_clones);
     }
 
     #[test]

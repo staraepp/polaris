@@ -1,5 +1,7 @@
-//! Pull requests, through the GitHub CLI the user is already signed in to.
-//! Listing and reading never change anything; the actions run only when asked.
+//! Pull requests, through the GitHub CLI the user is already signed in to, or, for a
+//! repository on a Forgejo server, through that server's API with the Forgejo CLI's (`fj`)
+//! sign-in (see `forgejo`). Listing and reading never change anything; the actions run only
+//! when asked.
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -88,6 +90,58 @@ pub struct Listing {
     pub errors: Vec<String>,
 }
 
+/// Where a repository's pull requests live.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Forge {
+    #[default]
+    GitHub,
+    /// A Forgejo (or Gitea) server, named as `fj` names it (`git.example.com`).
+    Forgejo(String),
+}
+
+impl Forge {
+    /// "GitHub", or the server's host.
+    pub fn name(&self) -> &str {
+        match self {
+            Forge::GitHub => "GitHub",
+            Forge::Forgejo(host) => host,
+        }
+    }
+
+    /// A repository's page.
+    pub fn repo_url(&self, repo: &str) -> String {
+        match self {
+            Forge::GitHub => format!("https://github.com/{repo}"),
+            Forge::Forgejo(host) => format!("https://{host}/{repo}"),
+        }
+    }
+
+    pub fn is_github(&self) -> bool {
+        *self == Forge::GitHub
+    }
+}
+
+/// The forge and `owner/name` a remote address points at: GitHub, or a Forgejo server in `hosts`.
+pub fn forge_repo(url: &str, hosts: &[String]) -> Option<(Forge, String)> {
+    github_repo(url).map(|r| (Forge::GitHub, r)).or_else(|| crate::forgejo::remote_repo(url, hosts).map(|(h, r)| (Forge::Forgejo(h), r)))
+}
+
+/// "GitHub" or the server's host, for a pull request's page.
+pub fn site_name(url: &str) -> String {
+    let host = url.split('/').nth(2).unwrap_or_default();
+    if host.is_empty() || host.eq_ignore_ascii_case("github.com") { "GitHub".into() } else { host.to_owned() }
+}
+
+/// The Forgejo repository of a project folder: its `origin`, else its only remote.
+fn forgejo_of(dir: &Path, hosts: &[String]) -> Option<(String, String)> {
+    if hosts.is_empty() {
+        return None;
+    }
+    let remotes = git_sync(dir, &["remote"])?;
+    let name = remotes.lines().find(|l| *l == "origin").or_else(|| remotes.lines().next())?;
+    crate::forgejo::remote_repo(&git_sync(dir, &["remote", "get-url", name])?, hosts)
+}
+
 fn check_state(c: &Value) -> Checks {
     // Check runs have status/conclusion; commit statuses have state.
     let verdict = c["conclusion"].as_str().filter(|s| !s.is_empty()).or(c["state"].as_str()).unwrap_or_default();
@@ -173,6 +227,171 @@ pub fn parse_detail(json: &str, url: &str, diff: String) -> Result<Detail> {
     })
 }
 
+/// A Forgejo commit status (`success`, `pending`, `failure`, `error`, `warning`).
+fn forgejo_check(state: &str) -> Checks {
+    match state {
+        "success" | "warning" => Checks::Passing,
+        "failure" | "error" => Checks::Failing,
+        "" => Checks::None,
+        _ => Checks::Pending,
+    }
+}
+
+/// One pull request from a Forgejo list or read.
+pub fn parse_forgejo_pull(p: &Value, project_id: &str, repo: &str) -> Pull {
+    let title = text(&p["title"]);
+    // Older servers mark drafts with a "WIP:" title only.
+    let wip = ["WIP:", "[WIP]"].iter().any(|w| title.to_uppercase().starts_with(w));
+    Pull {
+        project_id: project_id.to_owned(),
+        repository: repo.to_owned(),
+        number: p["number"].as_u64().unwrap_or(0),
+        title,
+        author: text(&p["user"]["login"]),
+        url: text(&p["html_url"]),
+        state: if p["merged"].as_bool() == Some(true) { "merged".into() } else { text(&p["state"]).to_lowercase() },
+        draft: p["draft"].as_bool().unwrap_or(false) || wip,
+        head: text(&p["head"]["ref"]),
+        base: text(&p["base"]["ref"]),
+        additions: p["additions"].as_u64().unwrap_or(0),
+        deletions: p["deletions"].as_u64().unwrap_or(0),
+        updated_at: time(&p["updated_at"]),
+        review: String::new(),
+        checks: Checks::None,
+    }
+}
+
+/// Keeps the pull requests a Forgejo list should show for `state` and `who` (`me` is your login).
+pub fn filter_forgejo(list: &Value, project_id: &str, repo: &str, state: State, who: Who, me: &str) -> Vec<Pull> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            let merged = p["merged"].as_bool() == Some(true);
+            let by_state = match state {
+                State::Open => p["state"].as_str() == Some("open"),
+                State::Merged => merged,
+                State::Closed => p["state"].as_str() == Some("closed") && !merged,
+            };
+            let by_who = match who {
+                Who::Everyone => true,
+                Who::Mine => p["user"]["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(me)),
+                Who::ReviewRequested => p["requested_reviewers"].as_array().into_iter().flatten().any(|r| r["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(me))),
+            };
+            by_state && by_who
+        })
+        .map(|p| parse_forgejo_pull(p, project_id, repo))
+        .collect()
+}
+
+/// A Forgejo pull request's page, from its parts.
+pub fn parse_forgejo_detail(pull: &Value, comments: &Value, reviews: &Value, files: &Value, status: &Value, url: &str, diff: String) -> Detail {
+    let arr = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut notes: Vec<Note> = arr(comments)
+        .iter()
+        .map(|c| Note { author: text(&c["user"]["login"]), kind: "commented".into(), body: text(&c["body"]), at: time(&c["created_at"]) })
+        .chain(arr(reviews).iter().filter_map(|r| {
+            let kind = match r["state"].as_str()? {
+                "APPROVED" => "approved",
+                "REQUEST_CHANGES" => "requested changes",
+                "COMMENT" if !r["body"].as_str().unwrap_or_default().is_empty() => "reviewed",
+                _ => return None,
+            };
+            Some(Note { author: text(&r["user"]["login"]), kind: kind.into(), body: text(&r["body"]), at: time(&r["submitted_at"]) })
+        }))
+        .collect();
+    notes.sort_by_key(|n| n.at);
+    Detail {
+        url: url.to_owned(),
+        body: text(&pull["body"]),
+        checks: arr(&status["statuses"]).iter().map(|c| (c["context"].as_str().unwrap_or("check").to_owned(), forgejo_check(c["status"].as_str().unwrap_or_default()))).collect(),
+        notes,
+        files: arr(files).iter().map(|f| (text(&f["filename"]), f["additions"].as_u64().unwrap_or(0), f["deletions"].as_u64().unwrap_or(0))).collect(),
+        mergeable: match pull["mergeable"].as_bool() {
+            Some(true) => "MERGEABLE".into(),
+            Some(false) => "CONFLICTING".into(),
+            None => "UNKNOWN".into(),
+        },
+        diff,
+    }
+}
+
+async fn forgejo_list(host: String, repo: String, project_id: String, state: State, who: Who) -> Result<Vec<Pull>> {
+    use crate::forgejo::get;
+    let me = match who {
+        Who::Everyone => String::new(),
+        _ => text(&get(&host, "user").await?["login"]),
+    };
+    let api_state = if state == State::Open { "open" } else { "closed" };
+    let list = get(&host, &format!("repos/{repo}/pulls?state={api_state}&sort=recentupdate&limit=50")).await?;
+    let mut pulls = filter_forgejo(&list, &project_id, &repo, state, who, &me);
+    pulls.truncate(30);
+    // The checks of each open pull request's last commit.
+    if state == State::Open {
+        let shas: Vec<String> = list.as_array().into_iter().flatten().filter(|p| pulls.iter().any(|x| Some(x.number) == p["number"].as_u64())).map(|p| text(&p["head"]["sha"])).collect();
+        let mut jobs = tokio::task::JoinSet::new();
+        for (i, sha) in shas.into_iter().enumerate().filter(|(_, s)| !s.is_empty()) {
+            let (host, repo) = (host.clone(), repo.clone());
+            jobs.spawn(async move { (i, get(&host, &format!("repos/{repo}/commits/{sha}/status")).await.ok()) });
+        }
+        while let Some(Ok((i, status))) = jobs.join_next().await {
+            if let (Some(p), Some(s)) = (pulls.get_mut(i), status) {
+                p.checks = forgejo_check(s["state"].as_str().unwrap_or_default());
+            }
+        }
+    }
+    Ok(pulls)
+}
+
+async fn forgejo_detail(host: &str, repo: &str, number: u64, url: &str) -> Result<Detail> {
+    use crate::forgejo::get;
+    let base = format!("repos/{repo}");
+    let pull = get(host, &format!("{base}/pulls/{number}")).await?;
+    let sha = text(&pull["head"]["sha"]);
+    let (c, r, f, d) = (format!("{base}/issues/{number}/comments"), format!("{base}/pulls/{number}/reviews"), format!("{base}/pulls/{number}/files?limit=300"), format!("{base}/pulls/{number}.diff"));
+    let (comments, reviews, files, diff) = tokio::join!(get(host, &c), get(host, &r), get(host, &f), crate::forgejo::call(host, "GET", &d, None));
+    let status = if sha.is_empty() { Value::Null } else { get(host, &format!("{base}/commits/{sha}/status")).await.unwrap_or(Value::Null) };
+    let diff = diff.unwrap_or_else(|e| format!("The diff could not be read: {e}"));
+    Ok(parse_forgejo_detail(&pull, &comments.unwrap_or_default(), &reviews.unwrap_or_default(), &files.unwrap_or_default(), &status, url, diff))
+}
+
+async fn forgejo_act(host: &str, repo: &str, number: u64, action: Action) -> Result<()> {
+    use crate::forgejo::json;
+    use serde_json::json as j;
+    let base = format!("repos/{repo}");
+    match action {
+        Action::Comment(body) => json(host, "POST", &format!("{base}/issues/{number}/comments"), Some(&j!({ "body": body }))).await?,
+        Action::Approve => json(host, "POST", &format!("{base}/pulls/{number}/reviews"), Some(&j!({ "event": "APPROVED", "body": "" }))).await?,
+        Action::Merge => json(host, "POST", &format!("{base}/pulls/{number}/merge"), Some(&j!({ "Do": "merge" }))).await?,
+        Action::Close => json(host, "PATCH", &format!("{base}/pulls/{number}"), Some(&j!({ "state": "closed" }))).await?,
+        Action::Reopen => json(host, "PATCH", &format!("{base}/pulls/{number}"), Some(&j!({ "state": "open" }))).await?,
+    };
+    Ok(())
+}
+
+/// Fetches the pull request's head (`refs/pull/N/head`) from the remote of its repository and
+/// switches to its branch: made there when new, else moved forward only.
+async fn forgejo_checkout(dir: &Path, host: &str, repo: &str, number: u64) -> Result<()> {
+    let pull = crate::forgejo::get(host, &format!("repos/{repo}/pulls/{number}")).await?;
+    let head = text(&pull["head"]["ref"]);
+    let branch = if head.is_empty() || head.starts_with('-') { format!("pr-{number}") } else { head };
+    let hosts = [host.to_owned()];
+    let remotes = git_sync(dir, &["remote"]).unwrap_or_default();
+    let remote = remotes
+        .lines()
+        .find(|r| git_sync(dir, &["remote", "get-url", r]).as_deref().and_then(|u| crate::forgejo::remote_repo(u, &hosts)).is_some_and(|(_, g)| g.eq_ignore_ascii_case(repo)))
+        .with_context(|| format!("This folder has no remote for {repo} on {host}."))?
+        .to_owned();
+    git_run(dir, &["fetch", &remote, &format!("refs/pull/{number}/head")], 180).await?;
+    if git_sync(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_some() {
+        git_run(dir, &["switch", &branch], 30).await?;
+        git_run(dir, &["merge", "--ff-only", "FETCH_HEAD"], 60).await.map_err(|e| anyhow::anyhow!("{e:#} (You are on {branch}; it has commits the pull request lacks.)"))?;
+    } else {
+        git_run(dir, &["switch", "-c", &branch, "FETCH_HEAD"], 30).await?;
+    }
+    Ok(())
+}
+
 async fn gh(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<String> {
     let program = crate::sandbox::find_in_path("gh", &std::env::var("PATH").unwrap_or_default()).context("The GitHub CLI (gh) is not installed.")?;
     let mut child = crate::platform::acmd(program)
@@ -204,8 +423,18 @@ pub async fn list(projects: Vec<(String, PathBuf)>, state: State, who: Who) -> L
         State::Merged => "merged",
         State::Closed => "closed",
     };
+    let hosts = crate::forgejo::known_hosts();
     let mut jobs = tokio::task::JoinSet::new();
     for (id, dir) in projects {
+        if let Some((host, repo)) = forgejo_of(&dir, &hosts) {
+            let st = match state {
+                "merged" => State::Merged,
+                "closed" => State::Closed,
+                _ => State::Open,
+            };
+            jobs.spawn(async move { (dir, forgejo_list(host, repo, id, st, who).await) });
+            continue;
+        }
         jobs.spawn(async move {
             let mut args = vec!["pr", "list", "--state", state, "--limit", "30", "--json", "number,title,author,url,state,isDraft,headRefName,baseRefName,additions,deletions,updatedAt,reviewDecision,statusCheckRollup"];
             match who {
@@ -238,11 +467,34 @@ pub async fn list(projects: Vec<(String, PathBuf)>, state: State, who: Who) -> L
     out
 }
 
+/// What "Review in a thread" asks the agent, with the commands that read the pull request.
+pub fn review_prompt(p: &Pull) -> String {
+    if site_name(&p.url) == "GitHub" {
+        format!(
+            "Review pull request #{} of {} ({}). Read it with `gh pr view {} --comments` and `gh pr diff {}`, then tell me what is wrong or risky. Do not post anything.",
+            p.number, p.repository, p.title, p.url, p.url
+        )
+    } else {
+        format!(
+            "Review pull request #{n} of {} ({}), at {}. Get its changes with `git fetch origin refs/pull/{n}/head` and read them with `git diff origin/{}...FETCH_HEAD`; read the discussion with `fj pr view {n}`. Then tell me what is wrong or risky. Do not post anything, and do not change the branch that is checked out.",
+            p.repository, p.title, p.url, p.base, n = p.number
+        )
+    }
+}
+
 fn checked(url: &str) -> Result<&str> {
     if url.starts_with("https://") && url.contains("/pull/") { Ok(url) } else { bail!("Not a pull request address: {url}") }
 }
 
+/// `(host, owner/name, number)` when `url` is a pull request on a Forgejo server `fj` knows.
+fn on_forgejo(url: &str) -> Option<(String, String, u64)> {
+    crate::forgejo::pull_address(url, &crate::forgejo::known_hosts())
+}
+
 pub async fn detail(dir: PathBuf, url: String) -> Result<Detail> {
+    if let Some((host, repo, n)) = on_forgejo(&url) {
+        return forgejo_detail(&host, &repo, n, &url).await;
+    }
     let url_ = checked(&url)?;
     let view_args = ["pr", "view", url_, "--json", "body,comments,reviews,files,statusCheckRollup,mergeable"];
     let diff_args = ["pr", "diff", url_];
@@ -252,6 +504,9 @@ pub async fn detail(dir: PathBuf, url: String) -> Result<Detail> {
 }
 
 pub async fn act(dir: PathBuf, url: String, action: Action) -> Result<()> {
+    if let Some((host, repo, n)) = on_forgejo(&url) {
+        return forgejo_act(&host, &repo, n, action).await;
+    }
     let url = checked(&url)?;
     match action {
         Action::Comment(body) => gh(&dir, &["pr", "comment", url, "--body-file", "-"], Some(&body)).await?,
@@ -266,7 +521,8 @@ pub async fn act(dir: PathBuf, url: String, action: Action) -> Result<()> {
 /// Switches the project folder to the pull request's branch. Refuses over
 /// uncommitted work.
 pub async fn checkout(dir: PathBuf, url: String) -> Result<()> {
-    let url = checked(&url)?;
+    let forgejo = on_forgejo(&url);
+    let url = if forgejo.is_some() { url.as_str() } else { checked(&url)? };
     let status = crate::platform::acmd("git").arg("-C").arg(&dir).args(["status", "--porcelain", "--untracked-files=no"]).output().await?;
     if !status.status.success() {
         bail!("This project is not a git repository.");
@@ -274,7 +530,12 @@ pub async fn checkout(dir: PathBuf, url: String) -> Result<()> {
     if !status.stdout.is_empty() {
         bail!("Commit or stash your changes first: checking out would carry them to another branch.");
     }
-    gh(&dir, &["pr", "checkout", url], None).await?;
+    match forgejo {
+        Some((host, repo, n)) => forgejo_checkout(&dir, &host, &repo, n).await?,
+        None => {
+            gh(&dir, &["pr", "checkout", url], None).await?;
+        }
+    }
     Ok(())
 }
 
@@ -289,7 +550,10 @@ pub fn gh_found() -> bool {
 /// (nothing is fetched: the base is as of the last fetch).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
+    /// The forge can be used: `gh` is installed (GitHub), or `fj` is signed in to the server (Forgejo).
     pub gh: bool,
+    /// Where the branch's repository lives; `origin_repo` and `push_repo` are on it.
+    pub forge: Forge,
     /// The branch checked out now.
     pub branch: String,
     /// The remote pushed to: the branch's upstream remote, else `origin`.
@@ -304,10 +568,10 @@ pub struct Outline {
     pub files: Vec<crate::model::FileChange>,
     /// Uncommitted changes in the folder.
     pub uncommitted: Vec<crate::model::FileChange>,
-    /// `owner/name` of the GitHub repository the folder was cloned from (its
-    /// `origin`), the default target. `None` when that is not on GitHub.
+    /// `owner/name` of the repository the folder was cloned from (its `origin`), the
+    /// default target. `None` when that is not on the forge.
     pub origin_repo: Option<String>,
-    /// `owner/name` of the GitHub repository the branch is pushed to (`remote`).
+    /// `owner/name` of the repository the branch is pushed to (`remote`).
     pub push_repo: Option<String>,
     /// The commit where this branch left the base: the target repository must have it.
     pub fork_point: Option<String>,
@@ -421,11 +685,20 @@ pub fn outline(dir: &Path, base: Option<&str>) -> Result<Outline> {
         None => (vec![], vec![]),
     };
     let fork_point = against.as_deref().and_then(|a| git_sync(dir, &["merge-base", a, "HEAD"])).filter(|h| !h.is_empty());
-    let repo_of = |name: &str| git_sync(dir, &["remote", "get-url", name]).as_deref().and_then(github_repo);
-    let origin_repo = repo_of("origin").or_else(|| repo_of(&remote));
-    let push_repo = repo_of(&remote);
+    let hosts = crate::forgejo::known_hosts();
+    let repo_of = |name: &str| git_sync(dir, &["remote", "get-url", name]).as_deref().and_then(|u| forge_repo(u, &hosts));
+    let (pushed, origin) = (repo_of(&remote), repo_of("origin"));
+    // The forge of the remote pushed to decides; a repository elsewhere is not a target.
+    let forge = pushed.as_ref().or(origin.as_ref()).map(|(f, _)| f.clone()).unwrap_or_default();
+    let on_forge = |r: Option<(Forge, String)>| r.filter(|(f, _)| *f == forge).map(|(_, r)| r);
+    let push_repo = on_forge(pushed.clone());
+    let origin_repo = on_forge(origin).or_else(|| push_repo.clone());
     let needs_identity = git_sync(dir, &["var", "GIT_COMMITTER_IDENT"]).is_none();
-    Ok(Outline { gh: gh_found(), branch, remote, base, bases, commits, files, uncommitted: crate::git::changes(dir), origin_repo, push_repo, fork_point, needs_identity })
+    let gh = match &forge {
+        Forge::GitHub => gh_found(),
+        Forge::Forgejo(_) => true,
+    };
+    Ok(Outline { gh, forge, branch, remote, base, bases, commits, files, uncommitted: crate::git::changes(dir), origin_repo, push_repo, fork_point, needs_identity })
 }
 
 // ------------------------------------------------------- the target repository
@@ -455,16 +728,23 @@ fn valid_repo(owner: &str, name: &str) -> bool {
     ok(owner, "-") && ok(name, "-._") && name != "." && name != ".."
 }
 
-/// What was typed as the target: `owner/name` or a GitHub address of it.
-pub fn parse_repo_input(input: &str) -> Result<String, String> {
+/// What was typed as the target: `owner/name` or the forge's address of it.
+pub fn parse_repo_input(input: &str, forge: &Forge) -> Result<String, String> {
     let t = input.trim();
-    if let Some(r) = github_repo(t) {
+    let from_url = match forge {
+        Forge::GitHub => github_repo(t),
+        Forge::Forgejo(host) => crate::forgejo::remote_repo(t, std::slice::from_ref(host)).map(|(_, r)| r),
+    };
+    if let Some(r) = from_url {
         return Ok(r);
     }
     let t = t.trim_end_matches('/').trim_end_matches(".git");
     match t.split_once('/') {
-        Some((o, n)) if !n.contains('/') && valid_repo(o, n) => Ok(format!("{o}/{n}")),
-        _ => Err(format!("“{}” is not a GitHub repository. Write owner/name or paste its github.com address.", input.trim())),
+        Some((o, n)) if !n.contains('/') && !t.contains(':') && valid_repo(o, n) => Ok(format!("{o}/{n}")),
+        _ => Err(match forge {
+            Forge::GitHub => format!("“{t}” is not a GitHub repository. Write owner/name or paste its github.com address."),
+            Forge::Forgejo(host) => format!("“{t}” is not a repository on {host}. Write owner/name or paste its address."),
+        }),
     }
 }
 
@@ -510,7 +790,10 @@ pub fn parse_repo_info(json: &str) -> Result<RepoCheck, String> {
 /// you can see it, is neither archived nor empty, is in the same fork network
 /// as `push_repo` (where the branch goes), and has `fork_point`, the commit the
 /// branch starts from, so it holds this project's history.
-pub async fn check_repo(dir: PathBuf, repo: String, push_repo: Option<String>, fork_point: Option<String>) -> Result<RepoCheck, String> {
+pub async fn check_repo(dir: PathBuf, forge: Forge, repo: String, push_repo: Option<String>, fork_point: Option<String>) -> Result<RepoCheck, String> {
+    if let Forge::Forgejo(host) = forge {
+        return check_forgejo_repo(&host, &repo, push_repo, fork_point).await;
+    }
     let api = |path: String| {
         let dir = dir.clone();
         async move { gh(&dir, &["api", &path], None).await.map_err(|e| e.to_string()) }
@@ -545,6 +828,57 @@ pub async fn check_repo(dir: PathBuf, repo: String, push_repo: Option<String>, f
     let names = api(format!("repos/{}/branches?per_page=100", check.repo)).await?;
     check.branches = serde_json::from_str::<Value>(&names).ok().and_then(|v| v.as_array().map(|a| a.iter().map(|b| text(&b["name"])).filter(|n| !n.is_empty()).collect())).unwrap_or_default();
     // The default branch first, then the rest as GitHub lists them.
+    check.branches.retain(|b| b != &check.default_branch);
+    check.branches.insert(0, check.default_branch.clone());
+    Ok(check)
+}
+
+/// Reads a Forgejo `repos/{repo}` answer; refuses what cannot take a pull request.
+pub fn parse_forgejo_repo(v: &Value, host: &str) -> Result<RepoCheck, String> {
+    let repo = text(&v["full_name"]);
+    if repo.is_empty() {
+        return Err(format!("{host} did not describe the repository."));
+    }
+    if v["archived"].as_bool() == Some(true) {
+        return Err(format!("{repo} is archived: it takes no pull requests."));
+    }
+    let default_branch = text(&v["default_branch"]);
+    if default_branch.is_empty() || v["empty"].as_bool() == Some(true) {
+        return Err(format!("{repo} is empty: it has no branch to merge into."));
+    }
+    let fork_of = Some(text(&v["parent"]["full_name"])).filter(|s| !s.is_empty());
+    let push = v["permissions"]["push"].as_bool().unwrap_or(false);
+    let network = fork_of.clone().unwrap_or_else(|| repo.clone());
+    Ok(RepoCheck { url: text(&v["html_url"]), repo, default_branch, branches: vec![], network, fork_of, push, can_push_branch: push })
+}
+
+/// `check_repo` for a Forgejo server. Forks are related when one is the other's parent or they
+/// share one.
+async fn check_forgejo_repo(host: &str, repo: &str, push_repo: Option<String>, fork_point: Option<String>) -> Result<RepoCheck, String> {
+    let get = |path: String| async move { crate::forgejo::get(host, &path).await.map_err(|e| format!("{e:#}")) };
+    let mut check = match get(format!("repos/{repo}")).await {
+        Ok(v) => parse_forgejo_repo(&v, host)?,
+        Err(e) if e.contains("not found") => return Err(format!("{repo} was not found on {host}, or your fj sign-in cannot see it.")),
+        Err(e) => return Err(e),
+    };
+    let Some(push) = push_repo else {
+        return Err(format!("Your branch is pushed to a remote that is not on {host}, so {host} cannot open a pull request from it."));
+    };
+    if !push.eq_ignore_ascii_case(&check.repo) {
+        let pushed = parse_forgejo_repo(&get(format!("repos/{push}")).await?, host)?;
+        let related = [Some(&pushed.repo), pushed.fork_of.as_ref()].into_iter().flatten().any(|a| [Some(&check.repo), check.fork_of.as_ref()].into_iter().flatten().any(|b| a.eq_ignore_ascii_case(b)));
+        if !related {
+            return Err(format!("{} is not related to {push}, where your branch is pushed: pull requests open within one repository and its forks.", check.repo));
+        }
+        check.can_push_branch = pushed.push;
+    }
+    if let Some(sha) = fork_point
+        && get(format!("repos/{}/git/commits/{sha}", check.repo)).await.is_err()
+    {
+        return Err(format!("{} does not have the commit your branch starts from ({}): it is not this project's repository.", check.repo, &sha[..sha.len().min(7)]));
+    }
+    let names = get(format!("repos/{}/branches?limit=100", check.repo)).await?;
+    check.branches = names.as_array().map(|a| a.iter().map(|b| text(&b["name"])).filter(|n| !n.is_empty()).collect()).unwrap_or_default();
     check.branches.retain(|b| b != &check.default_branch);
     check.branches.insert(0, check.default_branch.clone());
     Ok(check)
@@ -634,16 +968,19 @@ pub async fn github_identity(dir: PathBuf) -> Result<(String, String)> {
 /// Why a plan cannot run, before anything is changed.
 pub fn check_plan(outline: &Outline, plan: &Plan) -> Result<(), String> {
     if !outline.gh {
-        return Err("The GitHub CLI (gh) was not found. Install it from cli.github.com and sign in with gh auth login.".into());
+        return Err(match &outline.forge {
+            Forge::GitHub => "The GitHub CLI (gh) was not found. Install it from cli.github.com and sign in with gh auth login.".into(),
+            Forge::Forgejo(host) => format!("Not signed in to {host}. Run: fj -H {host} auth login"),
+        });
     }
     if plan.title.trim().is_empty() {
         return Err("Give the pull request a title.".into());
     }
     if plan.repo.trim().is_empty() {
-        return Err("Pick the GitHub repository the pull request goes to.".into());
+        return Err(format!("Pick the {} repository the pull request goes to.", outline.forge.name()));
     }
     if outline.push_repo.is_none() {
-        return Err(format!("Your branch is pushed to {}, which is not on GitHub.", outline.remote));
+        return Err(format!("Your branch is pushed to {}, which is not on {}.", outline.remote, outline.forge.name()));
     }
     if plan.base.trim().is_empty() {
         return Err("Pick the branch to merge into.".into());
@@ -729,6 +1066,21 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         git_run(&dir, &args, 60).await.map_err(moved)?;
     }
     let refspec = format!("HEAD:refs/heads/{branch}");
+    if let Forge::Forgejo(host) = &outline.forge {
+        if plan.via_fork {
+            return Err(moved(anyhow::anyhow!("You cannot push to {}. Fork it on {host}, add your fork as a remote, push your branch there and try again.", plan.repo)));
+        }
+        git_run(&dir, &["push", "-u", &outline.remote, &refspec], 180).await.map_err(moved)?;
+        let head = match outline.push_repo.as_deref().and_then(|p| p.split_once('/')) {
+            Some((owner, _)) if !outline.push_repo.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&plan.repo)) => format!("{owner}:{branch}"),
+            _ => branch.clone(),
+        };
+        // Forgejo marks a draft by its title.
+        let title = if plan.draft { format!("WIP: {}", plan.title.trim()) } else { plan.title.trim().to_owned() };
+        let body = serde_json::json!({ "base": plan.base, "head": head, "title": title, "body": plan.body });
+        let made = crate::forgejo::json(host, "POST", &format!("repos/{}/pulls", plan.repo), Some(&body)).await?;
+        return Some(text(&made["html_url"])).filter(|u| u.starts_with("https://")).with_context(|| format!("{host} did not say where the pull request is"));
+    }
     // The repository the branch ends up in, for naming the head.
     let pushed_to = if plan.via_fork {
         let upstream = outline.push_repo.clone().unwrap_or_default();
@@ -891,12 +1243,12 @@ mod tests {
         }
         assert_eq!(github_repo("https://gitlab.com/o/r.git"), None);
         assert_eq!(github_repo("https://github.com/o"), None);
-        assert_eq!(parse_repo_input(" staraepp/polaris ").unwrap(), "staraepp/polaris");
-        assert_eq!(parse_repo_input("https://github.com/staraepp/polaris/pulls").unwrap(), "staraepp/polaris");
-        assert!(parse_repo_input("polaris").is_err());
-        assert!(parse_repo_input("a/b/c").is_err());
-        assert!(parse_repo_input("-x/y").is_err());
-        assert!(parse_repo_input("o/r; rm").is_err());
+        assert_eq!(parse_repo_input(" staraepp/polaris ", &Forge::GitHub).unwrap(), "staraepp/polaris");
+        assert_eq!(parse_repo_input("https://github.com/staraepp/polaris/pulls", &Forge::GitHub).unwrap(), "staraepp/polaris");
+        assert!(parse_repo_input("polaris", &Forge::GitHub).is_err());
+        assert!(parse_repo_input("a/b/c", &Forge::GitHub).is_err());
+        assert!(parse_repo_input("-x/y", &Forge::GitHub).is_err());
+        assert!(parse_repo_input("o/r; rm", &Forge::GitHub).is_err());
     }
 
     #[test]
@@ -1024,5 +1376,101 @@ mod tests {
         assert_eq!(d.notes.iter().map(|n| n.author.as_str()).collect::<Vec<_>>(), ["d", "c"]);
         assert_eq!(d.checks, [("ci".to_owned(), Checks::Failing)]);
         assert!(checked("--repo=x").is_err() && checked(&p.url).is_ok());
+    }
+
+    #[test]
+    fn forgejo_lists_follow_state_and_who() {
+        let list: Value = serde_json::from_str(
+            r#"[
+            {"number":3,"title":"WIP: Faster search","user":{"login":"arthur"},"html_url":"https://git.buwryy.net/a/p/pulls/3","state":"open","merged":false,
+             "head":{"ref":"search","sha":"abc"},"base":{"ref":"main"},"additions":5,"deletions":1,"updated_at":"2026-12-01T10:00:00Z","requested_reviewers":[{"login":"buwryy"}]},
+            {"number":2,"title":"Docs","user":{"login":"buwryy"},"html_url":"https://git.buwryy.net/a/p/pulls/2","state":"closed","merged":true,"head":{"ref":"docs"},"base":{"ref":"main"}},
+            {"number":1,"title":"Old","user":{"login":"arthur"},"html_url":"https://git.buwryy.net/a/p/pulls/1","state":"closed","merged":false,"head":{"ref":"old"},"base":{"ref":"main"}}
+        ]"#,
+        )
+        .unwrap();
+        let open = filter_forgejo(&list, "pid", "a/p", State::Open, Who::Everyone, "");
+        assert_eq!(open.len(), 1);
+        let p = &open[0];
+        assert_eq!((p.number, p.author.as_str(), p.state.as_str(), p.draft, p.head.as_str(), p.additions), (3, "arthur", "open", true, "search", 5));
+        assert_eq!(p.repository, "a/p");
+        assert!(p.updated_at > 0);
+        assert_eq!(filter_forgejo(&list, "pid", "a/p", State::Merged, Who::Everyone, "")[0].state, "merged");
+        assert_eq!(filter_forgejo(&list, "pid", "a/p", State::Closed, Who::Everyone, "")[0].number, 1);
+        assert_eq!(filter_forgejo(&list, "pid", "a/p", State::Open, Who::ReviewRequested, "buwryy").len(), 1);
+        assert!(filter_forgejo(&list, "pid", "a/p", State::Open, Who::Mine, "buwryy").is_empty());
+    }
+
+    #[test]
+    fn forgejo_details_read_notes_checks_and_files() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let d = parse_forgejo_detail(
+            &v(r#"{"body":"Why","mergeable":false}"#),
+            &v(r#"[{"user":{"login":"a"},"body":"looks good","created_at":"2026-12-02T00:00:00Z"}]"#),
+            &v(r#"[{"user":{"login":"b"},"state":"APPROVED","body":"","submitted_at":"2026-12-01T00:00:00Z"},{"user":{"login":"c"},"state":"PENDING","body":"x"}]"#),
+            &v(r#"[{"filename":"src/a.rs","additions":3,"deletions":2}]"#),
+            &v(r#"{"state":"failure","statuses":[{"context":"ci/build","status":"failure"},{"context":"lint","status":"success"}]}"#),
+            "https://h/o/r/pulls/1",
+            "diff".into(),
+        );
+        assert_eq!(d.mergeable, "CONFLICTING");
+        assert_eq!(d.notes.iter().map(|n| (n.author.as_str(), n.kind.as_str())).collect::<Vec<_>>(), vec![("b", "approved"), ("a", "commented")]);
+        assert_eq!(d.checks, vec![("ci/build".to_owned(), Checks::Failing), ("lint".to_owned(), Checks::Passing)]);
+        assert_eq!(d.files, vec![("src/a.rs".to_owned(), 3, 2)]);
+    }
+
+    #[test]
+    fn forgejo_repositories_are_checked() {
+        let v = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        let ok = parse_forgejo_repo(&v(r#"{"full_name":"a/p","default_branch":"main","empty":false,"permissions":{"push":true},"parent":null,"html_url":"https://h/a/p"}"#), "h").unwrap();
+        assert_eq!((ok.repo.as_str(), ok.default_branch.as_str(), ok.push, ok.fork_of.clone()), ("a/p", "main", true, None));
+        let fork = parse_forgejo_repo(&v(r#"{"full_name":"me/p","default_branch":"main","permissions":{"push":false},"parent":{"full_name":"a/p"}}"#), "h").unwrap();
+        assert_eq!(fork.fork_of.as_deref(), Some("a/p"));
+        assert!(parse_forgejo_repo(&v(r#"{"full_name":"a/p","default_branch":"main","empty":true}"#), "h").unwrap_err().contains("empty"));
+        assert!(parse_forgejo_repo(&v(r#"{"full_name":"a/p","archived":true,"default_branch":"main"}"#), "h").unwrap_err().contains("archived"));
+    }
+
+    #[test]
+    fn forges_from_remotes_and_input() {
+        let hosts = vec!["git.buwryy.net".to_owned()];
+        assert_eq!(forge_repo("https://github.com/o/r.git", &hosts), Some((Forge::GitHub, "o/r".into())));
+        assert_eq!(forge_repo("git@git.buwryy.net:a/p.git", &hosts), Some((Forge::Forgejo("git.buwryy.net".into()), "a/p".into())));
+        assert_eq!(forge_repo("https://gitlab.com/o/r", &hosts), None);
+        let fj = Forge::Forgejo("git.buwryy.net".into());
+        assert_eq!(parse_repo_input("https://git.buwryy.net/a/p", &fj), Ok("a/p".into()));
+        assert_eq!(parse_repo_input("a/p", &fj), Ok("a/p".into()));
+        assert!(parse_repo_input("https://github.com/o/r", &fj).unwrap_err().contains("git.buwryy.net"));
+        assert_eq!(parse_repo_input("https://github.com/o/r", &Forge::GitHub), Ok("o/r".into()));
+        assert_eq!(fj.repo_url("a/p"), "https://git.buwryy.net/a/p");
+        assert_eq!(site_name("https://git.buwryy.net/a/p/pulls/1"), "git.buwryy.net");
+        assert_eq!(site_name("https://github.com/o/r/pull/1"), "GitHub");
+    }
+
+    #[test]
+    fn review_prompts_name_the_forge_tools() {
+        let p = Pull { number: 4, repository: "a/p".into(), title: "T".into(), base: "main".into(), url: "https://git.buwryy.net/a/p/pulls/4".into(), ..gh_pull() };
+        let f = review_prompt(&p);
+        assert!(f.contains("refs/pull/4/head") && f.contains("fj pr view 4") && !f.contains("gh pr"));
+        assert!(review_prompt(&gh_pull()).contains("gh pr diff"));
+    }
+
+    fn gh_pull() -> Pull {
+        Pull {
+            project_id: "p".into(),
+            repository: "o/r".into(),
+            number: 1,
+            title: "T".into(),
+            author: "a".into(),
+            url: "https://github.com/o/r/pull/1".into(),
+            state: "open".into(),
+            draft: false,
+            head: "h".into(),
+            base: "main".into(),
+            additions: 0,
+            deletions: 0,
+            updated_at: 0,
+            review: String::new(),
+            checks: Checks::None,
+        }
     }
 }

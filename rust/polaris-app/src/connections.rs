@@ -5,7 +5,7 @@ use crate::settings_view::{card, setting_row, small_button};
 use crate::theme::Tokens;
 use crate::uifont::text;
 use crate::view::*;
-use iced::widget::{Column, column, container, row, text_input};
+use iced::widget::{Column, column, container, row};
 use iced::{Alignment, Length, Task};
 use polaris_core::model::{Project, SshHost, new_id};
 use polaris_core::remote::{Remote, check_dir, check_target, probe};
@@ -142,15 +142,9 @@ impl App {
 
     pub fn s_connections(&self, t: Tokens) -> Column<'_, Msg> {
         let field = |hint: &'static str, value: &str, width: Length, on: Box<dyn Fn(String) -> Msg>, submit: Msg| -> El<'_> {
-            text_input(hint, value)
-                .font(crate::uifont::current())
-                .on_input(on)
-                .on_submit(submit)
-                .size(t.s(13.0))
-                .padding([7, 10])
-                .width(width)
-                .style(move |_, s| input_style(t, s))
-                .into()
+            crate::fields::input(hint, value, on, |i| {
+                i.font(crate::uifont::current()).on_submit(submit).size(t.s(13.0)).padding([7, 10]).width(width).style(move |_, s| input_style(t, s))
+            })
         };
         let typed = |f: Field| -> Box<dyn Fn(String) -> Msg> { Box::new(move |v| Msg::Conn(ConnMsg::Type(f, v))) };
         let add = Msg::Conn(ConnMsg::Add);

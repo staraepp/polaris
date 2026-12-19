@@ -252,8 +252,46 @@ fn resize_edges<'a>() -> El<'a> {
 
 /// Offset that keeps thinking-line toggles apart from "Worked for" toggles in `expanded`.
 const THINK_KEY: usize = 1_000_000;
+/// Offset for a whole turn's fold toggle in `expanded` (2_000_000 is the panel's steps).
+const TURN_KEY: usize = 3_000_000;
+
+fn is_work(m: &Message) -> bool {
+    matches!(m, Message::Tool { .. } | Message::Thinking { .. })
+}
+
+/// The parts of a turn (`lo..hi`, after its prompt) a folded turn hides: everything but its latest
+/// step or message (its last answer once finished), file changes and errors.
+fn folded_away(msgs: &[Message], lo: usize, hi: usize, finished: bool) -> Vec<std::ops::Range<usize>> {
+    let mut units = Vec::new();
+    let mut i = lo;
+    while i < hi {
+        let mut j = i + 1;
+        if is_work(&msgs[i]) {
+            while j < hi && is_work(&msgs[j]) {
+                j += 1;
+            }
+        }
+        if !matches!(msgs[i], Message::Worked { .. }) {
+            units.push(i..j);
+        }
+        i = j;
+    }
+    let answer = finished.then(|| units.iter().rposition(|u| matches!(msgs[u.start], Message::Assistant { .. }))).flatten();
+    let Some(keep) = answer.or(units.len().checked_sub(1)) else { return units };
+    units
+        .into_iter()
+        .enumerate()
+        .filter(|(k, u)| *k != keep && !matches!(msgs[u.start], Message::Changes { .. } | Message::Error { .. }))
+        .map(|(_, u)| u)
+        .collect()
+}
 
 impl App {
+    /// The window: the page, with every text field's Ctrl+V reading the system clipboard.
+    pub fn window_view(&self) -> El<'_> {
+        crate::fields::root(self.view())
+    }
+
     pub fn view(&self) -> El<'_> {
         let t = self.tokens();
         crate::mascot::set(self.settings().mascot);
@@ -562,12 +600,9 @@ impl App {
             .spacing(6)
             .padding([4, 8]),
             Menu::Rename(name) => column![
-                text_input("Project name", name).font(crate::uifont::current())
-                    .on_input(Msg::RenameInput)
-                    .on_submit(Msg::RenameSubmit)
-                    .size(t.s(13.0))
-                    .padding(6)
-                    .style(move |_, s| input_style(t, s)),
+                crate::fields::input("Project name", name, Msg::RenameInput, |i| {
+                    i.font(crate::uifont::current()).on_submit(Msg::RenameSubmit).size(t.s(13.0)).padding(6).style(move |_, s| input_style(t, s))
+                }),
                 item("Save".into(), Msg::RenameSubmit, false),
             ]
             .spacing(6)
@@ -793,10 +828,48 @@ impl App {
                     .flat(Some(t.accent), t.border, t.muted_foreground, 8.0),
             );
         }
-        let is_work = |m: &Message| matches!(m, Message::Tool { .. } | Message::Thinking { .. });
         let mut i = start;
+        // Ranges of the current turn folded out of sight.
+        let mut hide: Vec<std::ops::Range<usize>> = Vec::new();
         while i < n {
             let m = &thread.messages[i];
+            // A turn starts after its prompt: fold it to its latest step or message (its answer once done).
+            if !matches!(m, Message::User { .. }) && (i == start || matches!(thread.messages[i - 1], Message::User { .. })) {
+                let hi = thread.messages[i..].iter().position(|m| matches!(m, Message::User { .. })).map_or(n, |p| i + p);
+                let turn = &thread.messages[i..hi];
+                let secs = turn.iter().find_map(|m| if let Message::Worked { secs } = m { Some(*secs) } else { None });
+                let folded = folded_away(&thread.messages, i, hi, secs.is_some());
+                let open = self.expanded.contains(&(thread.id.clone(), TURN_KEY + i));
+                let toggle = Msg::ToggleWork(thread.id.clone(), TURN_KEY + i);
+                let chevron = icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground);
+                if let Some(secs) = secs.filter(|_| !folded.is_empty() || turn.iter().any(is_work)) {
+                    let label = if secs >= 60 { format!("Worked for {}m {}s", secs / 60, secs % 60) } else { format!("Worked for {secs}s") };
+                    msgs = msgs.push(
+                        column![
+                            button(row![text(label).size(t.s(12.0)).color(t.muted_foreground), chevron].spacing(4).align_y(Alignment::Center))
+                                .on_press(toggle)
+                                .padding([3, 8])
+                                .flat(None, t.accent, t.muted_foreground, 8.0),
+                            container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)),
+                        ]
+                        .spacing(8),
+                    );
+                } else if secs.is_none() && !folded.is_empty() {
+                    let k = folded.len();
+                    let label = if open { "Hide earlier steps".to_owned() } else { format!("{k} earlier step{}", if k == 1 { "" } else { "s" }) };
+                    msgs = msgs.push(
+                        button(row![text(label).size(t.s(11.0)).color(t.muted_foreground), chevron].spacing(4).align_y(Alignment::Center))
+                            .on_press(toggle)
+                            .padding([2, 8])
+                            .flat(None, t.accent, t.muted_foreground, 8.0),
+                    );
+                }
+                hide = if open { Vec::new() } else { folded };
+            }
+            if hide.iter().any(|r| r.contains(&i)) {
+                i += 1;
+                continue;
+            }
             if is_work(m) {
                 let mut j = i;
                 while j < n && is_work(&thread.messages[j]) {
@@ -810,34 +883,18 @@ impl App {
                 let open = self.expanded.contains(&(thread.id.clone(), i));
                 let items = &thread.messages[i..j];
                 let toggle = Msg::ToggleWork(thread.id.clone(), i);
-                if let Some(secs) = secs {
-                    // Only the turn's first group carries the "Worked for" header.
-                    let first_in_turn = !thread.messages[..i].iter().rev().take_while(|m| !matches!(m, Message::User { .. })).any(is_work);
+                if secs.is_some() {
                     let mut block = Column::new().spacing(8);
-                    if first_in_turn {
-                        let label = if secs >= 60 { format!("Worked for {}m {}s", secs / 60, secs % 60) } else { format!("Worked for {secs}s") };
-                        block = block.push(
-                            button(
-                                row![text(label).size(t.s(12.0)).color(t.muted_foreground), icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground)]
-                                    .spacing(4)
-                                    .align_y(Alignment::Center),
-                            )
-                            .on_press(toggle.clone())
-                            .padding([3, 8])
-                            .flat(None, t.accent, t.muted_foreground, 8.0),
-                        );
-                        block = block.push(container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)));
-                    }
                     block = block.push(self.work_summary(t, items, open, toggle));
                     if open {
-                        block = block.push(crate::anim::grow(self.work_list(t, &thread.id, i, items)));
+                        block = block.push(crate::anim::grow(self.work_list(t, thread, i, items)));
                     }
                     msgs = msgs.push(block);
                 } else {
                     // Still running: one small, dim line with what it is doing now; a click lists every step.
                     let mut block = Column::new().spacing(4).push(self.work_now(t, items, open, toggle));
                     if open {
-                        block = block.push(self.work_list(t, &thread.id, i, items));
+                        block = block.push(self.work_list(t, thread, i, items));
                     }
                     msgs = msgs.push(block);
                 }
@@ -845,7 +902,13 @@ impl App {
                 continue;
             }
             if !matches!(m, Message::Worked { .. }) {
-                let el = self.message(t, &thread.id, m, cache.and_then(|c| c.get(i)).and_then(|c| c.as_ref()));
+                let mut el = self.message(t, &thread.id, m, cache.and_then(|c| c.get(i)).and_then(|c| c.as_ref()));
+                // A prompt that got no answer can be copied to send again.
+                if let Message::User { text: s, .. } = m {
+                    if !s.is_empty() && send_failed(&thread.messages, i) {
+                        el = column![el, row![space::horizontal(), copy_button(t, s, self.copied.as_deref(), "Copy")]].spacing(4).into();
+                    }
+                }
                 msgs = msgs.push(crate::anim::reveal(el, t.background, 14.0).rise(10.0).duration(0.26));
             }
             i += 1;
@@ -910,11 +973,23 @@ impl App {
     }
 
     /// Every step of a group: compact rows, thinking folded to one line.
-    fn work_list<'a>(&'a self, t: Tokens, thread_id: &str, start: usize, items: &'a [Message]) -> El<'a> {
+    fn work_list<'a>(&'a self, t: Tokens, thread: &'a Thread, start: usize, items: &'a [Message]) -> El<'a> {
+        let thread_id = thread.id.as_str();
         let mut list = Column::new().spacing(2).padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 10.0 });
         for (k, m) in items.iter().enumerate() {
             let el: El<'a> = match m {
-                Message::Thinking { text: s } => self.thinking_line(t, thread_id, start + k, s),
+                // Only the turn's latest thought shows; the older ones open under it.
+                Message::Thinking { text: s } => {
+                    let thoughts = turn_thoughts(&thread.messages, start + k);
+                    if thoughts.last() != Some(&(start + k)) {
+                        continue;
+                    }
+                    let older = thoughts[..thoughts.len() - 1]
+                        .iter()
+                        .filter_map(|&j| if let Message::Thinking { text } = &thread.messages[j] { Some(text.as_str()) } else { None })
+                        .collect();
+                    self.thinking_line(t, thread_id, start + k, s, older)
+                }
                 Message::Tool { name, summary, output, is_error, .. } => {
                     let status: El<'a> = match (output, is_error) {
                         (None, _) => text("…").size(t.s(11.0)).color(t.muted_foreground).into(),
@@ -939,8 +1014,8 @@ impl App {
         list.into()
     }
 
-    /// The model's thinking, folded to one line; a click opens the full text.
-    fn thinking_line<'a>(&'a self, t: Tokens, thread_id: &str, idx: usize, s: &'a str) -> El<'a> {
+    /// The model's latest thinking, folded to one line; a click opens its full text and the turn's older thoughts.
+    fn thinking_line<'a>(&'a self, t: Tokens, thread_id: &str, idx: usize, s: &'a str, older: Vec<&'a str>) -> El<'a> {
         let key = (thread_id.to_owned(), THINK_KEY + idx);
         let open = self.expanded.contains(&key);
         let preview: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -949,6 +1024,7 @@ impl App {
                 icon(if open { "chevron-down" } else { "chevron-right" }, t.s(12.0), t.muted_foreground),
                 text("Thinking").size(t.s(12.0)).color(t.muted_foreground),
                 text(if open { String::new() } else { clip_chars(&preview, 240) }).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
+                text(if older.is_empty() || open { String::new() } else { format!("+{} earlier", older.len()) }).size(t.s(10.0)).color(Color { a: 0.7, ..t.muted_foreground }),
             ]
             .spacing(6)
             .align_y(Alignment::Start),
@@ -958,7 +1034,13 @@ impl App {
         .width(Length::Fill)
         .flat(None, t.accent, t.muted_foreground, 8.0);
         if open {
-            column![head, container(text(s.trim()).size(t.s(12.0)).color(t.muted_foreground)).padding([0, 8])].spacing(2).into()
+            let dim = Color { a: t.muted_foreground.a * 0.7, ..t.muted_foreground };
+            let mut col = column![head].spacing(6);
+            for o in older {
+                col = col.push(container(text(o.trim()).size(t.s(12.0)).color(dim)).padding([0, 8]));
+                col = col.push(container(space().height(1)).width(Length::Fill).style(move |_| surface(t.border, Color::TRANSPARENT, 0.0)));
+            }
+            col.push(container(text(s.trim()).size(t.s(12.0)).color(t.muted_foreground)).padding([0, 8])).into()
         } else {
             head.into()
         }
@@ -1120,6 +1202,7 @@ impl App {
                 value: t.foreground,
                 selection: t.primary_subtle,
             });
+        let editor = crate::fields::editor(editor, &format!("composer:{}", thread.id), &self.editor, Msg::Editor);
 
         // A narrow chat (the project panel is open) keeps the icons and drops labels, so Send stays in view.
         let width = self.chat_width();
@@ -1428,9 +1511,66 @@ mod work_tests {
         assert_eq!(work_sentence(&items).1, "Edited 2 files and ran 1 search");
         assert_eq!(work_sentence(&[Message::Thinking { text: "x".into() }]).1, "Thought");
     }
+
+    #[test]
+    fn only_the_turns_latest_thought_leads() {
+        let think = || Message::Thinking { text: "x".into() };
+        let user = || Message::User { text: "go".into(), attachments: vec![] };
+        let msgs = vec![user(), think(), tool("Bash"), think(), user(), think()];
+        assert_eq!(turn_thoughts(&msgs, 1), vec![1, 3]);
+        assert_eq!(turn_thoughts(&msgs, 3), vec![1, 3]);
+        assert_eq!(turn_thoughts(&msgs, 5), vec![5]);
+    }
+
+    #[test]
+    fn turns_fold_to_their_latest_part() {
+        let say = |s: &str| Message::Assistant { text: s.into() };
+        let err = Message::Error { text: "boom".into() };
+        // Running: only the last part shows; errors always do.
+        let msgs = vec![tool("Bash"), say("a"), err.clone(), tool("Read"), tool("Bash")];
+        assert_eq!(folded_away(&msgs, 0, 5, false), vec![0..1, 1..2]);
+        // Finished: the last answer shows, the steps after it fold away too.
+        let msgs = vec![tool("Bash"), say("a"), tool("Read"), say("done"), tool("Bash"), Message::Worked { secs: 3 }];
+        assert_eq!(folded_away(&msgs, 0, 6, true), vec![0..1, 1..2, 2..3, 4..5]);
+        // Finished with no answer: the last steps show.
+        let msgs = vec![tool("Bash"), Message::Worked { secs: 3 }];
+        assert!(folded_away(&msgs, 0, 2, true).is_empty());
+    }
+
+    #[test]
+    fn failed_sends_are_spotted() {
+        let user = || Message::User { text: "go".into(), attachments: vec![] };
+        let err = || Message::Error { text: "boom".into() };
+        let reply = || Message::Assistant { text: "ok".into() };
+        assert!(send_failed(&[user(), err()], 0));
+        assert!(!send_failed(&[user(), reply(), err()], 0));
+        assert!(!send_failed(&[user()], 0), "still running is not failed");
+        assert!(!send_failed(&[user(), user(), err()], 0));
+    }
 }
 
 /// A small Copy button; shows "Copied" while `text` is the last thing copied.
+/// Indexes of the thinking messages in the turn that holds `idx` (a turn runs from one user message to the next).
+fn turn_thoughts(msgs: &[Message], idx: usize) -> Vec<usize> {
+    let is_user = |m: &Message| matches!(m, Message::User { .. });
+    let lo = msgs[..idx].iter().rposition(is_user).map_or(0, |p| p + 1);
+    let hi = msgs[idx..].iter().position(is_user).map_or(msgs.len(), |p| idx + p);
+    (lo..hi).filter(|&k| matches!(msgs[k], Message::Thinking { .. })).collect()
+}
+
+/// Whether the user message at `idx` failed: its turn ended in an error before any answer.
+fn send_failed(msgs: &[Message], idx: usize) -> bool {
+    let mut error = false;
+    for m in msgs[idx + 1..].iter().take_while(|m| !matches!(m, Message::User { .. })) {
+        match m {
+            Message::Assistant { .. } => return false,
+            Message::Error { .. } => error = true,
+            _ => {}
+        }
+    }
+    error
+}
+
 fn copy_button<'a>(t: Tokens, text_to_copy: &str, copied: Option<&str>, label: &'static str) -> El<'a> {
     let done = copied == Some(text_to_copy);
     let (ic, word) = if done { ("check", "Copied") } else { ("copy", label) };

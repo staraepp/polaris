@@ -5,7 +5,7 @@ use crate::icons::icon;
 use crate::theme::Tokens;
 use crate::view::*;
 use polaris_core::model::Doc;
-use iced::widget::{Column, button, column, container, row, text_editor, text_input};
+use iced::widget::{Column, button, column, container, row, text_editor};
 use crate::uifont::{Wrapping, text};
 use iced::{Alignment, Background, Border, Color, Length, Padding};
 
@@ -76,18 +76,18 @@ impl App {
         let editor: El<'_> = match self.active_doc.as_deref().and_then(|id| self.store.state.docs.iter().find(|d| d.id == id)) {
             Some(d) => column![
                 row![
-                    text_input("Title", &d.title).font(crate::uifont::current()).on_input(Msg::DocTitle).size(t.s(20.0)).padding(0).style(move |_, _| iced::widget::text_input::Style {
+                    crate::fields::input("Title", &d.title, Msg::DocTitle, |i| i.font(crate::uifont::current()).size(t.s(20.0)).padding(0).style(move |_, _| iced::widget::text_input::Style {
                         background: Background::Color(Color::TRANSPARENT),
                         border: Border::default(),
                         icon: t.muted_foreground,
                         placeholder: t.muted_foreground,
                         value: t.foreground,
                         selection: t.primary_subtle,
-                    }),
+                    })),
                     button(icon("trash", t.s(15.0), t.muted_foreground)).on_press(Msg::DeleteDoc(d.id.clone())).padding(6).flat(None, t.error_surface, t.muted_foreground, 6.0),
                 ]
                 .align_y(Alignment::Center),
-                text_editor(&self.doc_editor).font(crate::uifont::current())
+                crate::fields::editor(text_editor(&self.doc_editor).font(crate::uifont::current())
                     .placeholder("Write here…")
                     .on_action(Msg::DocEditor)
                     .size(t.s(14.0))
@@ -98,7 +98,7 @@ impl App {
                         placeholder: t.muted_foreground,
                         value: t.foreground,
                         selection: t.primary_subtle,
-                    }),
+                    }), &format!("doc:{}", d.id), &self.doc_editor, Msg::DocEditor),
             ]
             .spacing(12)
             .into(),

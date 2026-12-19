@@ -64,7 +64,7 @@ pub fn run() -> iced::Result {
         Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
     });
     let (w, h) = forced.or(saved.filter(|(w, h)| *w >= 480.0 && *h >= 360.0)).unwrap_or((1280.0, 820.0));
-    iced::application(App::new, App::update, App::view)
+    iced::application(App::new, App::update, App::window_view)
         .title("Polaris Rust")
         .theme(|app: &App| app.tokens().iced_theme())
         .subscription(App::subscription)
@@ -1562,7 +1562,12 @@ impl App {
                 }
             }
             Msg::AddFinished(Ok(path)) => {
-                self.add = None;
+                // A clone that worked is offered again next time.
+                if let Some(AddProject { source: Some(AddSource::Clone(host)), input, .. }) = self.add.take()
+                    && let Ok(url) = polaris_core::clone::clone_url(host, &input)
+                {
+                    self.store.state.note_clone(&url);
+                }
                 match self.store.add_project(&path) {
                     Ok(id) => {
                         self.page = Page::Chat;
@@ -2264,9 +2269,14 @@ impl App {
             self.notice = Some("Attachments cannot be sent to a project on another machine yet. Remove them to send.".into());
             return Task::none();
         }
-        self.editor = text_editor::Content::new();
-        let attachments = std::mem::take(&mut self.attachments);
-        self.start_turn(thread_id, prompt, attachments)
+        // The box clears only once the prompt is in the thread: a send that fails keeps the text.
+        let before = self.thread(&thread_id).map_or(0, |t| t.messages.len());
+        let task = self.start_turn(thread_id.clone(), prompt, self.attachments.clone());
+        if self.thread(&thread_id).is_some_and(|t| t.messages.len() > before) {
+            self.editor = text_editor::Content::new();
+            self.attachments.clear();
+        }
+        task
     }
 
     /// Sends a prompt in a thread, whether or not it is the one on screen.
