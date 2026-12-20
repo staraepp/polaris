@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 pub const DIM: std::ops::RangeInclusive<u32> = 30..=90;
 const BLUR_MAX: u32 = 24;
+/// How solid a transparent window may be, percent: never so thin that text is lost.
+const OPACITY: std::ops::RangeInclusive<u32> = 20..=95;
 pub(crate) const MATUGEN_THEME_ID: &str = "matugen-live";
 const IMAGE_MAX_BYTES: u64 = 25 * 1024 * 1024;
 /// The editable colors, in the order shown.
@@ -28,6 +30,15 @@ const ROLES: [(&str, &str); 10] = [
     ("sidebar", "Sidebar"),
     ("sidebarRowActive", "Selected row"),
 ];
+
+/// Blur is the desktop's work; winit can ask for it on macOS and over KDE's Wayland protocol.
+const BLUR_NOTE: &str = if cfg!(target_os = "windows") {
+    "Not available on Windows yet: the window is see-through without blur."
+} else if cfg!(target_os = "macos") {
+    "Takes effect after a restart."
+} else {
+    "Takes effect after a restart, on KDE Plasma (Wayland). Hyprland and some other desktops blur see-through windows by their own settings instead."
+};
 
 #[derive(Debug, Clone)]
 pub enum LookMsg {
@@ -46,6 +57,10 @@ pub enum LookMsg {
     Dim(u32),
     Blur(u32),
     ApplyBlur,
+    /// Transparent mode, how solid it is, and blur behind the window.
+    Transparent(bool),
+    Opacity(u32),
+    GlassBlur(bool),
     Ready(Option<image::Handle>),
     /// Your own sidebar banner.
     PickBanner,
@@ -113,10 +128,17 @@ impl App {
         }
     }
 
-    /// The picture to draw behind the window, when one should show.
+    /// The picture to draw behind the window, when one should show. Transparent mode shows the
+    /// desktop there instead.
     pub fn backdrop(&self) -> Option<&image::Handle> {
         let st = self.settings();
-        self.looks.backdrop.as_ref().filter(|_| st.background_enabled && !st.calm)
+        self.looks.backdrop.as_ref().filter(|_| st.background_enabled && !st.calm && !st.transparent)
+    }
+
+    /// How solid the window is (0 to 1) in transparent mode; `None` when the mode is off.
+    pub fn glass(&self) -> Option<f32> {
+        let st = self.settings();
+        st.transparent.then(|| st.transparent_opacity.clamp(*OPACITY.start(), *OPACITY.end()) as f32 / 100.0)
     }
 
     pub fn load_backdrop(&self) -> Task<Msg> {
@@ -243,6 +265,18 @@ impl App {
                 self.persist();
                 return self.load_backdrop();
             }
+            LookMsg::Transparent(on) => {
+                self.store.state.settings.transparent = on;
+                self.persist();
+            }
+            LookMsg::Opacity(v) => {
+                self.store.state.settings.transparent_opacity = v.clamp(*OPACITY.start(), *OPACITY.end());
+                self.persist();
+            }
+            LookMsg::GlassBlur(on) => {
+                self.store.state.settings.transparent_blur = on;
+                self.persist();
+            }
             LookMsg::Ready(handle) => {
                 if handle.is_none() {
                     self.looks.note = Some("That picture could not be read.".into());
@@ -363,6 +397,23 @@ impl App {
             rows.push(container(column![text(format!("Colors of the {mode} appearance. Switch the color scheme above to edit the other.")).size(t.s(12.0)).color(t.muted_foreground), grid].spacing(12)).padding([14, 16]).into());
         }
         crate::settings_view::card(t, None, rows)
+    }
+
+    pub fn s_transparency(&self, t: Tokens) -> El<'_> {
+        use crate::settings_view::{setting_row, sw};
+        let st = self.settings();
+        let mut rows = vec![setting_row(
+            t,
+            "Transparent mode",
+            "See the desktop and other windows through Polaris. Dialogs and menus stay solid. Takes the place of your background picture while on.",
+            sw(t, st.transparent, |on| Msg::Look(LookMsg::Transparent(on))),
+        )];
+        if st.transparent {
+            let solid = slider(OPACITY, st.transparent_opacity, |v| Msg::Look(LookMsg::Opacity(v))).width(220);
+            rows.push(setting_row(t, "Opacity", &format!("{}%. Lower shows more of what is behind.", st.transparent_opacity), solid.into()));
+            rows.push(setting_row(t, "Blur what is behind", BLUR_NOTE, sw(t, st.transparent_blur, |on| Msg::Look(LookMsg::GlassBlur(on)))));
+        }
+        crate::settings_view::card(t, Some("Transparency"), rows)
     }
 
     pub fn s_background(&self, t: Tokens) -> El<'_> {

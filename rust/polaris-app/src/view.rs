@@ -296,33 +296,36 @@ impl App {
         let t = self.tokens();
         crate::mascot::set(self.settings().mascot);
         if self.companion.studio { return self.star_view(t); }
+        // Transparent mode: the page and the sidebar let the desktop through; what opens over them stays solid.
+        let glass = self.glass();
+        let page_t = glass.map_or(t, |solid| t.glass(solid));
         let side = match self.page {
-            Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills | Page::Usage | Page::Import | Page::PullRequests => self.sidebar(t),
-            Page::Settings(s) => self.settings_sidebar(t, s),
+            Page::Chat | Page::Dashboard | Page::Workspace | Page::Tools | Page::Skills | Page::Usage | Page::Import | Page::PullRequests => self.sidebar(page_t),
+            Page::Settings(s) => self.settings_sidebar(page_t, s),
         };
         let main = match self.page {
-            Page::Dashboard => self.with_bar(t, "Home", self.dashboard_page(t)),
-            Page::Workspace => self.with_bar(t, "Workspace", self.workspace_page(t)),
-            Page::Tools => self.with_bar(t, "Tools", self.tools_page(t)),
-            Page::Skills => self.with_bar(t, "Tools / Skills", self.skills_page(t)),
-            Page::Usage => self.with_bar(t, "Tools / Usage", self.usage_page(t)),
-            Page::Import => self.with_bar(t, "Tools / Import", self.import_page(t)),
-            Page::PullRequests => self.with_bar(t, "Tools / Pull requests", self.pulls_page(t)),
-            Page::Chat => self.chat_pane(t),
-            Page::Settings(s) => self.with_bar(t, &format!("Settings / {}", s.label()), self.settings_page(t, s)),
+            Page::Dashboard => self.with_bar(page_t, "Home", self.dashboard_page(page_t)),
+            Page::Workspace => self.with_bar(page_t, "Workspace", self.workspace_page(page_t)),
+            Page::Tools => self.with_bar(page_t, "Tools", self.tools_page(page_t)),
+            Page::Skills => self.with_bar(page_t, "Tools / Skills", self.skills_page(page_t)),
+            Page::Usage => self.with_bar(page_t, "Tools / Usage", self.usage_page(page_t)),
+            Page::Import => self.with_bar(page_t, "Tools / Import", self.import_page(page_t)),
+            Page::PullRequests => self.with_bar(page_t, "Tools / Pull requests", self.pulls_page(page_t)),
+            Page::Chat => self.chat_pane(page_t),
+            Page::Settings(s) => self.with_bar(page_t, &format!("Settings / {}", s.label()), self.settings_page(page_t, s)),
         };
         let frame_bg = if t.dark { Color::from_rgb8(0x07, 0x07, 0x0a) } else { Color::from_rgb8(0xe9, 0xe9, 0xec) };
         // With a picture behind the window the sidebar turns to glass and the
         // page lets it through.
         let backdrop = self.backdrop();
-        crate::anim::set_veils(backdrop.is_none());
+        crate::anim::set_veils(backdrop.is_none() && glass.is_none());
         // Pages fade and rise in when you switch (`key` changes).
         let page_key = key_of(&(format!("{:?}", self.page), if self.page == Page::Chat { self.active_thread.clone() } else { None }));
         let inner = crate::cover::WINDOW_RADIUS - 1.0;
         let main: El<'_> = crate::anim::reveal(main, t.background, inner).rise(6.0).duration(0.22).key(page_key).into();
         let side_key = key_of(&matches!(self.page, Page::Settings(_)));
         let side: El<'_> = crate::anim::reveal(side, t.sidebar, inner).rise(4.0).duration(0.2).key(side_key).into();
-        let page_bg = if backdrop.is_some() { Color::TRANSPARENT } else { t.background };
+        let page_bg = if backdrop.is_some() { Color::TRANSPARENT } else { Color { a: glass.unwrap_or(1.0), ..t.background } };
         // One rounded window, the sidebar and the main area side by side with a
         // hairline between them, as in the Electron app.
         let side_bg = self.sidebar_bg(t);
@@ -367,7 +370,8 @@ impl App {
         let capturing = matches!(self.frost, Frost::Capturing);
         if let Frost::Open { since, picture } = &self.frost {
             let dim = Color::from_rgba(0.0, 0.0, 0.0, if t.dark { 0.38 } else { 0.22 });
-            layers = layers.push(crate::anim::scrim(dim, picture.clone(), *since));
+            // Over a see-through window the blurred copy would show the sharp page through it: dim only.
+            layers = layers.push(crate::anim::scrim(dim, picture.clone().filter(|_| glass.is_none()), *since));
         }
         if let Some(a) = self.add.as_ref().filter(|_| !capturing) {
             layers = layers.push(self.add_project_overlay(t, a));
@@ -405,8 +409,12 @@ impl App {
         layers.push(resize_edges()).into()
     }
 
-    /// The sidebar's color (see-through over a background picture).
+    /// The sidebar's color (see-through over a background picture and in transparent mode, where
+    /// it lies over the page color and only deepens it).
     pub fn sidebar_bg(&self, t: Tokens) -> Color {
+        if let Some(solid) = self.glass() {
+            return Color { a: solid * 0.5, ..t.sidebar };
+        }
         if self.backdrop().is_some() { Color { a: 0.72, ..t.sidebar } } else { t.sidebar }
     }
 
@@ -1341,7 +1349,7 @@ impl App {
                 .align_y(Alignment::Center)
                 .into()
         };
-        let strip_bg = if t.dark { crate::theme::mix_pub(t.card, Color::WHITE, 0.012) } else { t.muted };
+        let strip_bg = if t.dark { Color { a: t.card.a, ..crate::theme::mix_pub(t.card, Color::WHITE, 0.012) } } else { t.muted };
         let strip = container(
             row![small("folder", if thread.worktree.is_some() { "Worktree" } else { "Current checkout" }.into()), space::horizontal(), small("git-branch", ellipsize(&branch.unwrap_or_else(|| "No branch".into()), 35))]
                 .align_y(Alignment::Center),

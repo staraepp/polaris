@@ -218,6 +218,7 @@ impl App {
             self.schemes(t),
             self.themes(t),
             self.s_custom_themes(t),
+            self.s_transparency(t),
             self.s_background(t),
             self.s_banner(t),
             self.s_orbs(t),
