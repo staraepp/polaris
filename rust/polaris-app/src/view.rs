@@ -286,6 +286,12 @@ fn folded_away(msgs: &[Message], lo: usize, hi: usize, finished: bool) -> Vec<st
         .collect()
 }
 
+/// Whether a folded group of steps (`..hi`) already shows the thread's latest thought: an open one
+/// lists it, and a running one's single line shows its last step.
+fn shows_thought(latest: usize, hi: usize, open: bool, running: bool) -> bool {
+    open || (running && latest + 1 == hi)
+}
+
 impl App {
     /// The window: the page, with every text field's Ctrl+V reading the system clipboard.
     pub fn window_view(&self) -> El<'_> {
@@ -592,6 +598,7 @@ impl App {
                 item(if p.isolated { "Turn isolation off".into() } else { "Isolate this project".into() }, Msg::Isolate(id.clone(), !p.isolated), false),
                 item("Copy path".into(), Msg::CopyPath(id.clone()), false),
                 item("Open folder".into(), Msg::OpenFolder(id.clone()), false),
+                item("Terminal".into(), Msg::OpenTerminal(id.clone()), false),
                 item("Create pull request…".into(), Msg::NewPull(crate::new_pull::NewPullMsg::Open(Some(id.clone()))), false),
                 sep(),
                 item(if p.hidden { "Show".into() } else { "Hide".into() }, Msg::SetHidden(id.clone(), !p.hidden), false),
@@ -720,7 +727,7 @@ impl App {
             msgs = msgs.push(crate::anim::reveal(
                 row![
                     canvas(Orb { look, color: ink, speed: 1.0 }).width(t.s(20.0)).height(t.s(20.0)),
-                    crate::anim::shimmer(text(word).size(t.s(13.0)).color(t.muted_foreground), t.background),
+                    crate::anim::shimmer(text(word).size(t.s(13.0)), t.muted_foreground),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -837,6 +844,8 @@ impl App {
             );
         }
         let mut i = start;
+        // The latest thought stays in sight, however much is folded, until there is a newer one.
+        let latest = thread.messages.iter().rposition(|m| matches!(m, Message::Thinking { .. }));
         // Ranges of the current turn folded out of sight.
         let mut hide: Vec<std::ops::Range<usize>> = Vec::new();
         while i < n {
@@ -875,6 +884,9 @@ impl App {
                 hide = if open { Vec::new() } else { folded };
             }
             if hide.iter().any(|r| r.contains(&i)) {
+                if latest == Some(i) {
+                    msgs = msgs.push(self.thought(t, thread, i));
+                }
                 i += 1;
                 continue;
             }
@@ -891,6 +903,9 @@ impl App {
                 let open = self.expanded.contains(&(thread.id.clone(), i));
                 let items = &thread.messages[i..j];
                 let toggle = Msg::ToggleWork(thread.id.clone(), i);
+                if let Some(k) = latest.filter(|k| (i..j).contains(k) && !shows_thought(*k, j, open, secs.is_none())) {
+                    msgs = msgs.push(self.thought(t, thread, k));
+                }
                 if secs.is_some() {
                     let mut block = Column::new().spacing(8);
                     block = block.push(self.work_summary(t, items, open, toggle));
@@ -982,21 +997,15 @@ impl App {
 
     /// Every step of a group: compact rows, thinking folded to one line.
     fn work_list<'a>(&'a self, t: Tokens, thread: &'a Thread, start: usize, items: &'a [Message]) -> El<'a> {
-        let thread_id = thread.id.as_str();
         let mut list = Column::new().spacing(2).padding(Padding { top: 0.0, right: 0.0, bottom: 0.0, left: 10.0 });
         for (k, m) in items.iter().enumerate() {
             let el: El<'a> = match m {
                 // Only the turn's latest thought shows; the older ones open under it.
-                Message::Thinking { text: s } => {
-                    let thoughts = turn_thoughts(&thread.messages, start + k);
-                    if thoughts.last() != Some(&(start + k)) {
+                Message::Thinking { .. } => {
+                    if turn_thoughts(&thread.messages, start + k).last() != Some(&(start + k)) {
                         continue;
                     }
-                    let older = thoughts[..thoughts.len() - 1]
-                        .iter()
-                        .filter_map(|&j| if let Message::Thinking { text } = &thread.messages[j] { Some(text.as_str()) } else { None })
-                        .collect();
-                    self.thinking_line(t, thread_id, start + k, s, older)
+                    self.thought(t, thread, start + k)
                 }
                 Message::Tool { name, summary, output, is_error, .. } => {
                     let status: El<'a> = match (output, is_error) {
@@ -1015,11 +1024,18 @@ impl App {
                     .padding([3, 8])
                     .into()
                 }
-                other => self.message(t, thread_id, other, None),
+                other => self.message(t, &thread.id, other, None),
             };
             list = list.push(crate::anim::reveal(el, t.background, 6.0).rise(4.0));
         }
         list.into()
+    }
+
+    /// The thinking line for the message at `idx`, with the turn's earlier thoughts under it.
+    fn thought<'a>(&'a self, t: Tokens, thread: &'a Thread, idx: usize) -> El<'a> {
+        let words = |k: usize| if let Message::Thinking { text } = &thread.messages[k] { text.as_str() } else { "" };
+        let older = turn_thoughts(&thread.messages, idx).into_iter().filter(|k| *k < idx).map(words).collect();
+        self.thinking_line(t, &thread.id, idx, words(idx), older)
     }
 
     /// The model's latest thinking, folded to one line; a click opens its full text and the turn's older thoughts.
@@ -1543,6 +1559,17 @@ mod work_tests {
         // Finished with no answer: the last steps show.
         let msgs = vec![tool("Bash"), Message::Worked { secs: 3 }];
         assert!(folded_away(&msgs, 0, 2, true).is_empty());
+    }
+
+    #[test]
+    fn the_latest_thought_is_shown_once() {
+        // Thought, tool: the running line shows the tool, so the thought needs its own line.
+        assert!(!shows_thought(0, 2, false, true));
+        // The thought is the running step, or the group is open: it shows already.
+        assert!(shows_thought(1, 2, false, true));
+        assert!(shows_thought(0, 2, true, true) && shows_thought(0, 2, true, false));
+        // A finished turn's summary never shows it.
+        assert!(!shows_thought(1, 2, false, false));
     }
 
     #[test]

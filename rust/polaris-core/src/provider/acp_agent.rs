@@ -21,9 +21,12 @@ pub fn spec(agent: &AcpAgent) -> AcpSpec {
         args: agent.args.iter().map(Into::into).collect(),
         env: agent.env.clone(),
         // Registry agents sign in on their own (an environment variable, or their own login).
-        auth_method: None,
+        auth_methods: &[],
         sign_in_hint: format!("Sign in to {} the way its own documentation says.", agent.name),
         mode_for: no_mode,
+        client_meta: serde_json::Value::Null,
+        init_meta: serde_json::Value::Null,
+        effort: acp::Effort::None,
     }
 }
 
@@ -53,6 +56,6 @@ mod tests {
         let s = spec(&agent);
         assert_eq!((s.command.as_deref(), s.args.len(), s.env.len()), (Some("npx"), 2, 1));
         assert_eq!(agent.model_id(), "acp:demo");
-        assert!(s.auth_method.is_none());
+        assert!(s.auth_methods.is_empty());
     }
 }

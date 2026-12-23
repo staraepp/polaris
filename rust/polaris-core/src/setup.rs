@@ -29,6 +29,9 @@ pub fn install_command(p: ProviderKind) -> &'static str {
             // OpenCode publishes no Windows script; this needs Node.js.
             ProviderKind::OpenCode => "npm install -g opencode-ai",
             ProviderKind::Antigravity => "irm https://antigravity.google/cli/install.ps1 | iex",
+            ProviderKind::Cursor => "irm 'https://cursor.com/install?win32=true' | iex",
+            ProviderKind::Grok => "irm https://x.ai/cli/unified/install.ps1 | iex",
+            ProviderKind::Pi => "irm https://pi.dev/install.ps1 | iex",
             ProviderKind::Acp => "",
         }
     } else {
@@ -37,6 +40,10 @@ pub fn install_command(p: ProviderKind) -> &'static str {
             ProviderKind::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
             ProviderKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
             ProviderKind::Antigravity => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            ProviderKind::Cursor => "curl -fsSL https://cursor.com/install | bash",
+            ProviderKind::Grok => "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+            // Runs on Node.js, which must be there already (22.19 or newer).
+            ProviderKind::Pi => "curl -fsSL https://pi.dev/install.sh | sh",
             ProviderKind::Acp => "",
         }
     }
@@ -48,19 +55,19 @@ fn installer(p: ProviderKind) -> (Command, &'static [&'static str]) {
     if cfg!(windows) {
         let mut c = crate::platform::acmd("powershell");
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]).arg(format!("$ErrorActionPreference = 'Stop'; {script}"));
-        (c, if p == ProviderKind::OpenCode { &["powershell", "npm"] } else { &["powershell"] })
+        (c, if matches!(p, ProviderKind::OpenCode | ProviderKind::Pi) { &["powershell", "npm"] } else { &["powershell"] })
     } else {
         let mut c = crate::platform::acmd("bash");
         // Without pipefail a failed download would count as success.
         c.arg("-c").arg(format!("set -o pipefail; {script}"));
-        (c, &["bash", "curl"])
+        (c, if p == ProviderKind::Pi { &["bash", "curl", "npm"] } else { &["bash", "curl"] })
     }
 }
 
 fn update_arg(p: ProviderKind) -> &'static str {
     match p {
-        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Acp => "update",
         ProviderKind::OpenCode => "upgrade",
+        _ => "update",
     }
 }
 
@@ -74,7 +81,9 @@ pub fn shown(p: ProviderKind, action: Action) -> String {
 
 pub fn login_args(p: ProviderKind) -> &'static [&'static str] {
     match p {
-        ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Acp => &["login"],
+        ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Acp => &["login"],
+        // Pi signs in to one provider at a time, picked inside it with /login.
+        ProviderKind::Pi => &[],
         ProviderKind::Claude | ProviderKind::OpenCode => &["auth", "login"],
     }
 }
@@ -121,6 +130,29 @@ pub fn parse_auth(p: ProviderKind, out: &str, ok: bool) -> Auth {
                 Auth::Unknown
             }
         }
+        // "Logged in as <address>": the address is dropped.
+        ProviderKind::Cursor => {
+            if out.contains("Not logged in") {
+                Auth::SignedOut
+            } else if ok && out.contains("Logged in") {
+                Auth::SignedIn(String::new())
+            } else {
+                Auth::Unknown
+            }
+        }
+        // `grok models` starts with "You are logged in with grok.com." or that you are not.
+        ProviderKind::Grok => {
+            let lower = out.to_ascii_lowercase();
+            if lower.contains("not authenticated") || lower.contains("not logged in") {
+                Auth::SignedOut
+            } else if ok && lower.contains("logged in") {
+                Auth::SignedIn(String::new())
+            } else {
+                Auth::Unknown
+            }
+        }
+        // Read from its model list instead (`check`).
+        ProviderKind::Pi => Auth::Unknown,
         ProviderKind::OpenCode => {
             if out.contains("No authenticated") || out.split(|c: char| !c.is_alphanumeric() && c != ' ').any(|part| part.trim() == "0 credentials") {
                 Auth::SignedOut
@@ -161,6 +193,17 @@ pub async fn check(p: ProviderKind) -> Status {
         ProviderKind::OpenCode if crate::provider::opencode::is_v2(&status.version) => &["auth", "list", "--standalone"],
         ProviderKind::OpenCode => &["auth", "list"],
         ProviderKind::Antigravity => &["login", "--status"],
+        ProviderKind::Cursor => &["status"],
+        ProviderKind::Grok => &["models"],
+        // Pi offers the models of the providers it has a sign-in or key for, and no others.
+        ProviderKind::Pi => {
+            status.auth = match crate::provider::pi::fetch_models(&path).await {
+                Ok(m) if m.is_empty() => Auth::SignedOut,
+                Ok(_) => Auth::SignedIn(String::new()),
+                Err(_) => Auth::Unknown,
+            };
+            return status;
+        }
         ProviderKind::Acp => return status,
     };
     if let Some((out, ok)) = output(&path, args).await {
@@ -391,6 +434,11 @@ mod tests {
         assert_eq!(agy, Auth::SignedIn("Google OAuth".into()), "the method, never the address");
         assert_eq!(parse_auth(Antigravity, "Not signed in. Run `agy login`.", false), Auth::SignedOut);
         assert_eq!(parse_auth(Antigravity, "", false), Auth::Unknown);
+        assert_eq!(parse_auth(Cursor, "Not logged in\n", true), Auth::SignedOut);
+        assert_eq!(parse_auth(Cursor, "✓ Logged in as a@b.c", true), Auth::SignedIn(String::new()), "never the address");
+        assert_eq!(parse_auth(Grok, "You are not authenticated.\n\nDefault model: default\n", true), Auth::SignedOut);
+        assert_eq!(parse_auth(Grok, "You are logged in with grok.com.\n\n* grok-4.7 (default)\n", true), Auth::SignedIn(String::new()));
+        assert_eq!(parse_auth(Grok, "boom", false), Auth::Unknown);
     }
 
     #[cfg(unix)]

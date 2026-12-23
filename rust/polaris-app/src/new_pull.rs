@@ -679,6 +679,14 @@ impl App {
             );
         }
 
+        if !o.exposed.is_empty() {
+            let line = format!("Commits already on this branch carry {}. Polaris signs its own commit with GitHub's private address but does not rewrite yours.", o.exposed.join(" and "));
+            col = col.push(
+                row![icon("info", t.s(13.0), t.warning), text(line).size(t.s(12.0)).color(t.muted_foreground).width(Length::Fill).wrapping(crate::uifont::Wrapping::WordOrGlyph)]
+                    .spacing(8),
+            );
+        }
+
         if o.needs_identity && np.commit && !o.uncommitted.is_empty() {
             let field = |hint: &'static str, v: &'a str, f: fn(String) -> NewPullMsg| -> El<'a> {
                 crate::fields::input(hint, v, move |s| wrap(f(s)), |i| i.font(crate::uifont::current()).size(t.s(13.0)).padding([6, 8]).style(move |_, s| input_style(t, s)))
@@ -738,7 +746,9 @@ impl App {
         let describe_bar = row![
             label("Description"),
             space::horizontal(),
-            ghost_pick(t, writers, writer, |c: Choice| wrap(NewPullMsg::Writer(c))).placeholder("No agent installed"),
+            // A fixed width: at its own width the list is as wide as its longest model name,
+            // which pushed the button out of the dialog.
+            ghost_pick(t, writers, writer, |c: Choice| wrap(NewPullMsg::Writer(c))).placeholder("No agent installed").width(t.s(220.0)),
             ai,
         ]
         .spacing(6)

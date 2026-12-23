@@ -549,7 +549,7 @@ pub struct Snapshot {
     pub started: u64,
     pub github: Option<String>,
     pub show_project: bool,
-    /// "Project / thread", only when the user turned names on (`Settings.discord_show_names`).
+    /// Where the work happens, from [`place`]: the project, and the thread when that is turned on.
     pub place: Option<String>,
 }
 
@@ -570,8 +570,18 @@ pub fn fmt_cost(c: f64) -> String {
     if c < 10.0 { format!("${c:.2}") } else { format!("${c:.0}") }
 }
 
-/// The card for a snapshot: "Working with <model>", "In <project / thread>" (or
-/// "In a project" while names are off; the card's title already says Polaris), and
+/// What follows "In " on the card: the project (`Settings.discord_show_project`), with the thread
+/// only when the user turned that on (`Settings.discord_show_names`). `None` with both off.
+pub fn place(show_project: bool, show_thread: bool, project: Option<&str>, thread: Option<&str>) -> Option<String> {
+    let project = project.filter(|_| show_project || show_thread)?;
+    Some(match thread.filter(|_| show_thread) {
+        Some(t) => format!("{project} / {t}"),
+        None => project.to_owned(),
+    })
+}
+
+/// The card for a snapshot: "Working with <model>", "In <place>" (or
+/// "In a project" when there is none; the card's title already says Polaris), and
 /// the star, awake while a turn runs and asleep otherwise.
 pub fn render(s: &Snapshot) -> Card {
     let (verb, image) = match s.status.unwrap_or(Status::Idle) {
@@ -647,6 +657,15 @@ mod tests {
         let c = render(&s);
         assert_eq!(c.details, "Idle with Claude Opus 5.5");
         assert!(c.large_image.ends_with("/idle.gif") && c.buttons.is_empty());
+    }
+
+    #[test]
+    fn the_card_names_the_project_and_the_thread_only_when_asked() {
+        let at = |project, thread| place(project, thread, Some("polaris"), Some("Fix the sidebar"));
+        assert_eq!(at(true, false).as_deref(), Some("polaris"));
+        assert_eq!(at(true, true).as_deref(), Some("polaris / Fix the sidebar"));
+        assert_eq!(at(false, false), None);
+        assert_eq!(place(true, false, None, None), None);
     }
 
     #[test]

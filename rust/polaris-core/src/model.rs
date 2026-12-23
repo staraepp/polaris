@@ -10,13 +10,19 @@ pub enum ProviderKind {
     OpenCode,
     /// Google's Antigravity CLI (`agy`), driven over ACP.
     Antigravity,
+    /// The Cursor CLI (`cursor-agent`), driven over ACP.
+    Cursor,
+    /// Grok Build (`grok`), driven over ACP.
+    Grok,
+    /// The Pi coding agent (`pi`), driven over its own RPC mode.
+    Pi,
     /// Any other agent that speaks ACP, added in Settings (`State::acp_agents`). The thread's
     /// model is `acp:<agent id>`. Not in [`ProviderKind::ALL`]: it has no CLI of its own to find.
     Acp,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 4] = [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::OpenCode, ProviderKind::Antigravity];
+    pub const ALL: [ProviderKind; 7] = [ProviderKind::Claude, ProviderKind::Codex, ProviderKind::OpenCode, ProviderKind::Antigravity, ProviderKind::Cursor, ProviderKind::Grok, ProviderKind::Pi];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -24,6 +30,9 @@ impl ProviderKind {
             ProviderKind::Codex => "Codex",
             ProviderKind::OpenCode => "OpenCode",
             ProviderKind::Antigravity => "Antigravity",
+            ProviderKind::Cursor => "Cursor",
+            ProviderKind::Grok => "Grok Build",
+            ProviderKind::Pi => "Pi",
             ProviderKind::Acp => "ACP agent",
         }
     }
@@ -32,7 +41,7 @@ impl ProviderKind {
     pub fn models(self) -> &'static [&'static str] {
         match self {
             ProviderKind::Claude => &["Default", "opus", "sonnet", "haiku"],
-            ProviderKind::Codex | ProviderKind::OpenCode | ProviderKind::Antigravity | ProviderKind::Acp => &["Default"],
+            _ => &["Default"],
         }
     }
 
@@ -42,6 +51,9 @@ impl ProviderKind {
             ProviderKind::Codex => "codex",
             ProviderKind::OpenCode => "opencode",
             ProviderKind::Antigravity => "agy",
+            ProviderKind::Cursor => "cursor-agent",
+            ProviderKind::Grok => "grok",
+            ProviderKind::Pi => "pi",
             ProviderKind::Acp => "acp",
         }
     }
@@ -274,10 +286,10 @@ pub struct Settings {
     /// Discord Rich Presence while Polaris is open.
     #[serde(default = "yes")]
     pub discord: bool,
-    /// The GitHub button on the Discord card.
+    /// "In <project>" and the GitHub button on the Discord card. Off: "In a project", no button.
     #[serde(default = "yes")]
     pub discord_show_project: bool,
-    /// "In <project> / <thread>" on the Discord card. Off: "In a project".
+    /// The thread's title after the project on the Discord card.
     #[serde(default)]
     pub discord_show_names: bool,
     /// Color theme id ("polaris" or one of the built-ins).

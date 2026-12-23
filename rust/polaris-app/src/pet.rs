@@ -48,9 +48,12 @@ impl App {
         // How far the pet's feet go down onto the composer's edge.
         let sink = t.s(14.0);
         let mut seat = row![].spacing(8).align_y(Alignment::Center);
-        if let Some(word) = self.pet_word(thread, running) {
-            seat = seat.push(crate::anim::shimmer(text(word).size(t.s(13.0)).color(t.muted_foreground), t.background));
-        }
+        // The word keeps its seat when there is none: the pet after it would otherwise start over
+        // (and jump) each time a turn starts or ends.
+        seat = seat.push(match self.pet_word(thread, running) {
+            Some(word) => crate::anim::shimmer(text(word).size(t.s(13.0)), t.muted_foreground),
+            None => space().into(),
+        });
         seat = seat.push(self.pet(t, thread, running, size, 2));
         let layer = container(container(seat).width(Length::Fill).align_right(Length::Fill).padding(Padding { right: t.s(26.0), ..Padding::ZERO }))
             .max_width(COLUMN)

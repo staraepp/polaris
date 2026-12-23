@@ -26,8 +26,8 @@ pub struct SandboxSpec {
 }
 
 /// Home subpaths the agents need to log in and keep their session history.
-const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".gemini", ".local/share/opencode", ".local/state/opencode"];
-const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude", ".config/claude", ".config/opencode"];
+const WRITABLE_HOME: &[&str] = &[".claude", ".claude.json", ".codex", ".gemini", ".cursor", ".config/cursor", ".grok", ".pi", ".local/share/opencode", ".local/state/opencode"];
+const READONLY_HOME: &[&str] = &[".gitconfig", ".config/git", ".local/share/claude", ".config/claude", ".config/opencode", ".local/share/cursor-agent"];
 /// Inside the writable folders: what configures commands to run. The flag says
 /// whether it is a folder, so a missing one can be created and then locked.
 const LOCKED: &[(&str, bool)] = &[
@@ -46,6 +46,26 @@ const LOCKED: &[(&str, bool)] = &[
     (".gemini/config", true),
     (".gemini/settings.json", false),
     (".gemini/GEMINI.md", false),
+    (".cursor/mcp.json", false),
+    (".cursor/hooks.json", false),
+    (".cursor/plugins", true),
+    (".cursor/rules", true),
+    (".cursor/skills", true),
+    // Grok Build and Pi also keep their own programs in here.
+    (".grok/config.toml", false),
+    (".grok/bin", true),
+    (".grok/downloads", true),
+    (".grok/hooks", true),
+    (".grok/plugins", true),
+    (".grok/skills", true),
+    (".pi/agent/settings.json", false),
+    (".pi/agent/models.json", false),
+    (".pi/agent/AGENTS.md", false),
+    (".pi/agent/bin", true),
+    (".pi/agent/install", true),
+    (".pi/agent/extensions", true),
+    (".pi/agent/skills", true),
+    (".pi/agent/prompts", true),
 ];
 
 /// Creates the missing [`LOCKED`] entries of agents that are set up here, so

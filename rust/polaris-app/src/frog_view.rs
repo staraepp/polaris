@@ -13,7 +13,7 @@ use crate::uifont::text;
 use crate::view::*;
 use iced::wgpu;
 use iced::widget::shader::{self, Pipeline, Primitive, Viewport};
-use iced::widget::{column, container, image, row, stack};
+use iced::widget::{column, container, image, row, space, stack};
 use iced::{Alignment, Background, Border, Color, Gradient, Length, Padding, Rectangle, Shadow, Vector, gradient, mouse};
 use polaris_frog::pose::Draw;
 use polaris_frog::{Animator, Frame, Renderer, State};
@@ -64,7 +64,23 @@ struct Frog {
     animate: bool,
 }
 
+/// How long he keeps thinking or working before he switches to the other. An agent goes back and
+/// forth between the two many times a minute, often for a fraction of a second, and each switch
+/// swaps his glasses, fly and bubbles: followed to the letter, he flickers.
+const HOLD: Duration = Duration::from_millis(1500);
+/// The most often he is redrawn for his own sake, whatever the screen's refresh rate.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// The state to show when the thread is in `wanted` and he has shown `shown` for `held`.
+fn settle(shown: State, wanted: State, held: Duration) -> State {
+    let busy = |s| matches!(s, State::Thinking | State::Working);
+    if busy(shown) && busy(wanted) && held < HOLD { shown } else { wanted }
+}
+
 struct Live {
+    /// Made on the first redraw, in the state he is in, so he does not start out as another one.
+    started: bool,
+    state_at: Instant,
     animator: Animator,
     start: Instant,
     last: Instant,
@@ -76,7 +92,7 @@ struct Live {
 impl Default for Live {
     fn default() -> Self {
         let now = Instant::now();
-        Live { animator: Animator::new(State::Idle), start: now, last: now, pointer_at: now, pointer: None, draws: vec![] }
+        Live { started: false, state_at: now, animator: Animator::new(State::Idle), start: now, last: now, pointer_at: now, pointer: None, draws: vec![] }
     }
 }
 
@@ -89,8 +105,17 @@ impl shader::Program<Msg> for Frog {
         let t = now.saturating_duration_since(live.start).as_secs_f32();
         let dt = now.saturating_duration_since(live.last).as_secs_f32().min(0.1);
         live.last = *now;
-        live.animator.state = self.state;
+        if !live.started {
+            live.started = true;
+            live.animator = Animator::new(self.state);
+        }
+        let state = settle(live.animator.state, self.state, now.saturating_duration_since(live.state_at));
+        if state != live.animator.state {
+            live.animator.state = state;
+            live.state_at = *now;
+        }
         if !self.animate {
+            live.animator.state = self.state;
             live.animator.hold();
             live.draws = live.animator.draws(t, polaris_frog::shapes(), true);
             return None;
@@ -106,7 +131,7 @@ impl shader::Program<Msg> for Frog {
         live.draws = live.animator.draws(t, polaris_frog::shapes(), false);
         // At rest 30 frames a second read the same as 60 and cost half.
         let calm = live.animator.calm(t) && now.saturating_duration_since(live.pointer_at) > Duration::from_secs(1);
-        Some(if calm { shader::Action::request_redraw_at(*now + Duration::from_millis(33)) } else { shader::Action::request_redraw() })
+        Some(shader::Action::request_redraw_at(*now + if calm { FRAME * 2 } else { FRAME }))
     }
 
     fn draw(&self, live: &Live, _: mouse::Cursor, _: Rectangle) -> Prim {
@@ -143,10 +168,29 @@ pub fn frog<'a>(state: State, size: f32, key: u64, animate: bool, gpu: bool) -> 
     iced::widget::shader(Frog { state, key, animate }).width(size).height(size).into()
 }
 
+/// The status line's size in the pill, against the name's.
+const STATUS: f32 = 0.84;
+/// The pill's padding above and below, against its font size.
+const PILL_PAD: f32 = 0.42;
+/// How far down the frog's box his pill starts.
+const PILL_TOP: f32 = 0.84;
+
+fn pill_font(size: f32) -> f32 {
+    (size * 0.11).clamp(12.0, 36.0)
+}
+
+/// How tall a frog of `size` with his pill is: the pill hangs out under his box.
+fn framed_height(size: f32, status: bool) -> f32 {
+    // iced's lines are 1.3 times the font size.
+    let font = pill_font(size);
+    let lines = if status { 1.0 + STATUS } else { 1.0 };
+    size.max(size * PILL_TOP + font * (1.3 * lines + 2.0 * PILL_PAD)).ceil()
+}
+
 /// His pill: his name and, while he works, what he is doing. Clear glass: a lit rim, a sheen across
 /// the top and a soft shadow (the web version blurs what is behind it; iced cannot).
 pub fn pill<'a>(t: Tokens, name: &str, status: Option<&str>, size: f32) -> El<'a> {
-    let font = (size * 0.11).clamp(12.0, 36.0);
+    let font = pill_font(size);
     let dark = t.dark;
     let (top, bottom, rim, ink) = if dark {
         (Color::from_rgba8(48, 48, 54, 0.78), Color::from_rgba8(28, 28, 32, 0.7), Color::from_rgba(1.0, 1.0, 1.0, 0.2), Color::from_rgb8(0xfa, 0xfa, 0xfa))
@@ -155,10 +199,10 @@ pub fn pill<'a>(t: Tokens, name: &str, status: Option<&str>, size: f32) -> El<'a
     };
     let mut body = column![text(name.to_owned()).size(font).color(ink)].align_x(Alignment::Center);
     if let Some(status) = status {
-        body = body.push(crate::anim::shimmer(text(status.to_owned()).size(font * 0.84).color(if dark { Color::from_rgb8(0xa1, 0xa1, 0xaa) } else { Color::from_rgb8(0x6b, 0x6b, 0x74) }), if dark { Color::from_rgb8(0x1c, 0x1c, 0x20) } else { Color::WHITE }));
+        body = body.push(crate::anim::shimmer(text(status.to_owned()).size(font * STATUS), if dark { Color::from_rgb8(0xa1, 0xa1, 0xaa) } else { Color::from_rgb8(0x6b, 0x6b, 0x74) }));
     }
     container(body)
-        .padding([font * 0.42, font * 0.85])
+        .padding([font * PILL_PAD, font * 0.85])
         .style(move |_| container::Style {
             background: Some(Background::Gradient(Gradient::Linear(gradient::Linear::new(std::f32::consts::PI).add_stop(0.0, top).add_stop(1.0, bottom)))),
             border: Border { color: rim, width: 1.5, radius: (font * 0.62).into() },
@@ -171,8 +215,9 @@ pub fn pill<'a>(t: Tokens, name: &str, status: Option<&str>, size: f32) -> El<'a
 /// A frog with his pill tucked under him, as the component lays them out.
 pub fn framed<'a>(t: Tokens, state: State, size: f32, key: u64, animate: bool, gpu: bool, name: Option<&str>) -> El<'a> {
     let Some(name) = name else { return frog(state, size, key, animate, gpu) };
-    let tag = container(pill(t, name, state.status(), size)).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: size * 0.84, ..Padding::ZERO });
-    container(stack![frog(state, size, key, animate, gpu), tag]).width(size).into()
+    let tag = container(pill(t, name, state.status(), size)).width(Length::Fill).center_x(Length::Fill).padding(Padding { top: size * PILL_TOP, ..Padding::ZERO });
+    // A stack is as large as its first layer, which must hold the whole pill, not just the frog.
+    stack![space().width(size).height(framed_height(size, state.status().is_some())), frog(state, size, key, animate, gpu), tag].into()
 }
 
 impl App {
@@ -262,6 +307,28 @@ mod tests {
     fn there_is_a_picture_for_every_state() {
         for s in State::ALL {
             let _ = sprite(s);
+        }
+    }
+
+    #[test]
+    fn quick_switches_between_thinking_and_working_wait() {
+        let soon = Duration::from_millis(200);
+        assert_eq!(settle(State::Thinking, State::Working, soon), State::Thinking);
+        assert_eq!(settle(State::Working, State::Thinking, soon), State::Working);
+        assert_eq!(settle(State::Thinking, State::Working, HOLD), State::Working);
+        // Starting, finishing and running out show at once.
+        for (from, to) in [(State::Idle, State::Thinking), (State::Working, State::Done), (State::Thinking, State::Limit), (State::Working, State::Idle)] {
+            assert_eq!(settle(from, to, soon), to);
+        }
+    }
+
+    #[test]
+    fn the_pill_fits_under_him() {
+        for size in [90.0, 150.0, 200.0, 400.0] {
+            let line = pill_font(size) * 1.3;
+            let room = framed_height(size, false) - size * PILL_TOP;
+            assert!(room >= line + 2.0 * PILL_PAD * pill_font(size), "{size}: {room}");
+            assert!(framed_height(size, true) - framed_height(size, false) >= line * STATUS - 1.0, "room for the status line too");
         }
     }
 

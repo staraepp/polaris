@@ -1,4 +1,4 @@
-//! `cargo run -p polaris-core --example turn -- <claude|codex|opencode|antigravity> <dir> <sandbox:0|1> <prompt> [model] [effort] [service-tier]`
+//! `cargo run -p polaris-core --example turn -- <claude|codex|opencode|antigravity|cursor|grok|pi> <dir> <sandbox:0|1> <prompt> [model] [effort] [service-tier]`
 //! Runs one turn and prints the events. Handy for checking a driver without the UI.
 use polaris_core::model::ProviderKind;
 use polaris_core::provider::*;
@@ -10,6 +10,9 @@ async fn main() {
         "codex" => ProviderKind::Codex,
         "opencode" => ProviderKind::OpenCode,
         "antigravity" => ProviderKind::Antigravity,
+        "cursor" => ProviderKind::Cursor,
+        "grok" => ProviderKind::Grok,
+        "pi" => ProviderKind::Pi,
         _ => ProviderKind::Claude,
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

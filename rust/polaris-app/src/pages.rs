@@ -34,6 +34,9 @@ pub fn logo_id(p: ProviderKind) -> &'static str {
         ProviderKind::Codex => "codex",
         ProviderKind::OpenCode => "opencode",
         ProviderKind::Antigravity => "antigravity",
+        ProviderKind::Cursor => "cursor",
+        ProviderKind::Grok => "grok",
+        ProviderKind::Pi => "pi",
         ProviderKind::Acp => "acp",
     }
 }
