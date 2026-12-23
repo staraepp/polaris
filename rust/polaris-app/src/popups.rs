@@ -161,14 +161,7 @@ impl App {
         let fav = &self.settings().favorites;
         let rail_btn = |ic: El<'a>, r: Rail| -> El<'a> {
             let on = self.rail == r;
-            let locked = match r {
-                Rail::Starred => false,
-                Rail::Codex => !self.provider_available(ProviderKind::Codex),
-                Rail::OpenCode => !self.provider_available(ProviderKind::OpenCode),
-                Rail::Claude => !self.provider_available(ProviderKind::Claude),
-                Rail::Antigravity => !self.provider_available(ProviderKind::Antigravity),
-                Rail::Acp => !self.provider_available(ProviderKind::Acp),
-            };
+            let locked = matches!(r, Rail::Of(p) if !self.provider_available(p));
             let ic: El<'a> = if locked { row![ic, icon("lock", t.s(10.0), t.muted_foreground)].spacing(2).align_y(Alignment::Center).into() } else { ic };
             let b = button(container(ic).center_x(28).center_y(28))
                 .on_press(Msg::SetRail(r))
@@ -182,15 +175,11 @@ impl App {
             .align_y(Alignment::Center)
             .into()
         };
-        let rail = column![
-            rail_btn(icon("star", t.s(15.0), t.foreground).into(), Rail::Starred),
-            rail_btn(provider_mark(t, ProviderKind::OpenCode), Rail::OpenCode),
-            rail_btn(provider_mark(t, ProviderKind::Codex), Rail::Codex),
-            rail_btn(provider_mark(t, ProviderKind::Claude), Rail::Claude),
-            rail_btn(provider_mark(t, ProviderKind::Antigravity), Rail::Antigravity),
-            rail_btn(provider_mark(t, ProviderKind::Acp), Rail::Acp),
-        ]
-        .spacing(6);
+        use ProviderKind::*;
+        let mut rail = column![rail_btn(icon("star", t.s(15.0), t.foreground).into(), Rail::Starred)].spacing(6);
+        for p in [OpenCode, Codex, Claude, Antigravity, Cursor, Grok, Pi, Acp] {
+            rail = rail.push(rail_btn(provider_mark(t, p), Rail::Of(p)));
+        }
 
         let q = self.model_query.to_lowercase();
         let search = column![
@@ -223,11 +212,7 @@ impl App {
         for (i, m) in all {
             let in_rail = match self.rail {
                 Rail::Starred => fav.iter().any(|f| f == m.id),
-                Rail::Codex => m.provider == ProviderKind::Codex,
-                Rail::OpenCode => m.provider == ProviderKind::OpenCode,
-                Rail::Claude => m.provider == ProviderKind::Claude,
-                Rail::Antigravity => m.provider == ProviderKind::Antigravity,
-                Rail::Acp => m.provider == ProviderKind::Acp,
+                Rail::Of(p) => m.provider == p,
             };
             let hit = if q.is_empty() { in_rail } else { m.name.to_lowercase().contains(&q) };
             if !hit {
@@ -271,7 +256,9 @@ impl App {
         if !any {
             list = list.push(container(text(if self.rail == Rail::Starred && q.is_empty() { "Star a model to pin it here." } else { "No models match." }).size(t.s(12.0)).color(t.muted_foreground)).padding(12));
         }
-        row![container(rail).padding([8, 2]), column![search, container(smooth(t, list, key_of(&self.rail), false)).height(list_h)].spacing(8).width(Length::Fill)].spacing(8).into()
+        // As tall as the list beside it: on a short window the agents scroll.
+        let rail = iced::widget::scrollable(container(rail).padding([8, 2])).direction(iced::widget::scrollable::Direction::Vertical(iced::widget::scrollable::Scrollbar::hidden())).height(list_h + 40.0);
+        row![rail, column![search, container(smooth(t, list, key_of(&self.rail), false)).height(list_h)].spacing(8).width(Length::Fill)].spacing(8).into()
     }
 
     /// The usage of the open thread's agent and a refresh button.

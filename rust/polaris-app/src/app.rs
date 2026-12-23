@@ -217,11 +217,8 @@ pub struct Popup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rail {
     Starred,
-    Codex,
-    OpenCode,
-    Claude,
-    Antigravity,
-    Acp,
+    /// One agent's models.
+    Of(ProviderKind),
 }
 
 pub type ProviderInfo = Vec<(ProviderKind, Option<(PathBuf, String)>)>;
@@ -274,6 +271,8 @@ pub enum Msg {
     /// Copy a reply or a code block to the clipboard.
     CopyText(String),
     OpenFolder(String),
+    /// A terminal in a project's folder.
+    OpenTerminal(String),
     LinkClicked(markdown::Uri),
     DeleteThread(String),
     Hover(String),
@@ -476,6 +475,10 @@ pub fn load_providers() -> Task<Msg> {
                         catalog::set_antigravity_models(&String::from_utf8_lossy(&o.stdout));
                     }
                 }
+                if let (ProviderKind::Claude, Some(_)) = (p, &found) {
+                    // The catalog Claude Code last fetched, read from its cache on disk.
+                    catalog::load_claude_models();
+                }
                 if let (ProviderKind::OpenCode, Some((path, version))) = (p, &found) {
                     // OpenCode knows which models this machine can use.
                     if let Ok(o) = polaris_core::platform::acmd(path).arg("models").stdin(std::process::Stdio::null()).output().await {
@@ -489,6 +492,21 @@ pub fn load_providers() -> Task<Msg> {
                     // The signed-in account's own list, from its app-server.
                     if let Ok(Ok((list, default, efforts))) = tokio::time::timeout(std::time::Duration::from_secs(20), provider::codex::fetch_models(path)).await {
                         catalog::set_codex_models(&list, default.as_deref(), efforts);
+                    }
+                }
+                if let Some((path, _)) = &found
+                    && !catalog::listed_known(p)
+                {
+                    let asked = async {
+                        match p {
+                            ProviderKind::Cursor => provider::cursor::fetch_models(path).await,
+                            ProviderKind::Grok => provider::grok::fetch_models(path).await,
+                            ProviderKind::Pi => provider::pi::fetch_models(path).await,
+                            _ => Ok(vec![]),
+                        }
+                    };
+                    if let Ok(Ok(list)) = tokio::time::timeout(std::time::Duration::from_secs(20), asked).await {
+                        catalog::set_listed(p, &list);
                     }
                 }
                 out.push((p, found));
@@ -712,7 +730,7 @@ impl App {
             new_pull: None,
             popup: None,
             model_query: String::new(),
-            rail: Rail::Claude,
+            rail: Rail::Of(ProviderKind::Claude),
             copied: None,
             toast: None,
             frost: Frost::None,
@@ -895,7 +913,8 @@ impl App {
             ProviderKind::OpenCode if model.starts_with("opencode-go/") => self.opencode.iter().flatten().flat_map(|o| &o.go).collect(),
             ProviderKind::OpenCode => vec![],
             ProviderKind::Antigravity => self.antigravity.iter().flatten().flatten().collect(),
-            ProviderKind::Acp => vec![],
+            // These CLIs do not report their limits.
+            ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Pi | ProviderKind::Acp => vec![],
         }
     }
 
@@ -1409,13 +1428,7 @@ impl App {
                 self.model_query.clear();
                 if kind == PopupKind::Tune {
                     if let Some(t) = self.active_thread.as_deref().and_then(|id| self.thread(id)) {
-                        self.rail = match t.provider {
-                            ProviderKind::Codex => Rail::Codex,
-                            ProviderKind::OpenCode => Rail::OpenCode,
-                            ProviderKind::Claude => Rail::Claude,
-                            ProviderKind::Antigravity => Rail::Antigravity,
-                            ProviderKind::Acp => Rail::Acp,
-                        };
+                        self.rail = Rail::Of(t.provider);
                     }
                     // Ask OpenCode again which models this PC has, so a new login or install shows up.
                     return load_providers();
@@ -1797,6 +1810,18 @@ impl App {
                 match self.project(&id) {
                     Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
                     Some(p) => return self.open_in_system(self.checkout_path(p).clone()),
+                    None => {}
+                }
+            }
+            Msg::OpenTerminal(id) => {
+                self.menu = None;
+                match self.project(&id) {
+                    Some(p) if p.remote.is_some() => self.notice = Some(format!("This folder is on another machine: {}", self.location(p))),
+                    Some(p) => {
+                        if let Err(e) = polaris_core::platform::open_terminal(self.checkout_path(p)) {
+                            self.notice = Some(format!("Could not open a terminal: {e}"));
+                        }
+                    }
                     None => {}
                 }
             }
@@ -2626,11 +2651,7 @@ impl App {
             started: self.started_at,
             github: if st.discord_show_project { project.and_then(|p| polaris_core::discord::github_url(&p.path)) } else { None },
             show_project: st.discord_show_project,
-            place: match (st.discord_show_names, project, thread) {
-                (true, Some(p), Some(t)) => Some(format!("{} / {}", p.name, t.title)),
-                (true, Some(p), None) => Some(p.name.clone()),
-                _ => None,
-            },
+            place: polaris_core::discord::place(st.discord_show_project, st.discord_show_names, project.map(|p| p.name.as_str()), thread.map(|t| t.title.as_str())),
         };
         self.presence.set(Some(polaris_core::discord::render(&snap)));
     }

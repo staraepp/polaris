@@ -82,6 +82,7 @@ impl App {
             Some(ProviderKind::Codex) => codex.into(),
             Some(ProviderKind::OpenCode) => oc.into(),
             Some(ProviderKind::Antigravity) => agy.into(),
+            Some(p @ (ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Pi)) => column![self.heading(t, p.label()), note(format!("{} does not report its limits here.", p.label()), t.muted_foreground)].spacing(8).into(),
             Some(ProviderKind::Acp) => column![].into(),
             None => column![claude, codex, agy, oc].spacing(18).into(),
         }

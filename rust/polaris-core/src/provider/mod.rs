@@ -5,7 +5,10 @@ pub mod acp_agent;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod cursor;
+pub mod grok;
 pub mod opencode;
+pub mod pi;
 
 use crate::model::ProviderKind;
 use std::path::PathBuf;
@@ -80,6 +83,9 @@ pub async fn run_turn(req: TurnRequest, tx: UnboundedSender<AgentEvent>) {
         ProviderKind::Codex => codex::run(&req, &tx).await,
         ProviderKind::OpenCode => opencode::run(&req, &tx).await,
         ProviderKind::Antigravity => antigravity::run(&req, &tx).await,
+        ProviderKind::Cursor => cursor::run(&req, &tx).await,
+        ProviderKind::Grok => grok::run(&req, &tx).await,
+        ProviderKind::Pi => pi::run(&req, &tx).await,
         ProviderKind::Acp => acp_agent::run(&req, &tx).await,
     };
     if let Err(e) = result {
@@ -91,7 +97,7 @@ pub async fn run_turn(req: TurnRequest, tx: UnboundedSender<AgentEvent>) {
 /// Folders under `$HOME` where installers put programs. An app started from a
 /// menu does not see what a shell adds to `PATH`.
 fn home_bins(home: &std::path::Path) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = [".local/bin", ".opencode/bin", ".claude/local", ".cargo/bin", ".bun/bin", ".npm-global/bin", ".volta/bin", ".local/share/pnpm", ".asdf/shims", ".local/share/mise/shims"]
+    let mut dirs: Vec<PathBuf> = [".local/bin", ".grok/bin", ".pi/agent/bin", ".opencode/bin", ".claude/local", ".cargo/bin", ".bun/bin", ".npm-global/bin", ".volta/bin", ".local/share/pnpm", ".asdf/shims", ".local/share/mise/shims"]
         .iter()
         .map(|rel| home.join(rel))
         .collect();

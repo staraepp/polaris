@@ -449,6 +449,7 @@ impl App {
         };
         let mut actions = row![
             action("folder-open", "Open folder", Msg::OpenFolder(p.id.clone())),
+            action("terminal", "Terminal", Msg::OpenTerminal(p.id.clone())),
             action(if copied { "check" } else { "copy" }, if copied { "Copied" } else { "Copy path" }, Msg::CopyPath(p.id.clone())),
         ]
         .spacing(6);
@@ -915,7 +916,7 @@ impl App {
                 }
             }
             None => {
-                let why = if matches!(thread.provider, polaris_core::model::ProviderKind::Claude | polaris_core::model::ProviderKind::OpenCode) {
+                let why = if matches!(thread.provider, polaris_core::model::ProviderKind::Claude | polaris_core::model::ProviderKind::OpenCode | polaris_core::model::ProviderKind::Pi) {
                     "Shown after the agent's next reply in this session."
                 } else {
                     "This agent does not report how full its context is."

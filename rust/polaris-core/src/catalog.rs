@@ -1,6 +1,7 @@
 //! Models, reasoning levels and access modes offered in the composer.
-//! Claude ids come from the Electron app's `model-manifest.json`; Codex ids are
-//! asked from the signed-in account's app-server (`model/list`) at startup.
+//! Claude ids come from the model catalog Claude Code keeps on disk (`claude_catalog_files`),
+//! with `MODELS` as the fallback when there is none; Codex ids are asked from the signed-in
+//! account's app-server (`model/list`) at startup.
 
 use crate::model::ProviderKind;
 use serde::{Deserialize, Serialize};
@@ -45,7 +46,84 @@ pub const CODEX_FALLBACK: ModelInfo = ModelInfo { id: "codex", name: "Codex defa
 /// Antigravity picks its own model until one is chosen; `agy models` lists the rest.
 pub const ANTIGRAVITY_MODELS: &[ModelInfo] = &[ModelInfo { id: "default", name: "Antigravity default", provider: ProviderKind::Antigravity }];
 
+/// Cursor, Grok Build and Pi run their own default until a model is picked; the rest of their
+/// lists come from the CLI (`set_listed`).
+pub const LISTED_DEFAULTS: &[ModelInfo] = &[
+    ModelInfo { id: "cursor", name: "Cursor default", provider: ProviderKind::Cursor },
+    ModelInfo { id: "grok", name: "Grok Build default", provider: ProviderKind::Grok },
+    ModelInfo { id: "pi", name: "Pi default", provider: ProviderKind::Pi },
+];
+
+/// A model one of those CLIs offers, with the reasoning levels it takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    /// The CLI's own id.
+    pub id: String,
+    pub name: String,
+    pub levels: Vec<String>,
+    /// The level it runs with when none is picked, when the CLI says.
+    pub default_level: Option<String>,
+}
+
+struct ListedModel {
+    info: ModelInfo,
+    levels: Vec<Level>,
+    default_level: Option<&'static str>,
+}
+
+static LISTED: std::sync::RwLock<Vec<ListedModel>> = std::sync::RwLock::new(Vec::new());
+
+/// These CLIs offer the same models as the other agents, so their ids carry the agent in front
+/// (`cursor:gpt-5`, `pi:openai/gpt-5`): a model id must lead to one agent.
+fn listed_prefix(p: ProviderKind) -> Option<&'static str> {
+    match p {
+        ProviderKind::Cursor => Some("cursor:"),
+        ProviderKind::Grok => Some("grok:"),
+        ProviderKind::Pi => Some("pi:"),
+        _ => None,
+    }
+}
+
+/// The id the CLI itself knows a picked model by; `None` for its default.
+pub fn own_id(p: ProviderKind, model: Option<&str>) -> Option<&str> {
+    model?.strip_prefix(listed_prefix(p)?).filter(|id| !id.is_empty())
+}
+
+/// Stores what a CLI offers, in place of what it offered before.
+pub fn set_listed(p: ProviderKind, models: &[Listed]) {
+    let Some(prefix) = listed_prefix(p) else { return };
+    let mut seen = std::collections::HashSet::new();
+    let found: Vec<ListedModel> = models
+        .iter()
+        // "default" and "auto" are what the entry above already stands for.
+        .filter(|m| !m.id.is_empty() && !matches!(m.id.as_str(), "default" | "auto") && seen.insert(m.id.clone()))
+        .map(|m| {
+            let mut levels: Vec<Level> = vec![];
+            for l in m.levels.iter().filter_map(|l| reported_level(l)) {
+                if !levels.iter().any(|x| x.id == l.id) {
+                    levels.push(l);
+                }
+            }
+            levels.sort_by_key(|l| LEVELS.iter().position(|k| k.id == l.id).unwrap_or(LEVELS.len()));
+            let default_level = m.default_level.as_deref().and_then(reported_level).map(|l| l.id).filter(|d| levels.iter().any(|l| l.id == *d));
+            if !levels.is_empty() && default_level.is_none() {
+                levels.insert(0, DEFAULT_OPTION);
+            }
+            ListedModel { info: ModelInfo { id: intern(&format!("{prefix}{}", m.id)), name: intern(&m.name), provider: p }, levels, default_level }
+        })
+        .collect();
+    let mut all = LISTED.write().unwrap();
+    all.retain(|m| m.info.provider != p);
+    all.extend(found);
+}
+
+/// Whether a CLI's list has been read (asking may reach its maker's server, so it is asked once).
+pub fn listed_known(p: ProviderKind) -> bool {
+    LISTED.read().unwrap().iter().any(|m| m.info.provider == p)
+}
+
 static DISCOVERED: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
+static DISCOVERED_CLAUDE: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_ACP: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_AGY: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
 static DISCOVERED_CODEX: std::sync::RwLock<Vec<ModelInfo>> = std::sync::RwLock::new(Vec::new());
@@ -81,6 +159,59 @@ fn opencode_list(extra: &str) -> Vec<ModelInfo> {
 /// Stores the output of `opencode models` (one `provider/model` per line), 
 pub fn set_opencode_models(output: &str) {
     *DISCOVERED.write().unwrap() = opencode_list(output);
+}
+
+/// Claude Code's cached model catalogs: `<config>/cache/model-catalog/*-cc.json`, newest first.
+/// Claude Code fetches the catalog itself; this only reads its copy, so nothing leaves the machine.
+pub fn claude_catalog_files() -> Vec<std::path::PathBuf> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| crate::platform::home().join(".claude"));
+    let Ok(dir) = std::fs::read_dir(config.join("cache").join("model-catalog")) else { return vec![] };
+    let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = dir
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("-cc.json")))
+        .map(|p| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+        .collect();
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    files.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Reads the newest catalog Claude Code has cached; keeps the built-in list when there is none.
+pub fn load_claude_models() {
+    let list = claude_catalog_files().iter().filter_map(|p| std::fs::read_to_string(p).ok()).map(|s| parse_claude_catalog(&s)).find(|l| !l.is_empty());
+    if let Some(list) = list {
+        *DISCOVERED_CLAUDE.write().unwrap() = list.iter().map(|(id, name)| ModelInfo { id: intern(id), name: intern(name), provider: ProviderKind::Claude }).collect();
+    }
+}
+
+/// `(id, display name)` of every selectable model in a Claude Code catalog (`catalog.config.models`),
+/// current and older ones alike, newest version first. Disabled (retired) models are left out.
+pub fn parse_claude_catalog(json: &str) -> Vec<(String, String)> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
+    let Some(models) = v.pointer("/catalog/config/models").and_then(|m| m.as_array()) else { return vec![] };
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<(String, String)> = models
+        .iter()
+        .filter(|m| m.get("disabled").and_then(|d| d.as_bool()) != Some(true))
+        .filter_map(|m| {
+            let id = m.get("id")?.as_str()?.trim();
+            if !id.starts_with("claude-") || !seen.insert(id.to_owned()) {
+                return None;
+            }
+            let name = m.get("name").and_then(|n| n.as_str()).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(id);
+            let name = if name.starts_with("Claude") { name.to_owned() } else { format!("Claude {name}") };
+            Some((id.to_owned(), name))
+        })
+        .collect();
+    // Stable: models of one version keep the catalog's order.
+    out.sort_by_key(|(id, _)| std::cmp::Reverse(claude_version(id)));
+    out
+}
+
+/// `claude-opus-5-6` → (5, 6); `claude-opus-5` → (5, 0); `claude-haiku-4-5-20251001` → (4, 5).
+fn claude_version(id: &str) -> (u32, u32) {
+    let mut nums = id.split('-').skip_while(|p| p.parse::<u32>().is_err()).take(2).map_while(|p| (p.len() <= 2).then(|| p.parse::<u32>().ok()).flatten());
+    (nums.next().unwrap_or(0), nums.next().unwrap_or(0))
 }
 
 /// The registered ACP agents, as `(id, name)`: each is a pickable "model" `acp:<id>`.
@@ -220,9 +351,11 @@ pub fn parse_opencode_models(output: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Every model the pickers offer: the built-in ones, OpenCode's own, then what else OpenCode reported.
+/// Every model the pickers offer: Claude Code's (or the built-in ones), OpenCode's own, then what else OpenCode reported.
 pub fn models() -> Vec<ModelInfo> {
-    let mut v = MODELS.to_vec();
+    let claude = DISCOVERED_CLAUDE.read().unwrap();
+    let mut v = if claude.is_empty() { MODELS.to_vec() } else { claude.clone() };
+    drop(claude);
     v.extend_from_slice(OPENCODE_MODELS);
     v.extend_from_slice(ANTIGRAVITY_MODELS);
     v.extend(DISCOVERED_AGY.read().unwrap().iter().copied());
@@ -230,6 +363,8 @@ pub fn models() -> Vec<ModelInfo> {
     v.extend(DISCOVERED_ACP.read().unwrap().iter().copied());
     let found = DISCOVERED.read().unwrap();
     v.extend(found.iter().filter(|m| !OPENCODE_MODELS.iter().any(|k| k.id == m.id)).copied());
+    v.extend_from_slice(LISTED_DEFAULTS);
+    v.extend(LISTED.read().unwrap().iter().map(|m| m.info));
     v
 }
 
@@ -293,20 +428,21 @@ pub fn find_model(id: &str) -> Option<ModelInfo> {
 
 /// The model shown when a thread has none picked.
 pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
-    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain([&CODEX_FALLBACK, &ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
+    MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain(LISTED_DEFAULTS).chain([&CODEX_FALLBACK, &ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
 }
 
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
     match id {
         // Threads from before OpenCode's models were listed used "default": OpenCode's own choice.
         Some("default") if p == ProviderKind::OpenCode => "OpenCode".into(),
-        Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| id.to_owned()),
+        Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| own_id(p, Some(id)).unwrap_or(id).to_owned()),
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
             ProviderKind::Codex => codex_default_id().and_then(find_model).map(|m| m.name.to_owned()).unwrap_or_else(|| "Codex".into()),
             ProviderKind::OpenCode => "OpenCode".into(),
             ProviderKind::Antigravity => "Antigravity".into(),
             ProviderKind::Acp => "ACP agent".into(),
+            ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Pi => p.label().into(),
         },
     }
 }
@@ -400,6 +536,9 @@ pub fn levels_for(provider: ProviderKind, model: Option<&str>) -> Vec<Level> {
                 .map(|(_, variants)| variants.clone()).unwrap_or_default();
         }
         ProviderKind::Acp => return vec![],
+        ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Pi => {
+            return LISTED.read().unwrap().iter().find(|m| Some(m.info.id) == model).map(|m| m.levels.clone()).unwrap_or_default();
+        }
         _ => {}
     }
     let id = model.unwrap_or_default().to_ascii_lowercase();
@@ -414,6 +553,7 @@ pub fn effective_level(provider: ProviderKind, model: Option<&str>, effort: Opti
     let has = |id: &str| offered.iter().find(|l| l.id == id).map(|l| l.id);
     let default = match provider {
         ProviderKind::OpenCode => "default",
+        ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Pi => LISTED.read().unwrap().iter().find(|m| Some(m.info.id) == model).and_then(|m| m.default_level).unwrap_or("default"),
         ProviderKind::Codex => model.filter(|&id| id != CODEX_FALLBACK.id).or(codex_default_id())
             .and_then(|id| CODEX_OPTIONS.read().unwrap().iter().find(|m| m.id == id).and_then(|m| m.default))
             .unwrap_or(DEFAULT_LEVEL),
@@ -442,7 +582,7 @@ pub fn level_label(id: &str) -> &'static str {
 pub fn effort_args(provider: ProviderKind, level: &str) -> (Option<&str>, Option<&'static str>) {
     match (provider, level) {
         (_, "default") => (None, None),
-        (ProviderKind::Codex, level) => (Some(level), None),
+        (ProviderKind::Codex | ProviderKind::Cursor | ProviderKind::Grok | ProviderKind::Pi, level) => (Some(level), None),
         (_, "low") => (Some("low"), None),
         (_, "medium") => (Some("medium"), None),
         (_, "high") => (Some("high"), None),
@@ -547,6 +687,26 @@ mod tests {
     }
 
     #[test]
+    fn claude_models_come_from_claude_codes_catalog_newest_first() {
+        let json = r#"{"version":2,"catalog":{"surface":"cc","config":{"models":[
+            {"id":"claude-opus-5-5","name":"Opus 5.5","section":"main"},
+            {"id":"claude-opus-5-6","name":"Opus 5.6","section":"main"},
+            {"id":"claude-sonnet-5-6","name":"Sonnet 5.6","section":"main"},
+            {"id":"claude-fable-5-2","name":"Fable 5.2","section":"main"},
+            {"id":"claude-haiku-4-5-20251001","name":"Haiku 4.5","section":"overflow"},
+            {"id":"claude-opus-5","name":"Opus 5","section":"overflow"},
+            {"id":"claude-opus-5-6","name":"duplicate"},
+            {"id":"claude-sonnet-4-6","name":"Sonnet 4.6","section":"deprecated","disabled":true}
+        ]}}}"#;
+        let got = parse_claude_catalog(json);
+        let ids: Vec<&str> = got.iter().map(|(i, _)| i.as_str()).collect();
+        assert_eq!(ids, ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-fable-5-2", "claude-opus-5", "claude-haiku-4-5-20251001"]);
+        assert_eq!(got[0].1, "Claude Opus 5.6");
+        assert!(parse_claude_catalog("not json").is_empty());
+        assert_eq!(claude_version("claude-opus-4-20250514"), (4, 0));
+    }
+
+    #[test]
     fn parses_antigravity_models() {
         let out = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\ngemini-4-neon-high\tduplicate\n";
         let m = parse_antigravity_models(out);
@@ -557,6 +717,26 @@ mod tests {
         assert_eq!(all.iter().filter(|m| m.provider == ProviderKind::Antigravity).count(), 3, "default plus the two");
         assert_eq!(find_model("claude-opus-5-5-low").unwrap().provider, ProviderKind::Antigravity);
         assert_eq!(default_model(ProviderKind::Antigravity).id, "default");
+    }
+
+    #[test]
+    fn listed_models_belong_to_one_agent_and_bring_their_levels() {
+        let m = |id: &str, levels: &[&str], default: Option<&str>| Listed { id: id.into(), name: id.to_uppercase(), levels: levels.iter().map(|l| l.to_string()).collect(), default_level: default.map(Into::into) };
+        let p = ProviderKind::Grok;
+        assert_eq!(default_model(p).id, "grok");
+        set_listed(p, &[m("default", &[], None), m("claude-opus-5-5", &["xhigh", "low", "high"], Some("high")), m("plain", &[], None), m("open", &["low"], None)]);
+        assert_eq!(find_model("claude-opus-5-5").unwrap().provider, ProviderKind::Claude, "the same name elsewhere is not taken over");
+        let id = Some("grok:claude-opus-5-5");
+        assert_eq!(find_model(id.unwrap()).unwrap().provider, p);
+        assert_eq!((own_id(p, id), own_id(p, Some("grok")), own_id(p, None), own_id(ProviderKind::Claude, Some("opus"))), (Some("claude-opus-5-5"), None, None, None));
+        assert!(find_model("grok:default").is_none(), "its default is listed once");
+        assert_eq!(levels_for(p, id).iter().map(|l| l.id).collect::<Vec<_>>(), ["low", "high", "xhigh"]);
+        assert_eq!((effective_level(p, id, None), effective_level(p, id, Some("max"))), ("high", "xhigh"));
+        assert!(levels_for(p, Some("grok:plain")).is_empty() && levels_for(p, None).is_empty());
+        assert_eq!(effective_level(p, Some("grok:open"), None), "default", "no level is sent unless one is picked");
+        assert_eq!(effort_args(p, "xhigh"), (Some("xhigh"), None));
+        set_listed(p, &[]);
+        assert!(!listed_known(p));
     }
 
     #[test]

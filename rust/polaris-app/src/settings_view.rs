@@ -308,14 +308,14 @@ impl App {
                 ),
                 setting_row(
                     t,
-                    "Show the GitHub button",
-                    "Links the project's GitHub repository on the card when it has one.",
+                    "Show the project",
+                    "The card says \"In <project>\" instead of \"In a project\", with a button to its GitHub repository when it has one. Anyone who can see your Discord profile sees the name.",
                     sw(t, st.discord_show_project, |_| Msg::Toggle(Flag::DiscordProject)),
                 ),
                 setting_row(
                     t,
-                    "Show project and thread",
-                    "The card says \"In <project> / <thread>\" instead of \"In a project\". Anyone who can see your Discord profile sees the names.",
+                    "Show the thread too",
+                    "The card says \"In <project> / <thread>\", with the thread's title.",
                     sw(t, st.discord_show_names, |_| Msg::Toggle(Flag::DiscordNames)),
                 ),
             ]
