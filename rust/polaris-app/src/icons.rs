@@ -170,6 +170,9 @@ pub fn provider_logo<'a, M: 'a>(provider: &str, size: f32, t: crate::theme::Toke
                 vector(include_bytes!("../assets/providers/opencode-light.svg")).into()
             }
         }
+        "cursor" => vector(include_bytes!("../assets/providers/cursor.svg")).style(move |_, _| svg::Style { color: Some(t.foreground) }).into(),
+        "grok" => vector(include_bytes!("../assets/models/grok.svg")).style(move |_, _| svg::Style { color: Some(t.foreground) }).into(),
+        "pi" => vector(include_bytes!("../assets/providers/pi.svg")).style(move |_, _| svg::Style { color: Some(t.foreground) }).into(),
         "acp" => icon("plug", size, t.foreground).into(),
         _ => {
             static ANTIGRAVITY: std::sync::LazyLock<iced::widget::image::Handle> =

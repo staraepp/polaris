@@ -892,14 +892,35 @@ impl<M, T, R: iced::advanced::Renderer> Widget<M, T, R> for Switch<M> {
 
 // ----------------------------------------------------------------------- Shimmer
 
-/// A soft band that sweeps across its content (the "Working" label).
+/// A bright band that sweeps across a label (the "Working" word). Only the letters are drawn,
+/// slice by slice in their own strength, so nothing shows behind them over a see-through window
+/// or a picture.
 pub struct Shimmer<'a, M, T, R> {
     content: Element<'a, M, T, R>,
-    veil: Color,
+    color: Color,
 }
 
-pub fn shimmer<'a, M: 'a, T: 'a, R: iced::advanced::Renderer + 'a>(content: impl Into<Element<'a, M, T, R>>, veil: Color) -> Element<'a, M, T, R> {
-    Element::new(Shimmer { content: content.into(), veil })
+/// `content` is a text without a color of its own: it is drawn in `color`.
+pub fn shimmer<'a, M: 'a, T: 'a, R: iced::advanced::Renderer + 'a>(content: impl Into<Element<'a, M, T, R>>, color: Color) -> Element<'a, M, T, R> {
+    Element::new(Shimmer { content: content.into(), color })
+}
+
+/// The slices a shimmering label `b` is drawn in at `t` (0..1 of a sweep), each with its strength.
+/// They meet on whole pixels, so no letter is cut by a seam or drawn twice.
+fn shimmer_slices(b: Rectangle, t: f32) -> Vec<(Rectangle, f32)> {
+    let (left, right) = (b.x.floor(), (b.x + b.width).ceil());
+    let step = ((right - left) / 16.0).ceil().max(1.0);
+    let band = b.width * 0.45;
+    let centre = b.x - band + (b.width + band * 2.0) * t;
+    let mut out = Vec::with_capacity(16);
+    let mut x = left;
+    while x < right {
+        let width = step.min(right - x);
+        let away = ((x + width / 2.0 - centre).abs() / band.max(1.0)).min(1.0);
+        out.push((Rectangle { x, y: b.y, width, height: b.height }, 1.0 - 0.55 * away));
+        x += step;
+    }
+    out
 }
 
 struct ShimmerState {
@@ -941,26 +962,14 @@ impl<M, T, R: iced::advanced::Renderer> Widget<M, T, R> for Shimmer<'_, M, T, R>
             shell.request_redraw();
         }
     }
-    fn draw(&self, tree: &Tree, renderer: &mut R, theme: &T, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
-        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    fn draw(&self, tree: &Tree, renderer: &mut R, theme: &T, _: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         let st = tree.state.downcast_ref::<ShimmerState>();
-        let b = layout.bounds();
-        // Dim the text everywhere but a moving bright band.
         let t = (st.start.elapsed().as_secs_f32() / 1.6).fract();
-        let band = b.width * 0.45;
-        let cx = b.x - band + (b.width + band * 2.0) * t;
-        const N: usize = 16;
-        let step = b.width / N as f32;
-        for i in 0..N {
-            let x = b.x + i as f32 * step;
-            let d = ((x + step / 2.0 - cx).abs() / band).min(1.0);
-            let a = self.veil.a * 0.55 * d;
-            if a > 0.01 {
-                renderer.fill_quad(
-                    Quad { bounds: Rectangle { x, y: b.y, width: step + 0.5, height: b.height }, snap: false, ..Default::default() },
-                    Color { a, ..self.veil },
-                );
-            }
+        // Text clips itself to the viewport it is given.
+        for (slice, strength) in shimmer_slices(layout.bounds(), t) {
+            let Some(part) = slice.intersection(viewport) else { continue };
+            let style = renderer::Style { text_color: Color { a: self.color.a * strength, ..self.color } };
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, &style, layout, cursor, &part);
         }
     }
 }
@@ -1085,5 +1094,25 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Scrim {
         }
         let f = ease_out(self.since.elapsed().as_secs_f32() / SCRIM_IN);
         renderer.fill_quad(Quad { bounds, border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() }, Color { a: self.dim.a * f, ..self.dim });
+    }
+}
+
+#[cfg(test)]
+mod shimmer_tests {
+    use super::*;
+
+    #[test]
+    fn slices_cover_the_label_once_and_only_fade_it() {
+        let b = Rectangle { x: 10.4, y: 3.0, width: 61.3, height: 17.0 };
+        for t in [0.0, 0.3, 0.5, 0.99] {
+            let parts = shimmer_slices(b, t);
+            assert!(parts[0].0.x <= b.x && parts.last().map(|(r, _)| r.x + r.width).unwrap() >= b.x + b.width);
+            for w in parts.windows(2) {
+                assert_eq!(w[0].0.x + w[0].0.width, w[1].0.x, "no gap, no overlap");
+            }
+            assert!(parts.iter().all(|(r, a)| r.x.fract() == 0.0 && (0.44..=1.0).contains(a)));
+        }
+        let mid = shimmer_slices(b, 0.5);
+        assert!(mid[mid.len() / 2].1 > mid[0].1, "the band is brightest where it is");
     }
 }

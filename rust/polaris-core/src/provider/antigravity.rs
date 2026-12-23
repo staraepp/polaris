@@ -21,9 +21,12 @@ pub fn spec() -> AcpSpec {
         command: None,
         args: vec!["acp".into()],
         env: vec![],
-        auth_method: Some("oauth-personal"),
+        auth_methods: &["oauth-personal"],
         sign_in_hint: "Run `agy login` (Settings → Providers → Sign in).".into(),
         mode_for,
+        client_meta: serde_json::Value::Null,
+        init_meta: serde_json::Value::Null,
+        effort: acp::Effort::None,
     }
 }
 

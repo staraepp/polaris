@@ -370,6 +370,16 @@ pub fn local_offset() -> i64 {
     cmd("date").arg("+%z").output().ok().and_then(|o| crate::settle::parse_offset(String::from_utf8_lossy(&o.stdout).trim())).unwrap_or(0)
 }
 
+/// The flag for the folder, for terminals whose windows are opened by an already running process
+/// (which would use its own folder); the others start where they are run.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+fn terminal_dir_flag(name: &str) -> Option<&'static str> {
+    match name.rsplit('/').next().unwrap_or(name) {
+        "gnome-terminal" | "ghostty" => Some("--working-directory="),
+        _ => None,
+    }
+}
+
 /// Launch an interactive terminal without interpolating a path into shell code.
 pub fn open_terminal(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
@@ -377,9 +387,28 @@ pub fn open_terminal(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let result = cmd("wt.exe").arg("-d").arg(dir).spawn();
     #[cfg(not(any(windows, target_os = "macos")))]
-    let result = ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"]
-        .into_iter()
-        .find_map(|name| cmd(name).current_dir(dir).spawn().ok()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No terminal found"));
+    let result = {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let has = |t: &str| crate::sandbox::find_in_path(t, &path).is_some() || Path::new(t).is_file();
+        let name = crate::setup::choose_terminal(std::env::var("TERMINAL").ok().as_deref(), has)
+            .map(|(name, _)| name)
+            .or_else(|| has("x-terminal-emulator").then(|| "x-terminal-emulator".to_owned()))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal found. Set $TERMINAL to yours"))?;
+        let mut c = cmd(&name);
+        c.current_dir(dir);
+        if let Some(flag) = terminal_dir_flag(&name) {
+            let mut arg = std::ffi::OsString::from(flag);
+            arg.push(dir);
+            c.arg(arg);
+        }
+        // Polaris runs through XWayland; give the terminal the real session back.
+        if std::env::var_os("WAYLAND_DISPLAY").is_none()
+            && let Some(d) = std::env::var_os("POLARIS_WAYLAND_DISPLAY")
+        {
+            c.env("WAYLAND_DISPLAY", d);
+        }
+        c.spawn()
+    };
     let mut child = result?;
     std::thread::spawn(move || { let _ = child.wait(); });
     Ok(())
@@ -399,6 +428,13 @@ mod tests {
         assert_eq!(file, ["gio", "xdg-open"]);
         assert_eq!(openers("macos", true)[0].0, "open");
         assert_eq!(openers("windows", true)[0].0, "explorer");
+    }
+
+    #[test]
+    fn terminals_that_share_a_process_are_told_the_folder() {
+        assert_eq!(terminal_dir_flag("/usr/bin/ghostty"), Some("--working-directory="));
+        assert_eq!(terminal_dir_flag("gnome-terminal"), Some("--working-directory="));
+        assert_eq!(terminal_dir_flag("kitty"), None);
     }
 
     #[test]

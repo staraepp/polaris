@@ -1,7 +1,7 @@
 //! A client for the Agent Client Protocol (ACP): JSON-RPC, one object per line, over an agent's
 //! stdio. One process per turn, continued with `session/resume` (or `session/load`).
 //!
-//! Antigravity (`agy acp`) uses it first; registry agents will use the same code with another
+//! Antigravity, Cursor, Grok Build and the agents added in Settings use it, each with its own
 //! [`AcpSpec`]. The flow follows the Electron app's `AcpSessionRuntime`/`AntigravityAcpSupport`:
 //! `initialize` → `authenticate` → `session/new|resume` → model and mode → `session/prompt`,
 //! turning `session/update` notifications into [`AgentEvent`]s.
@@ -35,12 +35,27 @@ pub struct AcpSpec {
     pub args: Vec<OsString>,
     /// Variables the agent is started with.
     pub env: Vec<(String, String)>,
-    /// The `authenticate` method to use when the agent offers it.
-    pub auth_method: Option<&'static str>,
+    /// The `authenticate` methods to use, the first one the agent offers.
+    pub auth_methods: &'static [&'static str],
     /// Said when the agent wants a sign-in it cannot do here.
     pub sign_in_hint: String,
     /// The agent's own mode for an access level (`session/set_mode`).
     pub mode_for: fn(Access) -> Option<&'static str>,
+    /// `clientCapabilities._meta` and `_meta` of `initialize`, where an agent wants something said.
+    pub client_meta: Value,
+    pub init_meta: Value,
+    pub effort: Effort,
+}
+
+/// How an agent is told the reasoning level; ACP has no one way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effort {
+    /// It has none, or takes it another way.
+    None,
+    /// `_meta.reasoningEffort` beside the model (`session/set_model`).
+    WithModel,
+    /// A session config option of its own.
+    ConfigOption,
 }
 
 pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>, spec: &AcpSpec) -> Result<()> {
@@ -56,28 +71,11 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>, spec: &Acp
         .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("could not start {}", spec.name))?;
-    let mut conn = Conn {
-        stdin: child.stdin.take().context("no stdin")?,
-        lines: BufReader::new(child.stdout.take().context("no stdout")?).lines(),
-        next_id: 0,
-    };
-    let mut turn = Turn { tx, access: req.access, tools: HashSet::new(), replaying: false };
+    let mut conn = Conn::new(&mut child)?;
+    let mut turn = Turn::new(tx, req.access);
 
-    let init = conn
-        .call_within("initialize", json!({
-            "protocolVersion": 1,
-            // No file-system or terminal methods: the agent uses its own tools in the folder.
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-            "clientInfo": {"name": "polaris", "title": "Polaris", "version": env!("CARGO_PKG_VERSION")},
-        }), &mut turn)
-        .await
-        .with_context(|| format!("{} did not start", spec.name))?;
-
-    if let Some(method) = spec.auth_method.filter(|m| offers(&init, m)) {
-        conn.call_within("authenticate", json!({"methodId": method}), &mut turn)
-            .await
-            .with_context(|| format!("{} is not signed in. {}", spec.name, spec.sign_in_hint))?;
-    }
+    let init = hello(&mut conn, &mut turn, spec).await?;
+    sign_in(&mut conn, &mut turn, spec, &init).await?;
 
     let cwd = req.project_dir.to_string_lossy().into_owned();
     let caps = &init["agentCapabilities"];
@@ -89,14 +87,32 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>, spec: &Acp
     params["mcpServers"] = json!([]);
     // `session/load` replays the whole conversation as updates: those are not new output.
     turn.replaying = method == "session/load";
-    let started = conn.call_within(method, params, &mut turn).await.with_context(|| format!("{} would not open the session", spec.name))?;
+    let started = conn.call_within(method, params, &mut turn).await.with_context(|| format!("{} would not open the session", spec.name));
+    let mut started = match started {
+        Err(e) if needs_auth(&format!("{e:#}")) => bail!("{} is not signed in. {}", spec.name, spec.sign_in_hint),
+        other => other?,
+    };
     turn.replaying = false;
 
     let session_id = started["sessionId"].as_str().or(req.session_id.as_deref()).context("the agent returned no session id")?.to_owned();
     let _ = tx.send(AgentEvent::Session(session_id.clone()));
+    turn.session = Some(session_id.clone());
 
     if let Some(model) = req.model.as_deref().filter(|m| !matches!(*m, "default" | "Default")) {
-        select_model(&mut conn, &mut turn, &session_id, &started, model).await?;
+        let meta = match (spec.effort, req.effort.as_deref()) {
+            (Effort::WithModel, Some(level)) => json!({"reasoningEffort": level}),
+            _ => Value::Null,
+        };
+        let answer = select_model(&mut conn, &mut turn, &session_id, &started, model, meta).await?;
+        // Another model has other options.
+        if answer["configOptions"].is_array() {
+            started["configOptions"] = answer["configOptions"].clone();
+        }
+    }
+    if let (Effort::ConfigOption, Some(level)) = (spec.effort, req.effort.as_deref())
+        && let Some((id, value)) = effort_option(&started["configOptions"], level)
+    {
+        conn.call_within("session/set_config_option", json!({"sessionId": session_id, "configId": id, "value": value}), &mut turn).await?;
     }
     if let Some(mode) = (spec.mode_for)(req.access) {
         // A mode the agent lacks is not a failure: permission requests are answered anyway.
@@ -114,6 +130,102 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>, spec: &Acp
     drop(conn);
     let _ = child.kill().await;
     Ok(())
+}
+
+async fn hello(conn: &mut Conn, turn: &mut Turn<'_>, spec: &AcpSpec) -> Result<Value> {
+    let mut params = json!({
+        "protocolVersion": 1,
+        // No file-system or terminal methods: the agent uses its own tools in the folder.
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        "clientInfo": {"name": "polaris", "title": "Polaris", "version": env!("CARGO_PKG_VERSION")},
+    });
+    if !spec.client_meta.is_null() {
+        params["clientCapabilities"]["_meta"] = spec.client_meta.clone();
+    }
+    if !spec.init_meta.is_null() {
+        params["_meta"] = spec.init_meta.clone();
+    }
+    conn.call_within("initialize", params, turn).await.with_context(|| format!("{} did not start", spec.name))
+}
+
+async fn sign_in(conn: &mut Conn, turn: &mut Turn<'_>, spec: &AcpSpec, init: &Value) -> Result<()> {
+    if let Some(method) = spec.auth_methods.iter().find(|m| offers(init, m)) {
+        conn.call_within("authenticate", json!({"methodId": method}), turn)
+            .await
+            .with_context(|| format!("{} is not signed in. {}", spec.name, spec.sign_in_hint))?;
+    }
+    Ok(())
+}
+
+fn needs_auth(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("authentication required")
+}
+
+/// Starts the agent only to ask it something, with no session: what it says of itself
+/// (`initialize`), or with `method` the answer to that request after signing in.
+pub async fn ask(program: &std::path::Path, spec: &AcpSpec, method: Option<&str>) -> Result<Value> {
+    let mut child = crate::platform::acmd(program)
+        .args(&spec.args)
+        .env("PATH", crate::sandbox::path_for(program))
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut conn = Conn::new(&mut child)?;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut turn = Turn::new(&tx, Access::Supervised);
+    let init = hello(&mut conn, &mut turn, spec).await?;
+    let answer = match method {
+        Some(m) => {
+            sign_in(&mut conn, &mut turn, spec, &init).await?;
+            conn.call_within(m, json!({}), &mut turn).await?
+        }
+        None => init,
+    };
+    drop(conn);
+    let _ = child.kill().await;
+    Ok(answer)
+}
+
+/// The config option that holds the reasoning level.
+pub fn effort_config(options: &Value) -> Option<&Value> {
+    let is = |o: &Value, exact: bool| {
+        let id = o["id"].as_str().unwrap_or_default().to_ascii_lowercase();
+        let name = o["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+        if exact { id == "effort" || id == "reasoning" } else { name.contains("effort") || name.contains("reasoning") }
+    };
+    let selects = || options.as_array().into_iter().flatten().filter(|o| o["options"].is_array());
+    selects().find(|o| is(o, true)).or_else(|| selects().find(|o| is(o, false)))
+}
+
+/// The values a select option takes, grouped or not.
+pub fn option_values(option: &Value) -> Vec<&str> {
+    option["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|e| match e["options"].as_array() {
+            Some(group) => group.iter().filter_map(|g| g["value"].as_str()).collect(),
+            None => e["value"].as_str().into_iter().collect::<Vec<_>>(),
+        })
+        .collect()
+}
+
+/// A level under the name Polaris uses for it: `extra-high` is `xhigh`.
+pub fn level_name(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "extra-high" | "extra high" | "extra_high" => "xhigh".into(),
+        v => v.to_owned(),
+    }
+}
+
+/// `(config id, value)` that sets `level`, when the model has it.
+fn effort_option(options: &Value, level: &str) -> Option<(String, String)> {
+    let o = effort_config(options)?;
+    let value = option_values(o).into_iter().find(|v| level_name(v) == level)?;
+    Some((o["id"].as_str()?.to_owned(), value.to_owned()))
 }
 
 /// What an ACP prompt carries: the text (attachments named by path) and each inline image.
@@ -142,17 +254,20 @@ fn session_resume_method(caps: &Value) -> Option<&'static str> {
 
 /// Picks the thread's model: through the agent's `model` config option when it has one, else
 /// `session/set_model`. A model the account does not offer is an error, not a quiet fallback.
-async fn select_model(conn: &mut Conn, turn: &mut Turn<'_>, session: &str, started: &Value, model: &str) -> Result<()> {
+async fn select_model(conn: &mut Conn, turn: &mut Turn<'_>, session: &str, started: &Value, model: &str, meta: Value) -> Result<Value> {
     let options = model_values(started);
     if !options.is_empty() && !options.iter().any(|o| o == model) {
         bail!("The model `{model}` is not available for this account. Pick another one.");
     }
     if started["configOptions"].as_array().is_some_and(|o| o.iter().any(|x| x["id"] == "model")) {
-        conn.call_within("session/set_config_option", json!({"sessionId": session, "configId": "model", "value": model}), turn).await?;
+        conn.call_within("session/set_config_option", json!({"sessionId": session, "configId": "model", "value": model}), turn).await
     } else {
-        conn.call_within("session/set_model", json!({"sessionId": session, "modelId": model}), turn).await?;
+        let mut params = json!({"sessionId": session, "modelId": model});
+        if !meta.is_null() {
+            params["_meta"] = meta;
+        }
+        conn.call_within("session/set_model", params, turn).await
     }
-    Ok(())
 }
 
 /// The model ids a new session offers, from its config option or its `models` list.
@@ -160,12 +275,7 @@ fn model_values(started: &Value) -> Vec<String> {
     let mut out = vec![];
     if let Some(opts) = started["configOptions"].as_array() {
         for o in opts.iter().filter(|o| o["id"] == "model") {
-            for e in o["options"].as_array().into_iter().flatten() {
-                match e["options"].as_array() {
-                    Some(group) => out.extend(group.iter().filter_map(|g| g["value"].as_str().map(str::to_owned))),
-                    None => out.extend(e["value"].as_str().map(str::to_owned)),
-                }
-            }
+            out.extend(option_values(o).into_iter().map(str::to_owned));
         }
     }
     out.extend(started["models"]["availableModels"].as_array().into_iter().flatten().filter_map(|m| m["modelId"].as_str().map(str::to_owned)));
@@ -203,9 +313,35 @@ struct Turn<'a> {
     tools: HashSet<String>,
     /// Updates are history being replayed, not output.
     replaying: bool,
+    /// The open session: updates of others (an agent's own sub-agents) are not this turn's output.
+    session: Option<String>,
 }
 
+impl<'a> Turn<'a> {
+    fn new(tx: &'a UnboundedSender<AgentEvent>, access: Access) -> Turn<'a> {
+        Turn { tx, access, tools: HashSet::new(), replaying: false, session: None }
+    }
+
+    fn is_ours(&self, params: &Value) -> bool {
+        match (&self.session, params["sessionId"].as_str()) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => true,
+        }
+    }
+}
+
+/// How long the answer to a prompt may still take once the agent has said the prompt is complete.
+const COMPLETE_GRACE: Duration = Duration::from_secs(2);
+
 impl Conn {
+    fn new(child: &mut tokio::process::Child) -> Result<Conn> {
+        Ok(Conn {
+            stdin: child.stdin.take().context("no stdin")?,
+            lines: BufReader::new(child.stdout.take().context("no stdout")?).lines(),
+            next_id: 0,
+        })
+    }
+
     async fn send(&mut self, v: Value) -> Result<()> {
         let mut s = v.to_string();
         s.push('\n');
@@ -218,7 +354,17 @@ impl Conn {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await?;
-        while let Some(line) = self.lines.next_line().await? {
+        // Some Grok builds announce the end of a prompt and never answer the request itself.
+        let mut complete: Option<(tokio::time::Instant, Value)> = None;
+        loop {
+            let line = match &complete {
+                None => self.lines.next_line().await?,
+                Some((until, result)) => match tokio::time::timeout_at(*until, self.lines.next_line()).await {
+                    Ok(line) => line?,
+                    Err(_) => return Ok(result.clone()),
+                },
+            };
+            let Some(line) = line else { break };
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             if msg["method"].is_string() {
                 match msg.get("id") {
@@ -226,7 +372,12 @@ impl Conn {
                         let reply = answer_request(&msg["method"], &msg["params"], req_id, turn);
                         self.send(reply).await?;
                     }
-                    None => notification(&msg, turn),
+                    None => {
+                        if method == "session/prompt" && msg["method"].as_str().is_some_and(|m| m.ends_with("x.ai/session/prompt_complete")) && turn.is_ours(&msg["params"]) {
+                            complete.get_or_insert((tokio::time::Instant::now() + COMPLETE_GRACE, json!({"stopReason": msg["params"]["stopReason"]})));
+                        }
+                        notification(&msg, turn)
+                    }
                 }
             } else if msg["id"] == id {
                 if let Some(e) = msg.get("error").filter(|e| !e.is_null()) {
@@ -282,7 +433,7 @@ pub fn pick_option(params: &Value, access: Access) -> Option<String> {
 }
 
 fn notification(msg: &Value, turn: &mut Turn<'_>) {
-    if msg["method"] != "session/update" || turn.replaying {
+    if msg["method"] != "session/update" || turn.replaying || !turn.is_ours(&msg["params"]) {
         return;
     }
     for e in map_update(&msg["params"]["update"], &mut turn.tools) {
@@ -447,13 +598,52 @@ mod tests {
             return;
         }
         let mut child = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        let mut conn = Conn { stdin: child.stdin.take().unwrap(), lines: BufReader::new(child.stdout.take().unwrap()).lines(), next_id: 0 };
+        let mut conn = Conn::new(&mut child).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut turn = Turn { tx: &tx, access: Access::Full, tools: HashSet::new(), replaying: false };
+        let mut turn = Turn::new(&tx, Access::Full);
         conn.stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"hey\"}}}}\n").await.unwrap();
         conn.stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n").await.unwrap();
         let result = conn.call("session/prompt", json!({}), &mut turn).await.unwrap();
         assert_eq!(result["stopReason"], "end_turn");
         assert_eq!(rx.recv().await, Some(AgentEvent::Text("hey".into())));
+    }
+
+    #[tokio::test]
+    async fn a_prompt_can_end_by_notice_and_other_sessions_stay_out() {
+        if cfg!(windows) {
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut turn = Turn::new(&tx, Access::Full);
+        turn.session = Some("s".into());
+        let say = |session: &str, text: &str| json!({"method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": text}}}});
+        let done = |session: &str, why: &str| json!({"method": "_x.ai/session/prompt_complete", "params": {"sessionId": session, "stopReason": why}});
+        let lines = [say("child", "not mine"), done("child", "refusal"), say("s", "mine"), done("s", "end_turn"), say("s", " too")].map(|l| l.to_string());
+        // No answer to the request ever comes.
+        let mut child = tokio::process::Command::new("sh")
+            .args(["-c", "printf '%s\\n' \"$@\"; exec sleep 30", "sh"])
+            .args(lines)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut conn = Conn::new(&mut child).unwrap();
+        let result = conn.call("session/prompt", json!({}), &mut turn).await.unwrap();
+        assert_eq!(result["stopReason"], "end_turn");
+        drop(tx);
+        assert_eq!((rx.recv().await, rx.recv().await), (Some(AgentEvent::Text("mine".into())), Some(AgentEvent::Text(" too".into()))));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_effort_option_is_found_by_id_or_name() {
+        let options = json!([
+            {"id":"model","name":"Model","type":"select","options":[{"value":"m"}]},
+            {"id":"p1","name":"Reasoning Effort","type":"select","options":[{"value":"low"},{"value":"extra-high"}]}]);
+        assert_eq!(effort_option(&options, "xhigh"), Some(("p1".into(), "extra-high".into())));
+        assert_eq!(effort_option(&options, "max"), None, "a level the model lacks is not sent");
+        assert_eq!(effort_option(&json!([]), "low"), None);
+        assert!(needs_auth("Grok would not open the session: Authentication required"));
     }
 }

@@ -577,6 +577,8 @@ pub struct Outline {
     pub fork_point: Option<String>,
     /// Git has no name or email to sign a commit with (`user.name`, `user.email`).
     pub needs_identity: bool,
+    /// Real (not GitHub-private) addresses of yours that this branch's commits already carry.
+    pub exposed: Vec<String>,
 }
 
 impl Outline {
@@ -694,11 +696,18 @@ pub fn outline(dir: &Path, base: Option<&str>) -> Result<Outline> {
     let push_repo = on_forge(pushed.clone());
     let origin_repo = on_forge(origin).or_else(|| push_repo.clone());
     let needs_identity = git_sync(dir, &["var", "GIT_COMMITTER_IDENT"]).is_none();
+    let exposed = match (&forge, &against) {
+        (Forge::GitHub, Some(a)) => {
+            let log = git_sync(dir, &["log", "--format=%ae%n%ce", &format!("{a}..HEAD")]).unwrap_or_default();
+            exposed_emails(&log, &own_idents(dir).into_iter().map(|(_, e)| e).collect::<Vec<_>>())
+        }
+        _ => vec![],
+    };
     let gh = match &forge {
         Forge::GitHub => gh_found(),
         Forge::Forgejo(_) => true,
     };
-    Ok(Outline { gh, forge, branch, remote, base, bases, commits, files, uncommitted: crate::git::changes(dir), origin_repo, push_repo, fork_point, needs_identity })
+    Ok(Outline { gh, forge, branch, remote, base, bases, commits, files, uncommitted: crate::git::changes(dir), origin_repo, push_repo, fork_point, needs_identity, exposed })
 }
 
 // ------------------------------------------------------- the target repository
@@ -933,7 +942,8 @@ pub struct Plan {
     pub new_branch: Option<String>,
     /// Commit every uncommitted change first, with the title as the message.
     pub commit: bool,
-    /// Name and email to commit with, when git has none.
+    /// Name and email to commit with, when git has none. `None`: git's own, with the account's
+    /// private address in place of a real one on GitHub.
     pub identity: Option<(String, String)>,
     /// Also keep them for every repository (`git config --global`).
     pub save_identity: bool,
@@ -953,6 +963,50 @@ pub fn check_identity(name: &str, email: &str) -> Result<(), String> {
         Some((user, host)) if !user.is_empty() && host.contains('.') && !bad(e) && !e.contains(char::is_whitespace) => Ok(()),
         _ => Err(format!("“{e}” is not an email address.")),
     }
+}
+
+/// One of GitHub's addresses that hide the real one.
+pub fn is_private_email(email: &str) -> bool {
+    let e = email.trim().to_ascii_lowercase();
+    e.ends_with("@users.noreply.github.com") || e == "noreply@github.com"
+}
+
+/// `Ann Lee <ann@x.y> 1700000000 +0100` (what `git var` prints) as name and email.
+fn parse_ident(line: &str) -> Option<(String, String)> {
+    let (name, rest) = line.split_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim().to_owned(), email.trim().to_owned()))
+}
+
+/// Who git would sign a commit in `dir` as: its author, then its committer.
+fn own_idents(dir: &Path) -> Vec<(String, String)> {
+    ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"].iter().filter_map(|v| parse_ident(&git_sync(dir, &["var", v])?)).collect()
+}
+
+/// The addresses in `log` (one a line) that are yours and real, each once.
+fn exposed_emails(log: &str, own: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for e in log.lines().map(str::trim) {
+        if !is_private_email(e) && own.iter().any(|o| o.eq_ignore_ascii_case(e)) && !out.iter().any(|o| o.eq_ignore_ascii_case(e)) {
+            out.push(e.to_owned());
+        }
+    }
+    out
+}
+
+/// The name and email the pull request's commit is signed with, or `None` to leave it to git.
+/// A commit pushed to GitHub is public with its address, so there a real one is replaced by the
+/// account's private one; the name stays git's. Without an answer from GitHub nothing is committed.
+async fn commit_identity(dir: &Path, forge: &Forge, given: Option<&(String, String)>) -> Result<Option<(String, String)>> {
+    if let Some((name, email)) = given {
+        return Ok(Some((name.trim().to_owned(), email.trim().to_owned())));
+    }
+    let own = own_idents(dir);
+    if !forge.is_github() || own.iter().all(|(_, e)| is_private_email(e)) {
+        return Ok(None);
+    }
+    let (name, email) = github_identity(dir.to_owned()).await.context("Git would sign this commit with your real email address, and GitHub could not be asked for your private one, so nothing was committed")?;
+    Ok(Some((own.into_iter().next().map(|(n, _)| n).filter(|n| !n.is_empty()).unwrap_or(name), email)))
 }
 
 /// A name and a private email for commits, from the GitHub account `gh` is
@@ -1058,17 +1112,17 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
     check_plan(&outline, &plan).map_err(anyhow::Error::msg)?;
     let commit = plan.commit && !outline.uncommitted.is_empty();
     // Everything that can be checked is checked before anything changes.
-    let ident: Vec<String> = match plan.identity.as_ref().filter(|_| commit && outline.needs_identity) {
-        Some((name, email)) => vec!["-c".into(), format!("user.name={}", name.trim()), "-c".into(), format!("user.email={}", email.trim())],
+    let ident = if commit { commit_identity(&dir, &outline.forge, plan.identity.as_ref()).await? } else { None };
+    // Through the environment, which wins over every kind of git config.
+    let ident: Vec<(&str, &str)> = match &ident {
+        Some((name, email)) => vec![("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_EMAIL", email), ("GIT_COMMITTER_NAME", name), ("GIT_COMMITTER_EMAIL", email)],
         None => vec![],
     };
     if let Some(b) = &plan.new_branch {
         git_run(&dir, &["check-ref-format", "--branch", b], 10).await.map_err(|_| anyhow::anyhow!("{b} is not a valid branch name."))?;
     }
     if commit {
-        let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
-        args.extend(["var", "GIT_COMMITTER_IDENT"]);
-        git_run(&dir, &args, 10).await.map_err(|_| anyhow::anyhow!("Git has no name and email to sign the commit with: fill them in."))?;
+        git_run_env(&dir, &["var", "GIT_COMMITTER_IDENT"], 10, &ident).await.map_err(|_| anyhow::anyhow!("Git has no name and email to sign the commit with: fill them in."))?;
         if plan.save_identity
             && let Some((name, email)) = &plan.identity
         {
@@ -1086,9 +1140,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
     let pending = git_run(&dir, &["status", "--porcelain"], 30).await.map(|s| !s.trim().is_empty()).unwrap_or(true);
     if commit && pending {
         git_run(&dir, &["add", "-A"], 60).await.map_err(moved)?;
-        let mut args: Vec<&str> = ident.iter().map(String::as_str).collect();
-        args.extend(["commit", "-m", plan.title.trim()]);
-        git_run(&dir, &args, 60).await.map_err(moved)?;
+        git_run_env(&dir, &["commit", "-m", plan.title.trim()], 60, &ident).await.map_err(moved)?;
     }
     let refspec = format!("HEAD:refs/heads/{branch}");
     if let Forge::Forgejo(host) = &outline.forge {
@@ -1302,6 +1354,35 @@ mod tests {
     }
 
     #[test]
+    fn real_addresses_are_told_from_private_ones() {
+        assert!(is_private_email("1+ann@users.noreply.github.com") && is_private_email("Ann@Users.Noreply.GitHub.com"));
+        assert!(!is_private_email("ann@example.com") && !is_private_email("ann@users.noreply.github.com.evil.com"));
+        assert_eq!(parse_ident("Ann Lee <ann@example.com> 1700000000 +0100"), Some(("Ann Lee".into(), "ann@example.com".into())));
+        let own = vec!["ann@example.com".to_owned(), "1+ann@users.noreply.github.com".to_owned()];
+        let log = "ann@example.com\nAnn@example.com\nbob@example.com\n1+ann@users.noreply.github.com\n";
+        assert_eq!(exposed_emails(log, &own), ["ann@example.com"], "only yours, once; private ones are fine");
+    }
+
+    #[test]
+    fn only_github_commits_get_the_private_address() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let dir = std::env::temp_dir().join(format!("polaris-ident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [&["init", "-q"][..], &["config", "user.name", "Ann"], &["config", "user.email", "1+ann@users.noreply.github.com"]] {
+            git_sync(&dir, args).unwrap();
+        }
+        let given = ("Bo".to_owned(), " b@o.io ".to_owned());
+        assert_eq!(rt.block_on(commit_identity(&dir, &Forge::GitHub, Some(&given))).unwrap(), Some(("Bo".into(), "b@o.io".into())));
+        assert_eq!(rt.block_on(commit_identity(&dir, &Forge::Forgejo("git.x.y".into()), None)).unwrap(), None, "another server: git's own");
+        // Already private (unless this machine's environment overrides it): nothing to look up.
+        if own_idents(&dir).iter().all(|(_, e)| is_private_email(e)) {
+            assert_eq!(rt.block_on(commit_identity(&dir, &Forge::GitHub, None)).unwrap(), None);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pushing_rights_are_read_and_forks_get_a_free_remote_name() {
         let r = parse_repo_info(r#"{"full_name":"up/r","default_branch":"main","size":1,"permissions":{"pull":true,"push":false}}"#).unwrap();
         assert!(!r.push && !r.can_push_branch);
@@ -1385,7 +1466,6 @@ mod tests {
         let o = outline(&work, None).unwrap();
         assert!(o.needs_branch("main") && o.commits.is_empty());
         let plan = Plan { repo: "o/r".into(), base: "main".into(), title: "Add b".into(), new_branch: Some("add-b".into()), commit: true, identity: Some(("T".into(), "t@t.io".into())), ..Default::default() };
-        let o_needed = o.needs_identity;
         let o = Outline { gh: true, push_repo: Some("o/r".into()), ..o };
         let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(create(work.clone(), o, plan));
         assert!(r.is_err());
@@ -1393,7 +1473,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&pushed.stdout).lines().next(), Some("Add b"));
         let author = std::process::Command::new("git").arg("-C").arg(&origin).args(["log", "-1", "--format=%an <%ae>", "add-b"]).output().unwrap();
         let author = String::from_utf8_lossy(&author.stdout).trim().to_owned();
-        assert!(author == "T <t@t.io>" || !o_needed, "signed with the given name: {author}");
+        assert_eq!(author, "T <t@t.io>", "signed with the given name");
         let _ = std::fs::remove_dir_all(&root);
     }
 

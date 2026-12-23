@@ -136,7 +136,7 @@ impl App {
                         Ok(()) => {
                             // Five minutes of looking, at a tick every five seconds.
                             self.setup.watching = 60;
-                            "Finish signing in in the terminal that opened.".into()
+                            if p == ProviderKind::Pi { "Type /login in the terminal that opened, and pick a provider.".into() } else { "Finish signing in in the terminal that opened.".into() }
                         }
                         Err(e) => format!("{e:#}"),
                     },
@@ -209,7 +209,7 @@ impl App {
         let title = row![provider_mark(t, p), text(p.label()).size(t.s(14.0)).width(Length::Fill), buttons].spacing(10).align_y(Alignment::Center);
         let mut body = column![title, text(about).size(t.s(11.5)).color(t.muted_foreground)].spacing(8);
         if let Some((_, note)) = s.note.as_ref().filter(|(k, _)| *k == p) {
-            let command = format!("{} {}", p.binary(), setup::login_args(p).join(" "));
+            let command = format!("{} {}", p.binary(), setup::login_args(p).join(" ")).trim_end().to_owned();
             body = body.push(row![text(note.clone()).size(t.s(12.0)).width(Length::Fill), small_button(t, "Copy command", Msg::CopyText(command), false)].spacing(8).align_y(Alignment::Center));
         }
         if let Some((_, action)) = s.asking.filter(|(k, _)| *k == p) {
