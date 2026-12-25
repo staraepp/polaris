@@ -287,7 +287,9 @@ pub struct Settings {
     #[serde(default = "yes")]
     pub discord: bool,
     /// "In <project>" and the GitHub button on the Discord card. Off: "In a project", no button.
-    #[serde(default = "yes")]
+    /// Saved as `discord_project`: older files hold a `discord_show_project` that was on by default,
+    /// from when it meant only the button, so it does not say that the user wants names shown.
+    #[serde(default, rename = "discord_project")]
     pub discord_show_project: bool,
     /// The thread's title after the project on the Discord card.
     #[serde(default)]

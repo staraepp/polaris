@@ -114,7 +114,7 @@ cargo test
 - Prompts go to the agent over stdin or a protocol, except OpenCode, which takes them as an argument.
 - Links in agent output open only if they are `http`, `https` or `mailto`.
 - Cloning refuses option-like input and blocks command-running git transports.
-- Discord Rich Presence is local only and can hide project and file names (Settings → Integrations).
+- Discord Rich Presence talks only to the Discord app on your computer, but anyone who can see your profile sees the card. It shows the model; project and thread names stay off it until you turn them on (Settings → Integrations).
 - The access picker matters: _Full access_ runs the agent without permission prompts. Isolation (off unless you turn it on) limits what an agent can see; its limits are in [`rust/README.md`](./rust/README.md).
 
 Found a vulnerability? Please open a private security advisory on GitHub rather than a public issue.
