@@ -431,11 +431,24 @@ pub fn default_model(p: ProviderKind) -> &'static ModelInfo {
     MODELS.iter().chain(OPENCODE_MODELS).chain(ANTIGRAVITY_MODELS).chain(LISTED_DEFAULTS).chain([&CODEX_FALLBACK, &ACP_FALLBACK]).find(|m| m.provider == p).expect("every provider has a model")
 }
 
+/// A reported model id without what a CLI adds to the listed one: a context tag
+/// (`claude-opus-5-5[1m]`) or a snapshot date (`claude-sonnet-5-5-20261001`).
+fn base_id(id: &str) -> &str {
+    let id = id.split_once('[').map_or(id, |(base, _)| base);
+    match id.rsplit_once('-') {
+        Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => id,
+    }
+}
+
 pub fn model_name(p: ProviderKind, id: Option<&str>) -> String {
     match id {
         // Threads from before OpenCode's models were listed used "default": OpenCode's own choice.
         Some("default") if p == ProviderKind::OpenCode => "OpenCode".into(),
-        Some(id) => find_model(id).map(|m| m.name.to_owned()).unwrap_or_else(|| own_id(p, Some(id)).unwrap_or(id).to_owned()),
+        Some(id) => find_model(id)
+            .or_else(|| find_model(base_id(id)))
+            .map(|m| m.name.to_owned())
+            .unwrap_or_else(|| own_id(p, Some(id)).unwrap_or(id).to_owned()),
         None => match p {
             ProviderKind::Claude => "Claude Sonnet 5.5".into(),
             ProviderKind::Codex => codex_default_id().and_then(find_model).map(|m| m.name.to_owned()).unwrap_or_else(|| "Codex".into()),
@@ -670,6 +683,14 @@ impl Default for Access {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reported_ids_name_the_listed_model() {
+        use super::{ProviderKind, model_name};
+        assert_eq!(model_name(ProviderKind::Claude, Some("claude-opus-5-5[1m]")), "Claude Opus 5.5");
+        assert_eq!(model_name(ProviderKind::Claude, Some("claude-haiku-5-5-20261001")), "Claude Haiku 5.5");
+        assert_eq!(model_name(ProviderKind::Claude, Some("claude-mystery-9")), "claude-mystery-9");
+    }
+
     use super::*;
 
     #[test]
