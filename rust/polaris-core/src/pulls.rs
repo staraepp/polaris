@@ -1173,18 +1173,22 @@ async fn commit_files(dir: &Path, files: &[crate::model::FileChange], message: &
     Ok(())
 }
 
+/// An agent can have made commits since the dialog listed them. `listed` is the last one it knows.
+fn check_head(dir: &Path, listed: &str) -> Result<()> {
+    if !git_sync(dir, &["rev-parse", "HEAD"]).is_some_and(|head| head.starts_with(listed)) {
+        bail!("The branch has changed since this dialog read it. It is read again now: look it over, then try once more.");
+    }
+    Ok(())
+}
+
 /// Starts the branch and commits if asked, pushes the branch, and opens the
 /// pull request with `gh`. Returns its address.
 pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String> {
     check_plan(&outline, &plan).map_err(anyhow::Error::msg)?;
-    // An agent can have made commits since the dialog listed them.
-    let listed = outline.commits.first().map(|c| c.hash.as_str()).or(outline.fork_point.as_deref()).unwrap_or_default();
-    if !git_sync(&dir, &["rev-parse", "HEAD"]).is_some_and(|head| head.starts_with(listed)) {
-        bail!("The branch has changed since this dialog read it. It is read again now: look it over, then try once more.");
-    }
     let commit = plan.commit && !outline.uncommitted.is_empty();
     // Everything that can be checked is checked before anything changes.
     let ident = if commit { commit_identity(&dir, &outline.forge, plan.identity.as_ref()).await? } else { None };
+    check_head(&dir, outline.commits.first().map(|c| c.hash.as_str()).or(outline.fork_point.as_deref()).unwrap_or_default())?;
     // Through the environment, which wins over every kind of git config.
     let ident: Vec<(&str, &str)> = match &ident {
         Some((name, email)) => vec![("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_EMAIL", email), ("GIT_COMMITTER_NAME", name), ("GIT_COMMITTER_EMAIL", email)],
@@ -1230,6 +1234,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
     // The repository the branch ends up in, for naming the head.
     let pushed_to = if plan.via_fork {
         let upstream = outline.push_repo.clone().unwrap_or_default();
+        let listed = git_sync(&dir, &["rev-parse", "HEAD"]).unwrap_or_default();
         let (fork, login) = ensure_fork(&dir, &upstream).await.map_err(moved)?;
         let remote = match remote_for(&dir, &fork) {
             Some(r) => r,
@@ -1243,6 +1248,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         // A new fork takes GitHub a moment to be ready for pushes.
         let mut tries = 0;
         loop {
+            check_head(&dir, &listed).map_err(moved)?;
             match git_run(&dir, &["push", "-u", &remote, &refspec], 180).await {
                 Ok(_) => break,
                 Err(e) if tries < 5 && { let m = e.to_string(); m.contains("not found") || m.contains("404") || m.contains("403") } => {
