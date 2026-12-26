@@ -649,6 +649,51 @@ fn default_branch(dir: &Path, remote: &str, bases: &[String]) -> String {
     ["main", "master", "trunk", "develop"].into_iter().find(|b| bases.iter().any(|x| x == b)).map(str::to_owned).or_else(|| bases.first().cloned()).unwrap_or_else(|| "main".into())
 }
 
+/// How deep [`repos_in`] looks under a project folder for repositories.
+const REPO_DEPTH: usize = 3;
+/// At most this many repositories are offered.
+const REPO_MAX: usize = 40;
+
+/// The git repositories a pull request from `dir` can come from: `dir` itself when it is
+/// inside one, else every repository in the folders under it (a project folder that holds
+/// one or more checkouts), nearest first, then by path. Hidden folders and build or
+/// dependency folders are skipped, and nothing inside a repository is searched. Reads the
+/// file system only; blocking.
+pub fn repos_in(dir: &Path) -> Vec<PathBuf> {
+    if dir.ancestors().any(|d| d.join(".git").exists()) {
+        return vec![dir.to_owned()];
+    }
+    let skip = |name: &str| name.starts_with('.') || matches!(name, "node_modules" | "target" | "vendor" | "build" | "dist" | "__pycache__");
+    let mut found = vec![];
+    let mut level = vec![dir.to_owned()];
+    for _ in 0..REPO_DEPTH {
+        let mut next = vec![];
+        for d in level {
+            let Ok(entries) = std::fs::read_dir(&d) else { continue };
+            let mut subs: Vec<PathBuf> = entries
+                .flatten()
+                // `file_type` does not follow links: a linked folder is not searched.
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !skip(&e.file_name().to_string_lossy()))
+                .map(|e| e.path())
+                .collect();
+            subs.sort();
+            for sub in subs {
+                if sub.join(".git").exists() {
+                    found.push(sub);
+                } else {
+                    next.push(sub);
+                }
+            }
+        }
+        if found.len() >= REPO_MAX {
+            break;
+        }
+        level = next;
+    }
+    found.truncate(REPO_MAX);
+    found
+}
+
 /// Reads what a pull request from `dir` against `base` (the default branch
 /// when `None`) would hold. Blocking; run it off the UI thread.
 pub fn outline(dir: &Path, base: Option<&str>) -> Result<Outline> {
@@ -1265,6 +1310,24 @@ pub fn clean_description(reply: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repositories_are_found_under_a_project_folder() {
+        let root = std::env::temp_dir().join(format!("polaris-repos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["app/.git", "app/inner/.git", "libs/core/.git", "node_modules/pkg/.git", ".hidden/x/.git", "docs"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        // A worktree or submodule has a `.git` file, not a folder.
+        std::fs::create_dir_all(root.join("libs/wt")).unwrap();
+        std::fs::write(root.join("libs/wt/.git"), "gitdir: elsewhere").unwrap();
+        assert_eq!(repos_in(&root), [root.join("app"), root.join("libs/core"), root.join("libs/wt")]);
+        // Inside a repository, that repository is the only one.
+        assert_eq!(repos_in(&root.join("app")), [root.join("app")]);
+        assert_eq!(repos_in(&root.join("app/inner")), [root.join("app/inner")]);
+        assert!(repos_in(&root.join("docs")).is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     fn commit(subject: &str) -> crate::git::Commit {
         crate::git::Commit { hash: "abc".into(), subject: subject.into(), author: "a".into(), when: "now".into() }
