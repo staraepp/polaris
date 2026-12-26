@@ -1901,9 +1901,9 @@ impl App {
                     Ok("Save a checkpoint first.".into())
                 } else {
                     let backup = cp::ref_for(id, "safety");
-                    cp::capture(&dir, &backup).and_then(|_| cp::restore(&dir, &target))
+                    cp::restore(&dir, &target, &backup)
                         .map(|ok| if ok { format!("Restored. Previous files saved at {backup}") } else { "Checkpoint unavailable.".into() })
-                }.unwrap_or_else(|e| e.to_string()));
+                }.unwrap_or_else(|e| format!("{e:#}")));
                 return self.refresh_git();
             }
             Msg::CloseThreadMenu => self.thread_menu = None,

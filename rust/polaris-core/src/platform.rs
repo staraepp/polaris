@@ -23,6 +23,14 @@ pub fn acmd(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(cmd(program))
 }
 
+/// The file in `dir` at a path as git writes it: `/` between the parts, and any bytes on Unix.
+pub fn git_path(dir: &Path, path: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    return dir.join(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path));
+    #[cfg(not(unix))]
+    dir.join(String::from_utf8_lossy(path).as_ref())
+}
+
 /// `$HOME`; on Windows, where it is usually unset, `%USERPROFILE%`.
 pub fn home() -> PathBuf {
     std::env::var_os("HOME")
