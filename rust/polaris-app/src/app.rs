@@ -646,6 +646,8 @@ pub struct App {
     pub font_families: Vec<String>,
     /// Threads with a turn in flight, and what each is doing.
     pub live: HashMap<String, Live>,
+    /// The model each thread's agent last said it runs (for the Discord card between turns).
+    pub reported_model: HashMap<String, String>,
     /// Tool calls so far in each running turn (a long, busy turn glows gold).
     pub tool_calls: HashMap<String, usize>,
     /// Running turns that shared their project folder with another running agent.
@@ -768,6 +770,7 @@ impl App {
             adding_agent: false,
             font_families: vec![],
             live: HashMap::new(),
+            reported_model: HashMap::new(),
             tool_calls: HashMap::new(),
             shared_turns: HashSet::new(),
             presence: polaris_core::discord::Presence::start(&client_id),
@@ -2521,6 +2524,7 @@ impl App {
                 if let Some(l) = self.live.get_mut(thread_id) {
                     l.model = Some(m.clone());
                 }
+                self.reported_model.insert(thread_id.to_owned(), m.clone());
                 return;
             }
             AgentEvent::OpenCodeContext { used, window, cache_hit } => {
@@ -2636,11 +2640,14 @@ impl App {
         let focus = live.map(|(id, _)| id.clone()).or_else(|| (self.page == Page::Chat).then(|| self.active_thread.clone()).flatten());
         let thread = focus.as_deref().and_then(|id| self.thread(id));
         let project = thread.and_then(|t| self.project(&t.project_id));
-        let provider = thread.map(|t| t.provider).unwrap_or(self.provider);
-        // The running turn's model, else the thread's pick, else the model this agent last reported.
-        let chosen = live.and_then(|(_, l)| l.model.as_deref()).or_else(|| thread.and_then(|t| t.model.as_deref()));
-        let last_used = self.store.state.usage_log.iter().rev().find(|r| r.provider == provider).map(|r| r.model.as_str());
-        let model = catalog::model_name(provider, chosen.or(last_used));
+        // The model follows the open thread even when the card may not name it (another page).
+        let model_thread = thread.or_else(|| self.active_thread.as_deref().and_then(|id| self.thread(id)));
+        let model = card_model(
+            model_thread.map(|t| t.provider).unwrap_or(self.provider),
+            live.and_then(|(_, l)| l.model.as_deref()),
+            model_thread.and_then(|t| t.model.as_deref()),
+            model_thread.and_then(|t| self.reported_model.get(&t.id)).map(String::as_str),
+        );
         let snap = Snapshot {
             status: Some(match live {
                 Some((_, l)) if l.thinking => Status::Thinking,
@@ -2655,6 +2662,14 @@ impl App {
         };
         self.presence.set(Some(polaris_core::discord::render(&snap)));
     }
+}
+
+/// The model the Discord card names: what the running turn's agent reported, else the
+/// thread's pick, else what its agent last reported, else the provider's default. Never the
+/// usage log: a Claude turn logs its side models (Haiku) too, so its newest entry is often not
+/// the model in use.
+fn card_model(provider: ProviderKind, live: Option<&str>, picked: Option<&str>, reported: Option<&str>) -> String {
+    catalog::model_name(provider, live.or(picked).or(reported))
 }
 
 /// Reads the agent CLIs' transcripts off the UI thread.
@@ -2697,6 +2712,17 @@ fn provider_title(prompt: &str) -> String {
 #[cfg(test)]
 mod frost_tests {
     use super::*;
+
+    #[test]
+    fn the_card_names_the_model_in_use() {
+        let c = ProviderKind::Claude;
+        // A running turn: what the agent reported beats the pick.
+        assert_eq!(card_model(c, Some("claude-opus-5-5"), Some("claude-sonnet-5-5"), None), "Claude Opus 5.5");
+        // Between turns: the pick, else what the agent last reported, else the default.
+        assert_eq!(card_model(c, None, Some("claude-fable-5-2"), Some("claude-opus-5-5")), "Claude Fable 5.2");
+        assert_eq!(card_model(c, None, None, Some("claude-opus-5-5")), "Claude Opus 5.5");
+        assert_eq!(card_model(c, None, None, None), catalog::model_name(c, None));
+    }
 
     #[test]
     fn drafts_drop_blank_text() {
