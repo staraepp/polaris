@@ -47,10 +47,10 @@ pub fn is_repo(dir: &Path) -> bool {
 }
 
 /// A copy of the real index to work in, or an empty one when there is none yet.
-struct TempIndex(PathBuf);
+pub(crate) struct TempIndex(pub(crate) PathBuf);
 
 impl TempIndex {
-    fn new(dir: &Path) -> Result<TempIndex> {
+    pub(crate) fn new(dir: &Path) -> Result<TempIndex> {
         let real = ok(dir, &["rev-parse", "--git-path", "index"], None)?;
         let real = if Path::new(&real).is_absolute() { PathBuf::from(real) } else { dir.join(real) };
         let path = std::env::temp_dir().join(format!("polaris-index-{}-{}", std::process::id(), crate::model::new_id("ix")));
