@@ -20,6 +20,7 @@ pub mod clone;
 pub mod git;
 pub mod history;
 pub mod import;
+pub mod instance;
 pub mod model;
 pub mod platform;
 #[cfg(target_os = "linux")]

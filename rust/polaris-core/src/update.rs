@@ -162,9 +162,15 @@ fn replace(new: &Path, exe: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Starts the new program with the same arguments. The caller then quits.
+/// Starts the new program with the same arguments. The caller has saved, and then quits.
 pub fn restart(exe: &Path) -> Result<()> {
-    crate::platform::cmd(exe).args(std::env::args_os().skip(1)).spawn().context("could not start the new Polaris")?;
+    crate::instance::release();
+    let started = crate::platform::cmd(exe).args(std::env::args_os().skip(1)).spawn();
+    if started.is_err() {
+        // This window goes on.
+        let _ = crate::instance::claim(None);
+    }
+    started.context("could not start the new Polaris")?;
     Ok(())
 }
 

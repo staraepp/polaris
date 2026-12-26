@@ -153,33 +153,50 @@ impl std::fmt::Display for Report {
 }
 
 /// A project as a source describes it, with the threads to bring over.
+#[derive(Clone, Debug)]
 struct Incoming {
     name: String,
     path: PathBuf,
     threads: Vec<Thread>,
 }
 
-/// Imports every source. Running it again only adds what is new; one broken
-/// source does not stop the others.
-pub fn run(store: &mut Store, sources: &[Source]) -> Result<Report> {
+/// What the sources hold, for `add`.
+#[derive(Clone, Debug)]
+pub struct Found {
+    projects: Vec<Incoming>,
+    /// Sources that could not be read, with why.
+    failed: Vec<String>,
+}
+
+/// Reads every source; one broken source does not stop the others. This can take a while and leaves
+/// the state alone, so it can run beside the window.
+pub fn gather(sources: &[Source]) -> Result<Found> {
     if sources.is_empty() {
         bail!("Nothing to import was found");
     }
-    let mut report = Report::default();
+    let mut found = Found { projects: vec![], failed: vec![] };
     for s in sources {
         match read(s) {
-            Ok(projects) => merge(store, projects, &mut report)?,
-            Err(e) => report.failed.push(format!("{} ({e:#})", s.label)),
+            Ok(projects) => found.projects.extend(projects),
+            Err(e) => found.failed.push(format!("{} ({e:#})", s.label)),
         }
     }
-    if report.failed.len() == sources.len() {
-        bail!("{}", report.failed.join("; "));
+    if found.failed.len() == sources.len() {
+        bail!("{}", found.failed.join("; "));
     }
+    Ok(found)
+}
+
+/// Adds what is new in `found` to the window's own state, which may have moved on since it was
+/// read. Doing it again adds nothing.
+pub fn add(store: &mut Store, found: Found) -> Result<Report> {
+    let mut report = Report { failed: found.failed, ..Report::default() };
+    merge(store, found.projects, &mut report);
     store.save()?;
     Ok(report)
 }
 
-fn merge(store: &mut Store, projects: Vec<Incoming>, report: &mut Report) -> Result<()> {
+fn merge(store: &mut Store, projects: Vec<Incoming>, report: &mut Report) {
     for p in projects {
         report.found += 1;
         if !p.path.is_dir() {
@@ -194,8 +211,11 @@ fn merge(store: &mut Store, projects: Vec<Incoming>, report: &mut Report) -> Res
                 id
             }
             None => {
-                let id = store.add_project(&p.path)?;
-                store.rename_project(&id, p.name.clone())?;
+                let Ok(id) = store.put_project(&p.path) else {
+                    report.missing.push(p.name);
+                    continue;
+                };
+                store.project_mut(&id).unwrap().name = p.name.clone();
                 report.added.push(p.name);
                 id
             }
@@ -211,7 +231,6 @@ fn merge(store: &mut Store, projects: Vec<Incoming>, report: &mut Report) -> Res
             report.threads += 1;
         }
     }
-    Ok(())
 }
 
 fn read(s: &Source) -> Result<Vec<Incoming>> {
@@ -288,7 +307,7 @@ pub fn import_folders(store: &mut Store, folders: Vec<Folder>) -> Result<Report>
         bail!("Choose at least one folder");
     }
     let mut report = Report::default();
-    merge(store, folders.into_iter().map(|f| Incoming { name: f.name, path: f.path, threads: f.threads }).collect(), &mut report)?;
+    merge(store, folders.into_iter().map(|f| Incoming { name: f.name, path: f.path, threads: f.threads }).collect(), &mut report);
     store.save()?;
     Ok(report)
 }
@@ -708,17 +727,26 @@ mod tests {
         drop(db);
         let mut store = Store::open(dir.join("state.json")).unwrap();
         let sources = sources_in(&data);
-        let r = run(&mut store, &sources).unwrap();
+        let r = add(&mut store, gather(&sources).unwrap()).unwrap();
         assert_eq!((r.added.len(), r.threads), (1, 1));
         let t = &store.state.threads[0];
         assert_eq!((t.session_id.as_deref(), t.provider, t.updated_at, t.messages.len()), (Some("ses_1"), ProviderKind::OpenCode, 5, 2));
         assert!(matches!(&t.messages[1], Message::Assistant { text } if text == "hi"));
-        assert_eq!(run(&mut store, &sources).unwrap().threads, 0);
+        assert_eq!(add(&mut store, gather(&sources).unwrap()).unwrap().threads, 0);
 
         // Another Polaris (Rust) instance brings the same project and thread: nothing doubles.
         let mut other = Store::open(dir.join("other.json")).unwrap();
-        run(&mut other, &[Source { kind: Kind::Rust, label: "r".into(), path: dir.join("state.json") }]).unwrap();
-        assert_eq!((other.state.projects.len(), other.state.threads.len()), (1, 1));
+        let polaris = Source { kind: Kind::Rust, label: "r".into(), path: dir.join("state.json") };
+        let found = gather(&[polaris]).unwrap();
+        // While it was read a thread began here, not saved yet.
+        let here = other.add_project(&dir).unwrap();
+        let t = other.add_thread(&here, ProviderKind::Claude).unwrap();
+        other.thread_mut(&t).unwrap().draft = "typed".into();
+        add(&mut other, found).unwrap();
+        for state in [&other.state, &Store::open(dir.join("other.json")).unwrap().state] {
+            assert_eq!((state.projects.len(), state.threads.len()), (2, 2));
+            assert!(state.threads.iter().any(|x| x.id == t && x.draft == "typed"), "the new thread stays");
+        }
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(project).ok();
     }
