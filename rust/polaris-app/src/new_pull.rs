@@ -32,6 +32,8 @@ pub struct NewPull {
     pub body: text_editor::Content,
     pub draft: bool,
     pub commit: bool,
+    /// List every uncommitted file, however many there are.
+    pub all_files: bool,
     pub busy: bool,
     pub error: Option<String>,
     /// The new pull request's address, once made.
@@ -78,6 +80,7 @@ impl NewPull {
             body: text_editor::Content::new(),
             draft: false,
             commit: true,
+            all_files: false,
             busy: false,
             error: None,
             done: None,
@@ -115,6 +118,7 @@ pub enum NewPullMsg {
     Body(text_editor::Action),
     Draft(bool),
     Commit(bool),
+    AllFiles,
     Create,
     Created(Result<String, String>),
     OpenLink,
@@ -469,6 +473,11 @@ impl App {
                     np.commit = on;
                 }
             }
+            NewPullMsg::AllFiles => {
+                if let Some(np) = &mut self.new_pull {
+                    np.all_files = !np.all_files;
+                }
+            }
             NewPullMsg::Create => {
                 let busy_project = self.new_pull.as_ref().is_some_and(|np| self.running.keys().any(|tid| self.thread(tid).is_some_and(|t| t.project_id == np.project_id)));
                 let dir = self.new_pull_dir();
@@ -732,23 +741,33 @@ impl App {
         }
         col = col.push(changes);
 
-        // Uncommitted work in the folder.
+        // Uncommitted work in the folder: exactly the files named here are committed.
         if !o.uncommitted.is_empty() {
             let (a, r) = o.uncommitted.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
             let n = o.uncommitted.len();
-            col = col.push(
-                row![
-                    column![
-                        text(format!("Commit the {n} uncommitted file{} first", plural(n))).size(t.s(13.0)),
-                        label(&format!("+{a} −{r}, every change in the folder (git add -A), with the title as the message")),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    crate::settings_view::sw(t, np.commit, |on| wrap(NewPullMsg::Commit(on))),
+            let ask = row![
+                column![
+                    text(format!("Commit the {n} uncommitted file{} first", plural(n))).size(t.s(13.0)),
+                    label(&format!("+{a} −{r}, only the files listed here, with the title as the message")),
                 ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            );
+                .spacing(2)
+                .width(Length::Fill),
+                crate::settings_view::sw(t, np.commit, |on| wrap(NewPullMsg::Commit(on))),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            let mut list = Column::new().spacing(2);
+            for f in o.uncommitted.iter().take(if np.all_files { n } else { UNCOMMITTED_SHOWN }) {
+                list = list.push(file_line(t, f));
+            }
+            if n > UNCOMMITTED_SHOWN {
+                let more = if np.all_files { "Show fewer".to_owned() } else { format!("Show all {n}") };
+                list = list.push(button(text(more).size(t.s(11.0)).color(t.primary_text)).on_press(wrap(NewPullMsg::AllFiles)).padding([4, 8]).flat(None, t.accent, t.primary_text, 6.0));
+            }
+            col = col.push(column![ask, container(list).width(Length::Fill).padding([6, 10]).style(move |_| surface(t.sidebar_control, Color::TRANSPARENT, 8.0))].spacing(6));
+        }
+        if o.left_out > 0 {
+            col = col.push(label(&format!("Stays uncommitted: {} change{} outside this folder or in repositories inside it.", o.left_out, plural(o.left_out))));
         }
 
         if !o.exposed.is_empty() {
@@ -873,6 +892,9 @@ impl App {
 /// Commits, and files, listed in the dialog before "…and N more".
 const LIST_MAX: usize = 6;
 
+/// Uncommitted files listed before "Show all": more than fit without scrolling, as they get pushed.
+const UNCOMMITTED_SHOWN: usize = 40;
+
 /// The target repository's page: as the forge gave it once checked, else built from its name.
 fn repo_url(np: &NewPull) -> Option<String> {
     let forge = match &np.outline {
@@ -987,7 +1009,7 @@ fn chip<'a>(t: Tokens, label: &str) -> El<'a> {
 
 fn file_line<'a>(t: Tokens, f: &polaris_core::model::FileChange) -> El<'a> {
     row![
-        text(ellipsize(&f.path, 64)).size(t.s(12.0)).width(Length::Fill),
+        text(f.path.clone()).size(t.s(12.0)).width(Length::Fill).wrapping(crate::uifont::Wrapping::WordOrGlyph),
         text(format!("+{}", f.added)).size(t.s(11.0)).color(t.success),
         text(format!("−{}", f.removed)).size(t.s(11.0)).color(t.error),
     ]

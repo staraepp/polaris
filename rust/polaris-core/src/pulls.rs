@@ -566,8 +566,10 @@ pub struct Outline {
     pub commits: Vec<crate::git::Commit>,
     /// What those commits change, against where the branch left the base.
     pub files: Vec<crate::model::FileChange>,
-    /// Uncommitted changes in the folder.
+    /// Uncommitted changes in the folder, by their paths from it: what `Plan::commit` commits.
     pub uncommitted: Vec<crate::model::FileChange>,
+    /// How many other changes the repository has, which no pull request from here takes along.
+    pub left_out: usize,
     /// `owner/name` of the repository the folder was cloned from (its `origin`), the
     /// default target. `None` when that is not on the forge.
     pub origin_repo: Option<String>,
@@ -631,13 +633,39 @@ fn git_sync(dir: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn numstat(out: &str) -> Vec<crate::model::FileChange> {
-    out.lines()
-        .filter_map(|l| {
-            let mut it = l.splitn(3, '\t');
-            let (a, r, path) = (it.next()?, it.next()?, it.next()?);
-            Some(crate::model::FileChange { path: path.to_owned(), added: a.parse().unwrap_or(0), removed: r.parse().unwrap_or(0) })
-        })
-        .collect()
+    out.lines().filter_map(numstat_line).collect()
+}
+
+fn numstat_line(line: &str) -> Option<crate::model::FileChange> {
+    let mut it = line.splitn(3, '\t');
+    let (a, r, path) = (it.next()?, it.next()?, it.next()?);
+    Some(crate::model::FileChange { path: path.to_owned(), added: a.parse().unwrap_or(0), removed: r.parse().unwrap_or(0) })
+}
+
+/// What a git command run with `-z` lists. Without it git quotes unusual names.
+fn git_list(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
+    let out = crate::platform::cmd("git").arg("-C").arg(dir).args(args).output().context("could not run git")?;
+    if !out.status.success() {
+        bail!("git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).split_terminator('\0').map(str::to_owned).collect())
+}
+
+/// Each uncommitted change in the folder, sorted by path (a renamed file is one gone and one new),
+/// and how many more the repository has: outside the folder, or repositories of their own in it.
+fn uncommitted(dir: &Path) -> Result<(Vec<crate::model::FileChange>, usize)> {
+    let tracked = git_list(dir, &["diff", "--numstat", "-z", "--no-renames", "--relative", "--ignore-submodules=dirty", "HEAD", "--", "."])?;
+    let mut files: std::collections::BTreeMap<String, _> = tracked.iter().filter_map(|l| numstat_line(l)).map(|f| (f.path.clone(), f)).collect();
+    let mut left_out = git_list(dir, &["status", "--porcelain", "-z", "--untracked-files=normal", "--no-renames", "--ignore-submodules=dirty", "--", ":(top)", ":(exclude)."])?.len();
+    for path in git_list(dir, &["ls-files", "--others", "--exclude-standard", "-z", "--", "."])? {
+        if path.ends_with('/') {
+            left_out += 1;
+            continue;
+        }
+        let added = std::fs::read_to_string(dir.join(&path)).map(|t| t.lines().count()).unwrap_or(0);
+        files.entry(path.clone()).or_insert(crate::model::FileChange { path, added: 0, removed: 0 }).added = added;
+    }
+    Ok((files.into_values().collect(), left_out))
 }
 
 /// `refs/remotes/origin/HEAD` → `main`, for `remote` `origin`.
@@ -752,7 +780,8 @@ pub fn outline(dir: &Path, base: Option<&str>) -> Result<Outline> {
         Forge::GitHub => gh_found(),
         Forge::Forgejo(_) => true,
     };
-    Ok(Outline { gh, forge, branch, remote, base, bases, commits, files, uncommitted: crate::git::changes(dir), origin_repo, push_repo, fork_point, needs_identity, exposed })
+    let (uncommitted, left_out) = uncommitted(dir)?;
+    Ok(Outline { gh, forge, branch, remote, base, bases, commits, files, uncommitted, left_out, origin_repo, push_repo, fork_point, needs_identity, exposed })
 }
 
 // ------------------------------------------------------- the target repository
@@ -985,7 +1014,7 @@ pub struct Plan {
     pub draft: bool,
     /// Start this branch first (when on the base branch).
     pub new_branch: Option<String>,
-    /// Commit every uncommitted change first, with the title as the message.
+    /// Commit the files in `Outline::uncommitted` first, with the title as the message.
     pub commit: bool,
     /// Name and email to commit with, when git has none. `None`: git's own, with the account's
     /// private address in place of a real one on GitHub.
@@ -1126,7 +1155,11 @@ async fn git_run_forgejo(dir: &Path, host: &str, args: &[&str], secs: u64) -> Re
 }
 
 async fn git_run_env(dir: &Path, args: &[&str], secs: u64, env: &[(&str, &str)]) -> Result<String> {
-    let out = crate::platform::acmd("git")
+    git_run_input(dir, args, secs, env, None).await
+}
+
+async fn git_run_input(dir: &Path, args: &[&str], secs: u64, env: &[(&str, &str)], stdin: Option<&str>) -> Result<String> {
+    let mut child = crate::platform::acmd("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1135,12 +1168,20 @@ async fn git_run_env(dir: &Path, args: &[&str], secs: u64, env: &[(&str, &str)])
         // Messages in English: some are matched (`needs_sign_in`).
         .env("LANGUAGE", "en")
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(secs), out).await.context("git took too long")??;
+        .spawn()
+        .context("could not start git")?;
+    let run = async {
+        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            // When git stops reading, what it says below is the reason.
+            let _ = pipe.write_all(input.as_bytes()).await;
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(std::time::Duration::from_secs(secs), run).await.context("git took too long")??;
     if !out.status.success() {
         // Git says some things ("nothing to commit") on stdout.
         let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -1151,6 +1192,40 @@ async fn git_run_env(dir: &Path, args: &[&str], secs: u64, env: &[(&str, &str)])
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Commits these files as they are in the folder now, and no others: what else is staged stays
+/// staged. Nothing to do when none of them has a change left (a second try after a failed push).
+async fn commit_files(dir: &Path, files: &[crate::model::FileChange], message: &str, ident: &[(&str, &str)]) -> Result<()> {
+    // It would count as merged, without what the merge changed in other files.
+    if git_run(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], 10).await.is_ok() {
+        bail!("A merge is not finished in this folder. Commit or abort it first.");
+    }
+    // Files to take as they are on disk. The rest was deleted, or is still there and only no longer
+    // tracked (`git rm --cached .env`): git must not read that, so this is not `git commit -- <files>`.
+    let known: std::collections::HashSet<String> = git_list(dir, &["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."])?.into_iter().collect();
+    let (take, gone): (Vec<_>, Vec<_>) = files.iter().map(|f| f.path.as_str()).partition(|p| known.contains(*p));
+    // In an index of our own: the last commit, with these files changed.
+    let index = crate::checkpoint::TempIndex::new(dir)?;
+    let env = [&[("GIT_INDEX_FILE", index.0.to_str().context("the folder for temporary files has an unusual name")?)], ident].concat();
+    git_run_env(dir, &["read-tree", "--reset", "-i", "HEAD"], 60, &env).await?;
+    git_run_input(dir, &["update-index", "--add", "--remove", "--replace", "-z", "--stdin"], 60, &env, Some(&take.join("\0"))).await?;
+    git_run_input(dir, &["update-index", "--force-remove", "-z", "--stdin"], 60, &env, Some(&gone.join("\0"))).await?;
+    if git_run_env(dir, &["diff-index", "--cached", "--quiet", "HEAD"], 60, &env).await.is_err() {
+        // Git's cleaning up would go by this index and not see what is staged in the real one.
+        git_run_env(dir, &["-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-m", message], 60, &env).await?;
+    }
+    let all = files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join("\0");
+    git_run_input(dir, &["--literal-pathspecs", "reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul"], 60, &[], Some(&all)).await?;
+    Ok(())
+}
+
+/// An agent can have made commits since the dialog listed them. `listed` is the last one it knows.
+fn check_head(dir: &Path, listed: &str) -> Result<()> {
+    if !git_sync(dir, &["rev-parse", "HEAD"]).is_some_and(|head| head.starts_with(listed)) {
+        bail!("The branch has changed since this dialog read it. It is read again now: look it over, then try once more.");
+    }
+    Ok(())
+}
+
 /// Starts the branch and commits if asked, pushes the branch, and opens the
 /// pull request with `gh`. Returns its address.
 pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String> {
@@ -1158,6 +1233,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
     let commit = plan.commit && !outline.uncommitted.is_empty();
     // Everything that can be checked is checked before anything changes.
     let ident = if commit { commit_identity(&dir, &outline.forge, plan.identity.as_ref()).await? } else { None };
+    check_head(&dir, outline.commits.first().map(|c| c.hash.as_str()).or(outline.fork_point.as_deref()).unwrap_or_default())?;
     // Through the environment, which wins over every kind of git config.
     let ident: Vec<(&str, &str)> = match &ident {
         Some((name, email)) => vec![("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_EMAIL", email), ("GIT_COMMITTER_NAME", name), ("GIT_COMMITTER_EMAIL", email)],
@@ -1181,11 +1257,8 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         branch = b.clone();
     }
     let moved = |e: anyhow::Error| if plan.new_branch.is_some() { anyhow::anyhow!("{e:#} (You are now on branch {branch}; your changes are kept. Try again.)") } else { e };
-    // Only what is still uncommitted now: a second try after a failed push must not fail here.
-    let pending = git_run(&dir, &["status", "--porcelain"], 30).await.map(|s| !s.trim().is_empty()).unwrap_or(true);
-    if commit && pending {
-        git_run(&dir, &["add", "-A"], 60).await.map_err(moved)?;
-        git_run_env(&dir, &["commit", "-m", plan.title.trim()], 60, &ident).await.map_err(moved)?;
+    if commit {
+        commit_files(&dir, &outline.uncommitted, plan.title.trim(), &ident).await.map_err(moved)?;
     }
     let refspec = format!("HEAD:refs/heads/{branch}");
     if let Forge::Forgejo(host) = &outline.forge {
@@ -1206,6 +1279,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
     // The repository the branch ends up in, for naming the head.
     let pushed_to = if plan.via_fork {
         let upstream = outline.push_repo.clone().unwrap_or_default();
+        let listed = git_sync(&dir, &["rev-parse", "HEAD"]).unwrap_or_default();
         let (fork, login) = ensure_fork(&dir, &upstream).await.map_err(moved)?;
         let remote = match remote_for(&dir, &fork) {
             Some(r) => r,
@@ -1219,6 +1293,7 @@ pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String
         // A new fork takes GitHub a moment to be ready for pushes.
         let mut tries = 0;
         loop {
+            check_head(&dir, &listed).map_err(moved)?;
             match git_run(&dir, &["push", "-u", &remote, &refspec], 180).await {
                 Ok(_) => break,
                 Err(e) if tries < 5 && { let m = e.to_string(); m.contains("not found") || m.contains("404") || m.contains("403") } => {
@@ -1481,6 +1556,77 @@ mod tests {
     }
 
     #[test]
+    fn only_the_files_in_the_list_are_committed() {
+        let root = std::env::temp_dir().join(format!("polaris-listed-{}", crate::model::new_id("t")));
+        let app = root.join("app");
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let write = |name: &str, text: &str| {
+            std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            std::fs::write(root.join(name), text).unwrap();
+        };
+        write("app/main.txt", "one\n");
+        write("app/gone.txt", "one\n");
+        write("app/old name.txt", "one\ntwo\nthree\n");
+        write("app/thing", "a file\n");
+        write("app/.env", "KEY=old\n");
+        write("infra/prod.txt", "one\n");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "First"]);
+        // In the project's folder: an edit, a deletion, a rename, a folder in place of a file, a file
+        // that git is told to forget, and a repository of its own.
+        write("app/main.txt", "two\n");
+        std::fs::remove_file(app.join("gone.txt")).unwrap();
+        git(&app, &["mv", "old name.txt", "naïve [1].txt"]);
+        std::fs::remove_file(app.join("thing")).unwrap();
+        write("app/thing/in.txt", "x\n");
+        git(&app, &["rm", "-q", "--cached", ".env"]);
+        write("app/.gitignore", ".env\n");
+        write("app/.env", "KEY=new\n");
+        git(&root, &["init", "-q", "app/nested"]);
+        write("app/nested/x.txt", "x\n");
+        git(&app.join("nested"), &["add", "-A"]);
+        git(&app.join("nested"), &["commit", "-q", "-m", "Nested"]);
+        // Elsewhere in the repository.
+        write("infra/prod.txt", "staged\n");
+        git(&root, &["add", "infra/prod.txt"]);
+        write("infra/credentials.txt", "secret\n");
+
+        let (files, left_out) = uncommitted(&app).unwrap();
+        let list: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.added, f.removed)).collect();
+        let expected = [(".env", 0, 1), (".gitignore", 1, 0), ("gone.txt", 0, 1), ("main.txt", 1, 1), ("naïve [1].txt", 3, 0), ("old name.txt", 0, 3), ("thing", 0, 1), ("thing/in.txt", 1, 0)];
+        assert_eq!((list.as_slice(), left_out), (expected.as_slice(), 3));
+
+        // A file made after the list was read is not in it.
+        write("app/later.txt", "x\n");
+        let commit = || {
+            let ident = [("GIT_AUTHOR_NAME", "T"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "T"), ("GIT_COMMITTER_EMAIL", "t@t")];
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(commit_files(&app, &files, "Listed", &ident))
+        };
+        // Not halfway through a merge.
+        write(".git/MERGE_HEAD", &git(&root, &["rev-parse", "HEAD"]));
+        assert!(commit().unwrap_err().to_string().contains("merge"));
+        std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
+        commit().unwrap();
+        assert_eq!(
+            git(&root, &["show", "-z", "--name-status", "--no-renames", "--format=", "HEAD"]).replace('\0', " "),
+            "D app/.env A app/.gitignore D app/gone.txt M app/main.txt A app/naïve [1].txt D app/old name.txt D app/thing A app/thing/in.txt "
+        );
+        let left = "M  infra/prod.txt|?? app/later.txt|?? app/nested/|?? infra/credentials.txt|";
+        assert_eq!(git(&root, &["status", "--porcelain", "-z", "--untracked-files=all"]).replace('\0', "|"), left);
+        assert_eq!(std::fs::read_to_string(app.join(".env")).unwrap(), "KEY=new\n");
+        // Again: nothing left to commit, and nothing goes wrong.
+        commit().unwrap();
+        assert_eq!(git(&root, &["rev-list", "--count", "HEAD"]).trim(), "2");
+        assert_eq!(git(&root, &["status", "--porcelain", "-z", "--untracked-files=all"]).replace('\0', "|"), left);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn outline_reads_a_real_repository() {
         let root = std::env::temp_dir().join(format!("polaris-pr-{}", std::process::id()));
         let (origin, work) = (root.join("origin.git"), root.join("work"));
@@ -1530,10 +1676,16 @@ mod tests {
         assert!(o.needs_branch("main") && o.commits.is_empty());
         let plan = Plan { repo: "o/r".into(), base: "main".into(), title: "Add b".into(), new_branch: Some("add-b".into()), commit: true, identity: Some(("T".into(), "t@t.io".into())), ..Default::default() };
         let o = Outline { gh: true, push_repo: Some("o/r".into()), ..o };
-        let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(create(work.clone(), o, plan));
-        assert!(r.is_err());
+        let create = |o: &Outline| tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(create(work.clone(), o.clone(), plan.clone()));
+        git(&work, &["commit", "--allow-empty", "-m", "Not in the outline"]);
+        assert!(create(&o).unwrap_err().to_string().contains("changed since"));
+        git(&work, &["reset", "--soft", "HEAD^"]);
+        std::fs::write(work.join("later.txt"), "not in the outline\n").unwrap();
+        assert!(create(&o).is_err());
         let pushed = std::process::Command::new("git").arg("-C").arg(&origin).args(["log", "--format=%s", "add-b"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&pushed.stdout).lines().next(), Some("Add b"));
+        let held = std::process::Command::new("git").arg("-C").arg(&origin).args(["show", "--name-only", "--format=", "add-b"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&held.stdout).trim(), "b.txt", "only what the outline listed");
         let author = std::process::Command::new("git").arg("-C").arg(&origin).args(["log", "-1", "--format=%an <%ae>", "add-b"]).output().unwrap();
         let author = String::from_utf8_lossy(&author.stdout).trim().to_owned();
         assert_eq!(author, "T <t@t.io>", "signed with the given name");
