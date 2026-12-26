@@ -1177,6 +1177,11 @@ async fn commit_files(dir: &Path, files: &[crate::model::FileChange], message: &
 /// pull request with `gh`. Returns its address.
 pub async fn create(dir: PathBuf, outline: Outline, plan: Plan) -> Result<String> {
     check_plan(&outline, &plan).map_err(anyhow::Error::msg)?;
+    // An agent can have made commits since the dialog listed them.
+    let listed = outline.commits.first().map(|c| c.hash.as_str()).or(outline.fork_point.as_deref()).unwrap_or_default();
+    if !git_sync(&dir, &["rev-parse", "HEAD"]).is_some_and(|head| head.starts_with(listed)) {
+        bail!("The branch has changed since this dialog read it. It is read again now: look it over, then try once more.");
+    }
     let commit = plan.commit && !outline.uncommitted.is_empty();
     // Everything that can be checked is checked before anything changes.
     let ident = if commit { commit_identity(&dir, &outline.forge, plan.identity.as_ref()).await? } else { None };
@@ -1602,9 +1607,12 @@ mod tests {
         assert!(o.needs_branch("main") && o.commits.is_empty());
         let plan = Plan { repo: "o/r".into(), base: "main".into(), title: "Add b".into(), new_branch: Some("add-b".into()), commit: true, identity: Some(("T".into(), "t@t.io".into())), ..Default::default() };
         let o = Outline { gh: true, push_repo: Some("o/r".into()), ..o };
+        let create = |o: &Outline| tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(create(work.clone(), o.clone(), plan.clone()));
+        git(&work, &["commit", "--allow-empty", "-m", "Not in the outline"]);
+        assert!(create(&o).unwrap_err().to_string().contains("changed since"));
+        git(&work, &["reset", "--soft", "HEAD^"]);
         std::fs::write(work.join("later.txt"), "not in the outline\n").unwrap();
-        let r = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(create(work.clone(), o, plan));
-        assert!(r.is_err());
+        assert!(create(&o).is_err());
         let pushed = std::process::Command::new("git").arg("-C").arg(&origin).args(["log", "--format=%s", "add-b"]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&pushed.stdout).lines().next(), Some("Add b"));
         let held = std::process::Command::new("git").arg("-C").arg(&origin).args(["show", "--name-only", "--format=", "add-b"]).output().unwrap();
