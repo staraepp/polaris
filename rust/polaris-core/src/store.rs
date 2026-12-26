@@ -67,12 +67,17 @@ impl Store {
     }
 
     pub fn add_project(&mut self, path: &Path) -> Result<String> {
+        let id = self.put_project(path)?;
+        self.save()?;
+        Ok(id)
+    }
+
+    /// `add_project` without saving, for adding several.
+    pub(crate) fn put_project(&mut self, path: &Path) -> Result<String> {
         let path = path.canonicalize().with_context(|| format!("{}", path.display()))?;
         if let Some(existing) = self.state.projects.iter_mut().find(|p| p.path == path) {
             existing.hidden = false;
-            let id = existing.id.clone();
-            self.save()?;
-            return Ok(id);
+            return Ok(existing.id.clone());
         }
         let name = path
             .file_name()
@@ -89,7 +94,6 @@ impl Store {
             created_at: now_secs(),
             computer: false,
         });
-        self.save()?;
         Ok(id)
     }
 

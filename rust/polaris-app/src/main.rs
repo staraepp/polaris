@@ -77,6 +77,17 @@ fn main() -> iced::Result {
     if let Some(code) = snapshots::command_line(&std::env::args().skip(1).collect::<Vec<_>>()) {
         std::process::exit(code);
     }
+    match polaris_core::instance::claim(std::env::args_os().nth(1).as_deref().map(std::path::Path::new)) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("Polaris is already running: see its window.");
+            return Ok(());
+        }
+        Err(e) => {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+    }
     prefer_x11_for_file_drops();
     desktop_entry::ensure();
     app::run()

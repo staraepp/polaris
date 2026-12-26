@@ -11,7 +11,7 @@ use polaris_core::model::*;
 use polaris_core::provider::{self, AgentEvent, TurnRequest};
 use polaris_core::store::Store;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use polaris_core::git::GitInfo;
 
@@ -389,7 +389,9 @@ pub enum Msg {
     CodexLimitsLoaded(Result<Vec<polaris_core::usage::Window>, String>),
     /// The usage limit cut a turn short: ask the agent to go on.
     ContinueAfterLimit,
-    Imported(Result<polaris_core::import::Report, String>),
+    Imported(Result<polaris_core::import::Found, String>),
+    /// Polaris was started again: come to the front, with this folder open.
+    Asked(Option<PathBuf>),
     SetDefaultProvider(ProviderKind),
     TogglePathInput,
     OpenPath(PathBuf),
@@ -786,11 +788,9 @@ impl App {
         app.restore_layout(&layout);
         app.sync_acp_models();
         // `polaris /path/to/repo` opens that folder as a project.
-        if let Some(arg) = std::env::args().nth(1) {
-            if let Ok(id) = app.store.add_project(&PathBuf::from(arg)) {
-                app.page = Page::Chat;
-                app.active_thread = app.latest_thread_of(&id).or_else(|| app.store.add_thread(&id, ProviderKind::Claude).ok());
-            }
+        if let Some(id) = std::env::args().nth(1).and_then(|arg| app.thread_in(&PathBuf::from(arg))) {
+            app.page = Page::Chat;
+            app.active_thread = Some(id);
         }
         match std::env::var("POLARIS_SHOT_PAGE").as_deref() {
             Ok("chat") => app.page = Page::Chat,
@@ -892,7 +892,7 @@ impl App {
         app.sync_presence();
         let probe = Task::perform(async { tokio::time::sleep(std::time::Duration::from_millis(2500)).await }, |_| Msg::FrogProbe);
         let scale = iced::window::latest().and_then(iced::window::scale_factor).map(|s| { crate::bot::set_scale(s); Msg::Nothing });
-        let boot = Task::batch([all_git, scale, probe, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme)].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
+        let boot = Task::batch([all_git, scale, probe, load_providers(), usage, iced::system::theme().map(Msg::SystemTheme), started_again()].into_iter().chain(custom).chain(import).chain(crate::shot::boot()));
         (app, boot)
     }
 
@@ -976,12 +976,9 @@ impl App {
         self.importing = true;
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || {
-                    let mut store = Store::open_default().map_err(|e| format!("{e:#}"))?;
-                    polaris_core::import::run(&mut store, &sources).map_err(|e| format!("{e:#}"))
-                })
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
+                tokio::task::spawn_blocking(move || polaris_core::import::gather(&sources).map_err(|e| format!("{e:#}")))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
             },
             Msg::Imported,
         )
@@ -1014,6 +1011,12 @@ impl App {
 
     pub fn thread(&self, id: &str) -> Option<&Thread> {
         self.store.state.threads.iter().find(|t| t.id == id)
+    }
+
+    /// The latest thread of the project in a folder. Both are made when they are not there yet.
+    fn thread_in(&mut self, dir: &Path) -> Option<String> {
+        let id = self.store.add_project(dir).ok()?;
+        self.latest_thread_of(&id).or_else(|| self.store.add_thread(&id, ProviderKind::Claude).ok())
     }
 
     fn latest_thread_of(&self, project_id: &str) -> Option<String> {
@@ -1303,17 +1306,12 @@ impl App {
             }
             Msg::Imported(r) => {
                 self.importing = false;
-                match r {
+                match r.and_then(|found| polaris_core::import::add(&mut self.store, found).map_err(|e| format!("{e:#}"))) {
                     Ok(n) => {
                         self.notice = Some(n.to_string());
-                        // Reload from disk: the import ran on its own copy of the store.
-                        if let Ok(s) = Store::open_default() {
-                            self.store = s;
-                        }
                         if self.active_thread.is_none() {
                             self.active_thread = self.store.state.threads.iter().max_by_key(|t| t.updated_at).map(|t| t.id.clone());
                         }
-                        self.md.clear();
                         if let Some(id) = self.active_thread.clone() {
                             self.markdown_for(&id);
                         }
@@ -1321,6 +1319,11 @@ impl App {
                     }
                     Err(e) => self.notice = Some(format!("Import failed: {e}")),
                 }
+            }
+            Msg::Asked(folder) => {
+                let front = iced::window::latest().and_then(|id| Task::batch([iced::window::minimize(id, false), iced::window::gain_focus(id)]));
+                let open = folder.and_then(|dir| self.thread_in(&dir)).map_or(Task::none(), |id| Task::done(Msg::SelectThread(id)));
+                return Task::batch([front, open]);
             }
             Msg::GoHome => {
                 self.page = Page::Dashboard;
@@ -1381,6 +1384,8 @@ impl App {
                     t.draft = draft_of(&self.editor.text());
                 }
                 self.persist();
+                // The process may take a moment longer than the window.
+                polaris_core::instance::release();
                 return iced::window::latest().and_then(iced::window::close);
             }
             Msg::ResizeEdge(dir) => return iced::window::latest().and_then(move |id| iced::window::drag_resize(id, dir)),
@@ -2675,6 +2680,19 @@ fn card_model(provider: ProviderKind, live: Option<&str>, picked: Option<&str>, 
 /// Reads the agent CLIs' transcripts off the UI thread.
 fn scan_sessions() -> Task<Msg> {
     Task::perform(async { tokio::task::spawn_blocking(polaris_core::import::scan_sessions).await.unwrap_or_default() }, Msg::SessionsScanned)
+}
+
+/// Listens for Polaris being started again while this window is open.
+fn started_again() -> Task<Msg> {
+    let stream = iced::stream::channel(1, async |mut out: iced::futures::channel::mpsc::Sender<Msg>| {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if let Some(folder) = polaris_core::instance::asked() {
+                let _ = out.send(Msg::Asked(folder)).await;
+            }
+        }
+    });
+    Task::run(stream, |m| m)
 }
 
 /// A composer's text as a stored draft: nothing when it is only blank lines.
