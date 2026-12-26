@@ -253,7 +253,7 @@ For the independent motion studio run `POLARIS_HOME="$(mktemp -d)" POLARIS_NO_DE
 
 Right-click a local thread to open the system terminal in its checkout. On an empty thread, **Create worktree** starts a new branch from HEAD under the Polaris data directory. Deleting the thread leaves the checkout and branch intact.
 
-**Save checkpoint** replaces the thread’s manual Git snapshot. **Restore checkpoint** asks before replacing tracked files, removing newer untracked files and resetting staging. Ignored files are excluded. The previous contents are kept under the safety ref shown after restore. These operations affect every thread sharing that checkout.
+**Save checkpoint** replaces the thread’s manual Git snapshot. **Restore checkpoint** asks before replacing tracked files, removing newer untracked files and resetting staging. Ignored files are not saved and not removed. If one is in the place of a saved file, it is replaced and its contents go with the previous ones; a folder with ignored files in that place stops the restore before anything changes. The previous contents are kept under the safety ref shown after restore. These operations affect every thread sharing that checkout.
 
 Under **Settings → ACP Agents**, add a local command or choose a registry entry. The agent appears in the model picker. **Settings → Appearance** includes eight activity states with 15 orb variants and the Frogurt mascot. The frog uses a wgpu renderer with static images for software rendering.
 
