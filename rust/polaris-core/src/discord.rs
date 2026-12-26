@@ -669,6 +669,28 @@ mod tests {
     }
 
     #[test]
+    fn the_card_names_nothing_until_the_user_turns_it_on() {
+        use crate::model::Settings;
+        let card = |st: &Settings| {
+            let place = place(st.discord_show_project, st.discord_show_names, Some("secret"), Some("Fix it"));
+            render(&Snapshot { github: Some("https://github.com/acme/secret".into()), show_project: st.discord_show_project, place, ..Default::default() })
+        };
+        // A new install, and a file from before, where the setting was on by default.
+        for file in ["{}", r#"{"discord": true, "discord_show_project": true}"#] {
+            let st: Settings = serde_json::from_str(file).unwrap();
+            assert!(st.discord, "the card itself stays on");
+            let c = card(&st);
+            assert_eq!(c.state, "In a project", "{file}");
+            assert!(c.buttons.is_empty(), "{file}");
+        }
+        // Turned on, it is kept in the state file.
+        let on = Settings { discord_show_project: true, ..Default::default() };
+        let kept: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        let c = card(&kept);
+        assert_eq!((c.state.as_str(), c.buttons.len()), ("In secret", 1));
+    }
+
+    #[test]
     fn limits_are_respected() {
         let c = Card { details: "x".repeat(300), ..Default::default() };
         assert_eq!(c.activity_json()["details"].as_str().unwrap().chars().count(), 128);
