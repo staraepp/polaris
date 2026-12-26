@@ -20,6 +20,10 @@ use std::path::PathBuf;
 
 pub struct NewPull {
     pub project_id: String,
+    /// The repositories in the project folder (`pulls::repos_in`); `None` while they are looked for.
+    pub dirs: Option<Vec<PathBuf>>,
+    /// The one the pull request comes from: the folder itself, or one picked inside it.
+    pub dir: Option<PathBuf>,
     /// `None` while the folder is read.
     pub outline: Option<Result<Outline, String>>,
     pub base: String,
@@ -67,6 +71,8 @@ impl NewPull {
     fn new(project_id: String) -> Self {
         Self {
             project_id,
+            dirs: None,
+            dir: None,
             outline: None,
             base: String::new(),
             branch: String::new(),
@@ -98,9 +104,14 @@ pub enum NewPullMsg {
     Open(Option<String>),
     Close,
     Project(String),
+    /// The repositories found in a project's folder.
+    Repos(String, Vec<PathBuf>),
+    /// Make the pull request from another of them.
+    Repo(Choice),
     /// Read the folder again, against this base.
     Reload,
-    Loaded(String, Result<Outline, String>),
+    /// An outline read from this repository folder.
+    Loaded(PathBuf, Result<Outline, String>),
     Base(String),
     Branch(String),
     Title(String),
@@ -160,7 +171,7 @@ impl App {
     }
 
     fn describe(&mut self) -> Task<Msg> {
-        let dir = self.new_pull.as_ref().and_then(|np| self.new_pull_dir(&np.project_id));
+        let dir = self.new_pull_dir();
         let isolated = self.new_pull.as_ref().and_then(|np| self.project(&np.project_id)).is_some_and(|p| p.isolated);
         let Some(np) = &mut self.new_pull else { return Task::none() };
         let (Some(Ok(outline)), Some(dir)) = (np.outline.clone(), dir) else { return Task::none() };
@@ -209,7 +220,7 @@ impl App {
 
     /// Checks the picked repository in the background (`pulls::check_repo`).
     fn check_target(&mut self) -> Task<Msg> {
-        let dir = self.new_pull.as_ref().and_then(|np| self.new_pull_dir(&np.project_id));
+        let dir = self.new_pull_dir();
         let Some(np) = &mut self.new_pull else { return Task::none() };
         let (Some(repo), Some(Ok(o)), Some(dir)) = (np.repo.clone(), np.outline.as_ref(), dir) else { return Task::none() };
         if !o.gh {
@@ -222,20 +233,37 @@ impl App {
         Task::perform(polaris_core::pulls::check_repo(dir, forge, r, push, fork_point), move |res| wrap(NewPullMsg::RepoChecked(repo.clone(), res)))
     }
 
-    fn new_pull_dir(&self, project_id: &str) -> Option<PathBuf> {
-        self.project(project_id).map(|p| self.checkout_path(p).clone())
+    /// The repository folder the open dialog works in.
+    fn new_pull_dir(&self) -> Option<PathBuf> {
+        self.new_pull.as_ref().and_then(|np| np.dir.clone())
     }
 
-    fn load_outline(&self, project_id: String, base: Option<String>) -> Task<Msg> {
-        let Some(dir) = self.new_pull_dir(&project_id) else { return Task::none() };
+    /// Looks for the repositories in a project's folder, off the UI thread.
+    fn find_repos(&self, project_id: String) -> Task<Msg> {
+        let Some(root) = self.project(&project_id).map(|p| self.checkout_path(p).clone()) else { return Task::none() };
+        Task::perform(
+            async move { tokio::task::spawn_blocking(move || polaris_core::pulls::repos_in(&root)).await.unwrap_or_default() },
+            move |dirs| wrap(NewPullMsg::Repos(project_id.clone(), dirs)),
+        )
+    }
+
+    fn load_outline(&self, base: Option<String>) -> Task<Msg> {
+        let Some(dir) = self.new_pull_dir() else { return Task::none() };
+        let key = dir.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || polaris_core::pulls::outline(&dir, base.as_deref()).map_err(|e| e.to_string()))
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()))
             },
-            move |r| wrap(NewPullMsg::Loaded(project_id.clone(), r)),
+            move |r| wrap(NewPullMsg::Loaded(key.clone(), r)),
         )
+    }
+
+    /// The repository choices for the open dialog, named by their path in the project folder.
+    fn repo_choices(&self, np: &NewPull) -> Vec<Choice> {
+        let root = self.project(&np.project_id).map(|p| self.checkout_path(p).clone()).unwrap_or_default();
+        np.dirs.iter().flatten().map(|d| Choice(d.display().to_string(), repo_label(&root, d))).collect()
     }
 
     pub fn new_pull_update(&mut self, msg: NewPullMsg) -> Task<Msg> {
@@ -252,7 +280,7 @@ impl App {
                 let mut np = NewPull::new(id.clone());
                 np.writer = self.default_writer();
                 self.new_pull = Some(np);
-                return self.load_outline(id, None);
+                return self.find_repos(id);
             }
             NewPullMsg::Close => {
                 // A push in flight finishes on its own; only the dialog goes.
@@ -262,18 +290,48 @@ impl App {
                 let mut np = NewPull::new(id.clone());
                 np.writer = self.new_pull.as_ref().and_then(|old| old.writer.clone()).or_else(|| self.default_writer());
                 self.new_pull = Some(np);
-                return self.load_outline(id, None);
+                return self.find_repos(id);
+            }
+            NewPullMsg::Repos(id, dirs) => {
+                let Some(np) = self.new_pull.as_mut().filter(|np| np.project_id == id) else { return Task::none() };
+                np.dir = dirs.first().cloned();
+                np.dirs = Some(dirs);
+                if np.dir.is_none() {
+                    np.outline = Some(Err("There is no git repository in this folder or the folders inside it.".into()));
+                    return Task::none();
+                }
+                return self.load_outline(None);
+            }
+            NewPullMsg::Repo(c) => {
+                let Some(old) = self.new_pull.take() else { return Task::none() };
+                let dir = PathBuf::from(c.0);
+                if old.dir.as_ref() == Some(&dir) || old.busy {
+                    self.new_pull = Some(old);
+                    return Task::none();
+                }
+                // Another repository: its own branch, commits and target, so the form starts over.
+                let mut np = NewPull::new(old.project_id.clone());
+                np.writer = old.writer.clone();
+                np.dirs = old.dirs.clone();
+                np.dir = Some(dir);
+                self.new_pull = Some(np);
+                return self.load_outline(None);
             }
             NewPullMsg::Reload => {
                 if let Some(np) = &mut self.new_pull {
                     np.outline = None;
                     np.error = None;
-                    let (id, base) = (np.project_id.clone(), Some(np.base.clone()).filter(|b| !b.is_empty()));
-                    return self.load_outline(id, base);
+                    if np.dir.is_none() {
+                        // None was found: look again, one may have been cloned since.
+                        let id = np.project_id.clone();
+                        return self.find_repos(id);
+                    }
+                    let base = Some(np.base.clone()).filter(|b| !b.is_empty());
+                    return self.load_outline(base);
                 }
             }
-            NewPullMsg::Loaded(id, r) => {
-                let Some(np) = self.new_pull.as_mut().filter(|np| np.project_id == id) else { return Task::none() };
+            NewPullMsg::Loaded(dir, r) => {
+                let Some(np) = self.new_pull.as_mut().filter(|np| np.dir.as_ref() == Some(&dir)) else { return Task::none() };
                 if let Ok(o) = &r {
                     np.base = o.base.clone();
                     if np.title.is_empty() {
@@ -292,8 +350,7 @@ impl App {
                 let ident = match &np.outline {
                     Some(Ok(o)) if o.needs_identity && o.gh && o.forge.is_github() && !np.ident_asked => {
                         np.ident_asked = true;
-                        let dir = self.new_pull_dir(&id);
-                        dir.map(|d| Task::perform(async move { polaris_core::pulls::github_identity(d).await.map_err(|e| e.to_string()) }, |r| wrap(NewPullMsg::IdentityFound(r))))
+                        Some(dir).map(|d| Task::perform(async move { polaris_core::pulls::github_identity(d).await.map_err(|e| e.to_string()) }, |r| wrap(NewPullMsg::IdentityFound(r))))
                     }
                     _ => None,
                 }
@@ -423,7 +480,7 @@ impl App {
             }
             NewPullMsg::Create => {
                 let busy_project = self.new_pull.as_ref().is_some_and(|np| self.running.keys().any(|tid| self.thread(tid).is_some_and(|t| t.project_id == np.project_id)));
-                let dir = self.new_pull.as_ref().and_then(|np| self.new_pull_dir(&np.project_id));
+                let dir = self.new_pull_dir();
                 let Some(np) = &mut self.new_pull else { return Task::none() };
                 let (Some(Ok(outline)), Some(dir)) = (np.outline.clone(), dir) else { return Task::none() };
                 let plan = plan_of(np, &outline);
@@ -455,7 +512,7 @@ impl App {
                 let (id, failed) = (np.project_id.clone(), np.done.is_none());
                 if failed && matches!(np.outline, Some(Ok(_))) {
                     let base = Some(np.base.clone());
-                    return Task::batch([self.panel_update(crate::panel::PanelMsg::Refresh(id.clone())), self.load_outline(id, base)]);
+                    return Task::batch([self.panel_update(crate::panel::PanelMsg::Refresh(id.clone())), self.load_outline(base)]);
                 }
                 return self.panel_update(crate::panel::PanelMsg::Refresh(id));
             }
@@ -592,6 +649,21 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center),
         );
+        // Which repository, when the project folder holds several or the one is inside it.
+        let repos = self.repo_choices(np);
+        let root = self.project(&np.project_id).map(|p| self.checkout_path(p));
+        if repos.len() > 1 || np.dir.as_ref().is_some_and(|d| Some(d) != root) {
+            let picked = np.dir.as_ref().and_then(|d| repos.iter().find(|c| c.0 == d.display().to_string()).cloned());
+            col = col.push(
+                row![
+                    icon("git-branch", t.s(14.0), t.muted_foreground),
+                    label("Repository folder"),
+                    ghost_pick(t, repos, picked, |c: Choice| wrap(NewPullMsg::Repo(c))),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
 
         let o = match &np.outline {
             None => return col.push(text("Reading the folder…").size(t.s(13.0)).color(t.muted_foreground)).into(),
@@ -971,9 +1043,26 @@ fn primary_button<'a>(t: Tokens, label: &str, msg: Option<Msg>) -> El<'a> {
         .into()
 }
 
+/// A repository's name in the folder picker: its path inside the project folder.
+fn repo_label(root: &std::path::Path, dir: &std::path::Path) -> String {
+    match dir.strip_prefix(root) {
+        Ok(rel) if rel.as_os_str().is_empty() => "This folder".into(),
+        Ok(rel) => rel.display().to_string(),
+        Err(_) => dir.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repositories_are_named_by_their_place_in_the_project() {
+        let root = std::path::Path::new("/work/site");
+        assert_eq!(repo_label(root, root), "This folder");
+        assert_eq!(repo_label(root, &root.join("backend")), "backend");
+        assert_eq!(repo_label(root, &root.join("libs/core")), "libs/core");
+    }
 
     #[test]
     fn the_form_becomes_a_plan() {
