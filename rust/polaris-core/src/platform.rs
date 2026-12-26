@@ -414,6 +414,72 @@ pub fn open_terminal(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Stops an agent process the way Ctrl+C would, so it can save its state, then kills it
+/// if it is still running after `grace`. Returns at once; the waiting happens on a thread.
+/// A sandboxed agent runs under bubblewrap, which would kill it outright on SIGTERM, so
+/// the signal goes to the program bubblewrap started instead. Windows has no SIGTERM, so
+/// there the process is killed right away.
+pub fn terminate(mut child: tokio::process::Child, grace: std::time::Duration) {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return;
+    }
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        let targets = signal_targets(pid, &|p| {
+            let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
+            let kids = std::fs::read_dir(format!("/proc/{p}/task")).into_iter().flatten().flatten()
+                .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+                .flat_map(|s| s.split_whitespace().filter_map(|n| n.parse().ok()).collect::<Vec<u32>>())
+                .collect();
+            (comm.trim() == "bwrap", kids)
+        });
+        let sent = !targets.is_empty()
+            && cmd("kill").arg("-TERM").args(targets.iter().map(u32::to_string))
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+                .status().is_ok_and(|s| s.success());
+        if sent {
+            std::thread::spawn(move || {
+                let until = std::time::Instant::now() + grace;
+                while std::time::Instant::now() < until {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let _ = child.start_kill();
+            });
+            return;
+        }
+    }
+    let _ = grace;
+    let _ = child.start_kill();
+}
+
+/// The processes to send SIGTERM: `pid` itself, or, while it is bubblewrap, what it started.
+/// `inspect` gives a process's (is bubblewrap, children).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn signal_targets(pid: u32, inspect: &dyn Fn(u32) -> (bool, Vec<u32>)) -> Vec<u32> {
+    let mut level = vec![pid];
+    for _ in 0..4 {
+        let mut next = vec![];
+        let mut wrapped = false;
+        for &p in &level {
+            let (bwrap, kids) = inspect(p);
+            if bwrap {
+                wrapped = true;
+                next.extend(kids);
+            } else {
+                next.push(p);
+            }
+        }
+        if !wrapped {
+            return level;
+        }
+        level = next;
+    }
+    vec![]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +494,21 @@ mod tests {
         assert_eq!(file, ["gio", "xdg-open"]);
         assert_eq!(openers("macos", true)[0].0, "open");
         assert_eq!(openers("windows", true)[0].0, "explorer");
+    }
+
+    #[test]
+    fn sigterm_skips_bubblewrap_to_reach_the_agent() {
+        // 10 = outer bwrap, 11 = bwrap's pid 1, 12 = the agent, 13 = a tool the agent runs.
+        let tree = |p: u32| match p {
+            10 => (true, vec![11]),
+            11 => (true, vec![12]),
+            12 => (false, vec![13]),
+            _ => (false, vec![]),
+        };
+        assert_eq!(signal_targets(10, &tree), [12]);
+        assert_eq!(signal_targets(12, &tree), [12]);
+        // bubblewrap that has not started its program yet: nothing to signal, so kill.
+        assert!(signal_targets(10, &|p| (true, if p == 10 { vec![11] } else { vec![] })).is_empty());
     }
 
     #[test]

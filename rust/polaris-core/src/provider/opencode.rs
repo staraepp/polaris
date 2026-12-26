@@ -1,5 +1,8 @@
 //! OpenCode: `opencode run --format json`, one JSON event per line on stdout.
 //! One process per turn; the conversation continues with `--session <id>`.
+//! A stopped turn gets SIGTERM, not SIGKILL: OpenCode 2.x marks a session as running
+//! while a turn is going, and resumes every session still marked that way the next time
+//! its server starts, so a killed turn would start again on its own later.
 
 use super::{AgentEvent, TurnRequest, short};
 use anyhow::{Context, Result};
@@ -107,12 +110,13 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
     let v2 = version.is_ok_and(|o| is_v2(&String::from_utf8_lossy(&o.stdout)));
     let mut cmd = super::spawn_command(req, &program, &args(req, v2), &[("OPENCODE_CONFIG_CONTENT", req.access.opencode_permission().to_string())])?;
     let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
-    let mut child = cmd
+    let mut turn = Turn(Some(cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("could not start opencode")?;
+        .context("could not start opencode")?));
+    let child = turn.0.as_mut().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let err_task = tokio::spawn(async move {
         let mut s = String::new();
@@ -205,6 +209,18 @@ pub async fn run(req: &TurnRequest, tx: &UnboundedSender<AgentEvent>) -> Result<
         let _ = tx.send(AgentEvent::OpenCodeContext { used: step_used.unwrap_or(used), window, cache_hit });
     }
     Ok(())
+}
+
+/// The turn's process. Dropped before it exits (the turn was stopped), it is asked to stop
+/// so OpenCode records the interruption instead of resuming the turn on its next start.
+struct Turn(Option<tokio::process::Child>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.take() {
+            crate::platform::terminate(child, std::time::Duration::from_secs(5));
+        }
+    }
 }
 
 /// OpenCode 2.x can omit step_finish from stdout. Read completed assistant
